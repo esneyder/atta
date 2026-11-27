@@ -281,6 +281,15 @@ class CategoryTest(RepoBase):
         "src/u.c": ('/* abierto\nint x = 1;\n', '/* abierto\nint x = 2;\n'),
         "src/w.js": ('const w = "a\\\n// v1";\n', 'const w = "a\\\n// v2";\n'),
         "src/o.php": ('<p>\n# a\n</p>\n', '<p>\n# b\n</p>\n'),
+        # F2.y T3 (S7): multi-line shell expansions and Go //sys lines are code.
+        "src/x1.sh": ('${x:-a\n# a\n}\n', '${x:-a\n# b\n}\n'),
+        "src/x2.sh": ('$((1 +\n# a\n2))\n', '$((1 +\n# b\n2))\n'),
+        "src/x3.sh": ('$(echo\n# a\n)\n', '$(echo\n# b\n)\n'),
+        "src/x4.sh": ('<(ls\n# a\n)\n', '<(ls\n# b\n)\n'),
+        "src/sys.go": ('package m\n\n//sys\tread(fd int) (n int, err error)\n',
+                       'package m\n\n//sys\tread(fd int, p []byte) (n int, err error)\n'),
+        "src/nb.go": ('package m\n\n//sysnb\tgetpid() (pid int)\n',
+                      'package m\n\n//sysnb\tgetppid() (pid int)\n'),
     }
 
     def test_untested_still_for_comment_looking_code_or_strings(self):
@@ -306,6 +315,10 @@ class CategoryTest(RepoBase):
             "src/a.sh": ("echo hola\n", "# saluda\necho hola\n"),
             "src/a.kt": ('val s = "x"\n', '// nota\nval s = "x"\n'),
             "src\\win\\a.ts": ("const a = 1;\r\n", "// nota\r\nconst a = 1;\r\n"),
+            "src/b.sh": ("echo $(date) ${x:-a} $((1 + 2))\n",
+                         "# nota\necho $(date) ${x:-a} $((1 + 2))\n"),
+            "src/b.go": ("package m\n\n// system call notes\nfunc F() {}\n",
+                         "package m\n\nfunc F() {}\n"),
         }
         for rel, (old, new) in cases.items():
             with self.subTest(rel=rel):

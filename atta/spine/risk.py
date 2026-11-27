@@ -304,13 +304,16 @@ def _cosmetic_blobs(worktree: Path, path: str, entry) -> bool:
 #   bare    for languages whose plain quotes may span lines: a code line holding any of
 #           these characters makes the file not cosmetic (no string can open, so no
 #           comment-looking line can be string content)
+#   expand  shell: a code line that leaves a ${ $( $(( <( >( expansion open makes the file
+#           not cosmetic (a comment-looking line may be inside it; see _open_expansion)
 # Any line ending in `\` (a continuation) and a /* that never closes are never cosmetic.
 _SHEBANG = r"#!"
 _JS_CODE = (_SHEBANG, r"///\s*<", r"@ts-", r"@jsx", r"@flow", r"__PURE__", r"webpack",
             r"sourceMappingURL")
-_SLASH = {"line": ("//",), "block": True, "code": (_SHEBANG,), "reject": (), "bare": ""}
+_SLASH = {"line": ("//",), "block": True, "code": (_SHEBANG,), "reject": (), "bare": "",
+          "expand": False}
 _HASH = {"line": ("#",), "block": False, "code": (_SHEBANG,), "reject": (),
-         "bare": "\"'`"}
+         "bare": "\"'`", "expand": False}
 _TRIPLE = r'"""'
 COMMENT_STYLES = {
     **{ext: {**_SLASH, "reject": (r'R"',)}  # C++ raw strings R"(...)"
@@ -326,9 +329,9 @@ COMMENT_STYLES = {
             "reject": (r"\A(?!<\?php)", r"\?>", "<<"), "bare": "\"'`"},
     "go": {**_SLASH, "block": False,  # a /* */ before `import "C"` is cgo code
            "code": (_SHEBANG, r"^//go:", r"^//\s*\+build", r"^//line ", r"^//export ",
-                    r"^//\s*#"),
+                    r"^//\s*#", r"^//sys(?:nb)?\b"),  # //sys: mksyscall stubs
            "reject": ("`", r'"C"')},  # raw strings; any cgo file
-    **{ext: {**_HASH, "reject": ("<<",)} for ext in ("sh", "bash", "zsh")},
+    **{ext: {**_HASH, "reject": ("<<",), "expand": True} for ext in ("sh", "bash", "zsh")},
     **{ext: {**_HASH, "bare": "\"'`|>"} for ext in ("yaml", "yml")},  # block scalars
     "toml": {**_HASH, "reject": (_TRIPLE, "'''"), "bare": ""},
     "rb": {**_HASH, "code": (_SHEBANG, r"#\{",
@@ -429,7 +432,35 @@ def _code_lines(text: str, style: dict) -> list[str] | None:
         return None
     if style["bare"] and any(c in line for line in out for c in style["bare"]):
         return None
+    if style.get("expand") and any(_open_expansion(line) for line in out):
+        return None
     return out
+
+
+_OPENERS = (("$((", "))"), ("${", "}"), ("$(", ")"), ("<(", ")"), (">(", ")"))
+
+
+def _open_expansion(line: str) -> bool:
+    """True when a shell code line leaves a ${ $( $(( <( >( expansion open (it continues on
+    the next lines, where a comment-looking line may be its content). No quote parsing: an
+    opener inside quotes counts too. Inside an expansion, plain ( and { nest as well; a
+    `case` next to an opener (its `a)` patterns would close early) counts as open."""
+    stack: list[str] = []
+    opened, i = False, 0
+    while i < len(line):
+        for opener, closer in _OPENERS:
+            if line.startswith(opener, i):
+                stack.extend(closer)  # "))" pushes two ")"
+                opened, i = True, i + len(opener)
+                break
+        else:
+            c = line[i]
+            if stack and c in "({":
+                stack.append(")" if c == "(" else "}")
+            elif stack and c == stack[-1]:
+                stack.pop()
+            i += 1
+    return bool(stack) or (opened and re.search(r"\bcase\b", line) is not None)
 
 
 # ---------------------------------------------------------------- classification
