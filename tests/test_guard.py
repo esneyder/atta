@@ -1177,6 +1177,20 @@ class AskConfigCommandTests(GuardBase):
     def decide(self, command, **kw):
         return guard.decide(self.hook_with(command, **kw), root=self.root)
 
+    def test_quoted_miscased_action_is_denied(self):
+        for tool in ("Bash", "PowerShell"):
+            self.assertEqual(self.decide('atta profiles "USE" calidad', tool=tool)[0], "deny")
+
+    def test_quotes_removed_by_the_shell_still_ask(self):
+        for cmd in ("atta pro'files' use calidad", "atta profiles 'use' calidad",
+                    "atta -- profiles use calidad", "atta profiles use EQUILIBRADO"):
+            self.assertEqual(self.decide(cmd)[0], "ask", cmd)
+
+    def test_lookalike_subcommand_never_asks(self):
+        for cmd in ("atta prof\u0131les use calidad", "atta \u017fettings set max_rounds 9",
+                    "atta profiles u\u0455e calidad"):
+            self.assertNotEqual((self.decide(cmd) or ("allow",))[0], "ask", cmd)
+
     def assertAsk(self, got, shown, command):
         self.assertEqual(got, ("ask", self.ASK.format(shown=shown, command=command)))
 
