@@ -21,7 +21,7 @@ Rama: `feat/f2y-advisories` (apilada sobre `feat/f4x-pendientes` en f0b8032, sin
 | T1 | S1, S2, S3, S4, S8 | Perfiles y modelos: salida de un perfil desconocido, `atta profiles` con valores y origen vigentes, `null`, rechazo sin init (worker A) | hecho | 2b5238f |
 | T2 | S5, S6, S8 | Guard: `ask` solo para la forma aceptada y refactor de legibilidad sin cambio de comportamiento (worker B); Risk: item 2 → verify | hecho | d04ccea + 2d433a4 (tests) |
 | T3 | S7, S8 | `risk.py`: expansiones de shell multilínea y `//sys` de Go cuentan como código (worker C) | hecho | 9101a83 |
-| T4 | S1-S8 | README y docs | hecho | este cambio (sin commit) |
+| T4 | S1-S8 | README y docs | hecho | b72ca39 |
 
 ## Log
 
