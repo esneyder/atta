@@ -1026,7 +1026,10 @@ sección «Matriz etapa×riesgo» muestra solo los roles cuyo modelo cambia con 
 `"routing_matrix": false` dice que está desactivada).
 
 Cada cambio valida, escribe `atta/config.json` de forma atómica (las demás claves quedan igual y en su
-orden) y luego cambia **solo** la línea `model:` de cada `.claude/agents/atta-<rol>.md`:
+orden) y luego cambia **solo** la línea `model:` de cada `.claude/agents/atta-<rol>.md`. `set`,
+`unset`, `reset` y `fallback` necesitan `atta init` antes: sin `atta/config.json` salen `2` con «No
+encontré atta/config.json en <raíz>: corre atta init primero. No cambié nada.» y no crean nada (la
+tabla sigue funcionando con los modelos de fábrica):
 
 ```text
 $ atta models set --role soldado opus
@@ -1072,7 +1075,10 @@ interpreta el valor según el tipo de la clave (listas como `a,b` o `["a", "b"]`
 atómica, sin tocar las demás claves. `reset` quita la clave para que rija su valor por defecto.
 `prices_usd_per_mtok`, `routing` y `risk_rules` son de solo lectura aquí (se editan a mano en
 `atta/config.json`) y `models` se cambia con `atta models`. Una clave desconocida o de solo
-lectura, o un valor inválido, sale `2` sin escribir nada.
+lectura, o un valor inválido, sale `2` sin escribir nada. `set` y `reset` necesitan `atta init`
+antes: sin `atta/config.json` salen `2` con «No encontré atta/config.json en <raíz>: corre atta init
+primero. No cambié nada.» y no crean nada; la tabla y `get` funcionan igual con los valores por
+defecto.
 
 ```text
 $ atta settings set delivery.auto_merge_up_to low
@@ -1161,6 +1167,30 @@ de entrega de una vez. Atta los trae (`atta/templates/claude/profiles.json`, val
 cambiaría frente a la configuración actual (tiers, agentes, entrega, y qué overrides siguen
 ganando); `use <perfil>` guarda el perfil y sincroniza la línea `model:` de los agentes como
 `atta models set`; `clear` quita `profile`. Un perfil inexistente sale `2` sin escribir nada.
+`"profile": null` vale como «sin perfil», igual que no tener la clave.
+
+**Valores vigentes.** Debajo de «Perfil actual», `atta profiles` imprime una línea `Vigente:` con
+los modelos de cada tier y la entrega que rigen de verdad, cada uno con su origen cuando no es el de
+fábrica:
+
+```text
+Perfil actual: calidad.
+Vigente: T0 haiku · T1 sonnet (perfil) · T2 haiku (proyecto) · T3 opus · entrega hasta low (proyecto).
+```
+
+Un tier escrito con `atta models set` sale `proyecto` aunque coincida con el del perfil o el de
+fábrica; un tier del perfil igual al de fábrica no lleva origen. La entrega sale `perfil` si es igual al nivel del perfil actual, `proyecto` si es otro
+valor escrito (por ejemplo, un `atta settings set delivery.auto_merge_up_to …` posterior) y sin
+origen si `atta/config.json` no tiene la clave (rige el valor por defecto).
+
+**Perfil desconocido.** Un `profile` que no existe en `atta/config.json` deja la configuración
+inválida: todo comando que la lee sale `2` (falla cerrado) con la pista «Quítalo con atta profiles
+clear en tu terminal o borra «profile» de atta/config.json.». `atta profiles clear` es el único
+comando que corre con ese `profile` y lo quita; `atta doctor` lo marca con la misma pista.
+
+**Sin `atta init`.** `use` y `clear` necesitan `atta/config.json`: sin él salen `2` con «No
+encontré atta/config.json en <raíz>: corre atta init primero. No cambié nada.» y no crean nada.
+`atta profiles` y `show` funcionan igual con los valores de fábrica.
 
 **Precedencia (S6).** Fábrica < perfil < tus overrides de `atta models` (por tier y por rol):
 `atta models` muestra el origen `perfil` en el tier que decidió el perfil y `proyecto` o `rol` en
@@ -1475,12 +1505,15 @@ niega todo `--force*`, también `--force-with-lease=…`.
    normal) cuyo cambio solo toca líneas vacías o comentarios en un lenguaje conocido, o, en `.py`,
    solo docstrings, comentarios o líneas vacías (el AST sin docstrings es el mismo), no cuenta para
    `untested`. Ante la duda cuenta como código:
-   - los comentarios con efecto cuentan: shebang, en Go `//go:`, `// +build`, `//export` y cgo
+   - los comentarios con efecto cuentan: shebang, en Go `//go:`, `//sys`, `//sysnb`, `// +build`, `//export` y cgo
      (`// #`), `@ts-` y pragmas de JS/TS, magic comments de Ruby y `#{`, `#requires` de
      PowerShell, anotaciones `@` de PHP;
    - un cambio solo de comentarios cuenta igual si el archivo tiene strings multilínea, heredocs,
      JSX, cgo, líneas que siguen con `\` o un `/*` sin cerrar; en Rust, shell, Ruby, PHP, PowerShell
      y YAML, siempre que las líneas de código tengan comillas;
+   - en shell, una línea con `#` dentro de una expansión que sigue en otra línea (`${…}`, `$(…)`,
+     `$((…))`, `<(…)`, `>(…)`) es código, y un archivo con una línea de código que deja una de
+     esas expansiones abierta nunca es de solo comentarios;
    - una extensión desconocida, un `.py` que no parsea, un cambio de modo, un renombre y los
      archivos nuevos o borrados siguen contando.
 
@@ -1849,7 +1882,8 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
   `--mirror`, `--all`, `--tags`, `--delete`, `+refspec` y similares; `git -c alias.*|remote.*|url.*…`,
   escribir esas claves con `git config`, `git send-pack`, `git update-ref -d`, borrar ramas;
 - los comandos de Atta que cambian la configuración: `atta settings set|reset`,
-  `atta models set|unset|reset|fallback` y `atta init` (con cualquier opción). Las formas de solo
+  `atta models set|unset|reset|fallback`, `atta profiles use|clear` y `atta init` (con cualquier
+  opción). Las formas de solo
   lectura (`atta settings`, `atta settings get`, `atta models`) y `atta doctor` sí se permiten. El
   motivo trae siempre el comando exacto para que lo corras tú en tu terminal. **Excepción: `ask`.**
   El guard responde `permissionDecision: ask` (Claude Code te pide aprobar ese comando exacto)
@@ -1859,7 +1893,11 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
   `;`, `&&`, `||`, pipes, subshells, `$(...)`, backticks, `bash -c`, `env`/`sudo`/`timeout`/`nohup`,
   heredocs, redirecciones ni variables (`VAR=valor atta …`), de hasta 400 caracteres, y lanzada
   como `atta`, `atta.exe`, `atta.cmd` o `python`/`py -m atta.spine.cli`, **sin ruta**: `./atta.sh`,
-  `/ruta/atta` o `x/atta.py` podrían ser un archivo escrito por un agente y reciben `deny`. Una
+  `/ruta/atta` o `x/atta.py` podrían ser un archivo escrito por un agente y reciben `deny`. El
+  `ask` es solo para la forma exacta que el CLI acepta: subcomando y acción en minúsculas (`atta
+  profiles use calidad`); otra escritura (`atta PROFILES USE calidad`) la rechazaría el CLI, así que
+  recibe `deny` sin pista de modo. Las mayúsculas del lanzador no cuentan: `ATTA.EXE profiles use
+  calidad` sigue recibiendo `ask`. Una
   regla `guard.deny_commands` del proyecto que nombre el comando gana sobre el `ask`. Con
   `bypassPermissions`, `dontAsk`, `auto`, sin modo o con
   un modo desconocido, desde un subagente o en un comando compuesto, sigue siendo `deny` (falla
@@ -1994,7 +2032,7 @@ cambia nada; revisa, en orden:
 |---|---|
 | `atta` y `atta-board` en el `PATH` | `✗`: agrega la carpeta `Scripts` de ese Python al `PATH` o `pipx ensurepath` (sin `atta` el hook del guard no bloquea nada) |
 | Python de Atta con pip | `⚠`: para actualizar usa `pipx` o un Python con pip |
-| Repo git, `atta/config.json` válido, `atta/checks.json` con al menos un check | `✗`: sin checks el Filtro siempre falla (sección 4.2) |
+| Repo git, `atta/config.json` válido, `atta/checks.json` con al menos un check | `✗`: sin checks el Filtro siempre falla (sección 4.2). Con un `profile` desconocido: «Quítalo con atta profiles clear en tu terminal o borra «profile» de atta/config.json.» |
 | El shell y el primer comando de cada check de `atta/checks.json` en el `PATH` (F4.x; la misma búsqueda que el Filtro, sección 9) | `⚠`: el Filtro se detiene por configuración (`needs-human`, sin gastar ronda); instálalo o corrige `atta/checks.json` en el checkout principal |
 | Si tu `config.json` no define `routing_matrix`: el routing por defecto cambió (modelos por riesgo, F4) | `⚠`: con `"routing_matrix": true` aceptas la matriz y con `false` conservas el routing de antes (solo una persona edita ese archivo); `atta models` muestra el efecto |
 | Si tu `config.json` tiene un `routing` propio, que incluya al Rastreador en riesgo alto | `⚠`: si nunca lo editaste, borra la clave `routing`; si es tuyo, agrega el reviewer `rastreador` (T3) a `high` |
@@ -2041,6 +2079,8 @@ Corrige lo marcado con ✗ antes de correr /atta.
 | `gh` responde «Could not resolve to a Repository» o no ve un repo privado | La cuenta activa de `gh` no tiene acceso (`atta doctor` lo marca): `gh auth status` y `gh auth switch -u <usuario>` a la cuenta correcta |
 | `atta init` sale con `1` | Un aviso de GitHub: falta `develop` en `origin` o no se pudo crear una label. Los archivos sí se crearon; arréglalo y vuelve a correrlo |
 | `atta init` sale con `2` | `.claude/settings.json` no es JSON válido: corrígelo; no se cambió nada |
+| Todo comando sale `2` con «profile «X» no existe» | `atta/config.json` nombra un perfil que no existe: corre `atta profiles clear` en tu terminal (el único comando que corre así) o borra `profile` del archivo |
+| `atta models set`, `atta profiles use` o `atta settings set` dicen «corre atta init primero» | La carpeta no tiene `atta/config.json`: corre `atta init`; no se creó nada |
 | `atta status` dice «No hay jobs.» y sí hay | Estás fuera del proyecto, o `--project` / `ATTA_PROJECT` apuntan a otra carpeta |
 | Un job sigue en `needs-info` aunque el autor respondió | `atta queue` lo retoma cuando el autor comenta **después** de la pregunta de la Exploradora y hay cupo; si no, corre `atta refresh <job>` a mano |
 | `atta start` rechaza el issue | Lee el motivo: ya tiene job, sin cupo, cerrado, sin la label `atta` o con una label de espera |

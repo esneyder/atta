@@ -267,6 +267,10 @@ Filtro oficial siempre es el de la espina.
   configuración. Una rama que los toque no se auto-mergea.
 - **Denylist de la Cortadora:** deploy, `git push` fuera de `atta/*`, `gh pr merge`, borrar ramas,
   `curl | sh`. La defensa real es la postcondición de la espina (diff y rutas), no el hook.
+- **Configuración solo por personas:** el guard niega a los agentes los comandos que cambian la
+  configuración (`atta settings set|reset`, `atta models set|unset|reset|fallback`,
+  `atta profiles use|clear`, `atta init`); en una sesión interactiva pide aprobar el comando exacto
+  (`ask`), solo en la escritura que el CLI acepta (§8.3, S5).
 - **Solo la espina hace push y merge.**
 - **Credenciales** de proveedores fuera de los worktrees; los agentes no las ven.
 - **Política de proveedores por repo:** qué código puede salir del equipo (forzar T0/local o solo
@@ -342,6 +346,20 @@ Vigía tiene tope: la tercera `REVISE` va a `needs-human`.
 | S5 | Tier del modelo usado | Ver §5 («Implementado en F4.x») |
 | S6 | Comando faltante de un check | Antes de correr, el primer comando de cada check se busca en el `PATH` (`shutil.which`, `PATHEXT` en Windows); si falta es una falla `config` (needs-human, sin ronda): «No se encontró el comando «X» en el PATH de este equipo (check «N»). Instálalo o corrige atta/checks.json en el checkout principal.». Un script con ruta solo se marca si falta en el checkout principal y en el worktree; nunca builtins, prefijos `VAR=valor` ni expansiones o sintaxis compleja. Un comando existente que sale 127 sigue siendo `code`; `/atta run` reintenta cuando el comando existe. `atta doctor` lo avisa (⚠) con la misma búsqueda (`gate.config_problems`) |
 | S7 | Archivo de respuesta | El skill resuelve primero la carpeta temporal del sistema (§6.1) |
+
+### 8.3 Advisories de F2.y y F4.x
+
+De `odd/tasks/f2y-advisories.md`: cierran los pendientes de F2.y (L6, L10, L11) y de F4.x (L9).
+
+| Spec | Ajuste | Cómo funciona hoy |
+|---|---|---|
+| S1 | Perfil desconocido con salida | Un `profile` desconocido en `atta/config.json` sigue bloqueando todo comando (sale `2`, falla cerrado), ahora con la pista «Quítalo con atta profiles clear en tu terminal o borra «profile» de atta/config.json.». `atta profiles clear` es el único comando que corre con esa configuración; `atta doctor` muestra la misma pista |
+| S2 | Valores vigentes en `atta profiles` | Una línea `Vigente:` con los modelos de cada tier y la entrega que rigen, con su origen: un tier escrito con `atta models set` es `proyecto` aunque coincida con el del perfil o el de fábrica; la entrega es `perfil` si es igual al nivel del perfil actual, `proyecto` si es otro valor escrito y de fábrica si no hay clave |
+| S3 | `"profile": null` | Vale como «sin perfil», igual que no tener la clave |
+| S4 | Escribir sin `atta init` | `atta profiles use/clear`, `atta models set/unset/reset/fallback` y `atta settings set/reset` salen `2` sin `atta/config.json` con «No encontré atta/config.json en <raíz>: corre atta init primero. No cambié nada.» y no crean nada; las vistas de solo lectura siguen con los valores por defecto |
+| S5 | `ask` solo para la forma aceptada | El guard pide aprobación solo para la escritura exacta que acepta el CLI (subcomando y acción en minúsculas, p. ej. `atta profiles use`); otra (`atta PROFILES USE`) recibe `deny` sin pista de modo. Las mayúsculas del lanzador (`ATTA.EXE`) no cuentan: sigue siendo `ask` |
+| S6 | Legibilidad del guard | Refactor sin cambio de comportamiento |
+| S7 | `untested` con expansiones de shell y `//sys` | En shell, una línea con `#` dentro de una expansión que sigue en otra línea (`${…}`, `$(…)`, `$((…))`, `<(…)`, `>(…)`) es código, y un archivo cuya línea de código deja una abierta nunca es de solo comentarios. En Go, `//sys` y `//sysnb` cuentan como código, como `//go:` |
 
 ---
 

@@ -18,11 +18,15 @@ Rama: `feat/f2y-advisories` (apilada sobre `feat/f4x-pendientes` en f0b8032, sin
 
 | ID | Specs | Route | Estado | Commit |
 |---|---|---|---|---|
-| T1 | S1, S2, S3, S4, S8 | Perfiles y modelos: salida de un perfil desconocido, `atta profiles` con valores y origen vigentes, `null`, rechazo sin init (worker A) | pendiente | — |
-| T2 | S5, S6, S8 | Guard: `ask` solo para la forma aceptada y refactor de legibilidad sin cambio de comportamiento (worker B); Risk: item 2 → verify | pendiente | — |
-| T3 | S7, S8 | `risk.py`: expansiones de shell multilínea y `//sys` de Go cuentan como código (worker C) | pendiente | — |
-| T4 | S1-S8 | README y docs | pendiente | — |
+| T1 | S1, S2, S3, S4, S8 | Perfiles y modelos: salida de un perfil desconocido, `atta profiles` con valores y origen vigentes, `null`, rechazo sin init (worker A) | hecho | 2b5238f |
+| T2 | S5, S6, S8 | Guard: `ask` solo para la forma aceptada y refactor de legibilidad sin cambio de comportamiento (worker B); Risk: item 2 → verify | hecho | d04ccea + 2d433a4 (tests) |
+| T3 | S7, S8 | `risk.py`: expansiones de shell multilínea y `//sys` de Go cuentan como código (worker C) | hecho | 9101a83 |
+| T4 | S1-S8 | README y docs | hecho | este cambio (sin commit) |
 
 ## Log
 
 - **L1** (usuario) «implemente los pendientes». Respuestas: A1 «Seguir fallando cerrado, pero con salida (Recomendado)»; A3 «Aceptar null como «sin perfil» (Recomendado)»; A4 «Rechazar y pedir `atta init` (Recomendado)»; alcance «Legibilidad del guard (F2.y L6)» y «Advisories de riesgo de F4.x». Los pendientes 1-5 (revisión, push/PR, sandbox, `develop`, tests rojos de `main`) son del usuario o llegan con el merge de F4.x; F3 T6, F5-F7 quedan fuera.
+- **L2** (incidente de rebase) `feat/f2y-advisories` salió de `main` porque `main` estaba en el checkout; se rebasó sobre `feat/f4x-pendientes` y se mergeó como PR #38 junto con F4.x. Las primeras ediciones de T3 se perdieron sin commitear y se rehicieron en `feat/f2y-advisories-cierre` (9101a83).
+- **L3** (verificación independiente de T2) S5, S6 y S8 cumplidos, sin bloqueantes. Corpus: 1.581 comandos / 62.767 claves; solo difieren los casos de S5. Advisories: **A1** (previo) `python -m atta.spine.cli` importa desde el cwd de la sesión, así que un agente podría sombrear el módulo en una carpeta anidada del worktree y seguir recibiendo `ask`; decisión pendiente con el usuario. **A2** formas que el CLI rechaza todavía reciben `ask` (inofensivo: el CLI las rechaza).
+- **L4** (sandbox, terminal) Chequeos pasados: `atta doctor` ⚠ por `pythonx` faltante; pista del perfil desconocido en `atta settings` y en `atta doctor`; `atta profiles clear` sale 0; `"profile": null` aceptado; línea `Vigente:`; sin init sale 2 sin crear nada; guard `ask`/`deny`/`deny`.
+- **L5** (T4) README (perfiles: `Vigente:`, perfil desconocido, `null`, sin init; `models` y `settings` sin init; guard con `atta profiles use|clear` y forma exacta; `untested` con expansiones de shell y `//sys`; doctor y síntomas), `docs/design/arquitectura.md` (§7 y §8.3) y `docs/PLAN.md` (estado, F2.y y F4.x) al día.
