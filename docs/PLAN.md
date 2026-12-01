@@ -150,6 +150,119 @@ prioridad: G1 → G3 → G4/G5 → G7 → G6/G13.
 desatendida) ni la ceremonia de admisión de writers (Atta ya tiene su máquina de estados). La regla
 «nunca le busques la vuelta al guard» ya está en el skill `/atta`.
 
+### 6.3 Lecciones del `plan-loop` de Kernia (backlog P1-P9, a revisar)
+
+Salen de analizar `.claude/workflows/plan-loop.js`, `bug-checklist.md` y los hooks de Kernia (nov-2025).
+Ya están en Atta y no se repiten acá: `PREVENTION:` obligatorio y ratchet (K1), `CHANGES` sin
+hallazgos rechazado (K12), ast-grep bloqueante (K4), merge en el SHA exacto (K6), contadores
+separados (K13), Vigía con contexto limpio que corrige errores de hecho (K10) y lecciones relevantes
+por ruta (G12). Queda **documentado para revisar**, no planificado.
+
+| # | Idea de Kernia | En Atta | Tipo | Por qué vale |
+|---|---|---|---|---|
+| P1 | «Un test que pasa de los dos lados del bug no prueba nada» (regla repetida en el checklist) | **RED contra la base**: el Filtro corre los tests nuevos del job sobre el commit base; tienen que fallar ahí y pasar en la cabeza | Script | Mecaniza K2 («bugfix empieza con test rojo»), hoy prosa |
+| P2 | Fresh-eyes de una sola pasada antes de entregar (solo lectura, timeout, sin reintentos ni polling) | La Cortadora deja el resultado en `build.md` (`## Fresh-eyes`); la espina valida que la sección exista | Prompt + script | Cada hallazgo atrapado antes de las Jardineras ahorra una ronda; medir la tasa de captura |
+| P3 | Un modelo barato nunca revisa ni arregla; cada paso nombra su modelo | Piso de tier para revisores, Refutador y rondas de arreglo en `routing_matrix` (verificar la matriz actual) | Script | El revisor no puede ser el eslabón débil |
+| P4 | Rebase sin conflictos no vuelve a revisión; un CI rojo arranca con un test que reproduce la falla; los arreglos van en commits nuevos, nunca se reescribe lo revisado | `sync` sin conflictos salta la revisión; plantilla de ronda de `gate` con test reproductor; la Cortadora no hace amend ni squash entre rondas | Script + prompt | Rondas más baratas y delta visible para el revisor |
+| P5 | Los desvíos del plan nunca bloquean: se listan y se ofrece registrarlos | Sección `## Desvíos` en la revisión, fuera de los hallazgos y sin gastar ronda | Prompt + script | Separa «se apartó del spec» de «tiene un bug» |
+| P6 | Compuerta manual solo si un humano la escribió (`Manual gate:`); un riesgo que infiere el agente nunca lo es; se junta de tres fuentes; el reporte da el comando exacto para retomar | `Manual gate:` en el issue o el spec; la unión de Exploradora, Cortadora y revisor detiene el job aprobado antes del merge; `atta status` muestra el comando de reanudación | Script | Sin bloqueos inventados y sin compuertas perdidas |
+| P7 | El builder anota `HEAD` del checkout principal y al final verifica que no escribió ahí (hunks propios = fallo, ajenos = aviso) | Postcondición de la espina tras `build` (complementa el guard, K15; verificar si ya existe) | Script | Un agente desatendido no ensucia el árbol de la persona |
+| P8 | La primera corrida es una vista previa (orden, paralelo, modelos, compuertas, advertencias) y arranca con `dale` | `atta run --preview` para lotes de issues | Script | La persona ve el plan de la colonia antes de gastar |
+| P9 | Cada regla del checklist cita su ticket y dice qué test distingue los dos lados del bug | Formato de lección en `lessons.md`: `Prueba:` junto a la regla | Prompt + script | Lecciones accionables, no consejos |
+
+Medir con: hallazgos por ronda y categoría, **recurrencia** (un hallazgo que coincide con una lección
+ya existente es una lección que falló), tasa de captura de fresh-eyes y tasa de RED válido.
+
+### 6.4 Memoria por proyecto: mapa, bitácora y auditoría (backlog M1-M3, a revisar)
+
+Sale de analizar el conocimiento del proyecto de Kernia (`KERNI_DOMAIN.md` + `docs/domain/` +
+`paths.yml`, gobernados por `test/architecture_test.rb`). Atta ya aprende de sus **errores**
+(`lessons.md`, K1/G9/G12), pero cada job arranca **sin mapa del proyecto** (K18 `context.md` está
+diseñado en arquitectura §10 y no existe en código) y **sin acceso a cómo se resolvieron jobs
+anteriores** (`atta/jobs/` está en `.gitignore`: queda local y ningún job futuro lo consulta). Queda
+**documentado para revisar**, no planificado. Complementa la idea de rsc-brain de la rama
+`docs/f4x-brain-backlog`: todo vive en el repo, con stdlib, y un brain externo sería solo espejo.
+
+| # | Idea de Kernia | En Atta | Tipo | Por qué vale |
+|---|---|---|---|---|
+| M1 | **Mapa del proyecto gobernado**: índice chico con tope de bytes en CI que se lee entero; archivos por área mapeados a globs de código; anclas `kd:*` únicas cuyas citas resuelven; la doc se actualiza en el mismo PR | `atta/knowledge/INDEX.md` + `areas/*.md` + `paths.json` + anclas `<!-- atta:slug -->`. Arranque con `atta init --map` (Exploradora cartógrafa, revisado en un PR). La Cortadora actualiza el área de los archivos del diff en el mismo diff; la curación **es** el PR (sin doble curación). El Filtro verifica: todo archivo nuevo cae en un glob, sin globs muertos, anclas únicas y resueltas, tope del índice, y si el diff toca un área sin tocar su doc exige `## Conocimiento: sin cambios porque…` en `build.md` (aviso; fallo con `enforce`). `next.py` pasa a cada rol el índice y las áreas de `FILES:` o del diff, con tope | Script + prompt | Completa K18: menos exploración en frío, menos hallazgos «ya existe» o «contradice una decisión» |
+| M2 | **Bitácora versionada de jobs** (en Kernia: PR, Linear, plan docs) | Al cerrar cada job, sea cual sea el resultado, la espina escribe sin LLM `atta/journal/<job>.md` (~30 líneas): issue, riesgo, decisión, enfoque del spec, archivos, rondas, hallazgos confirmados y refutados, por qué escaló, feedback humano. `atta journal related <paths>` y la Exploradora recibe los jobs previos sobre esas rutas, con tope. Los `feedback-<k>.md` de `needs-human` se cosechan como lecciones igual que los `PREVENTION:` | Script | Cierra el loop `needs-human` → aprendizaje; responde «qué hizo y cómo lo abordó» |
+| M3 | Determinismo y auditoría de contexto | La foto de memoria de un job es el commit base de su worktree (congelada y reproducible). Evento `context_injected` en `events.jsonl` con las áreas, lecciones y entradas de bitácora que recibió cada rol | Script | Auditar qué sabía el agente cuando decidió; resuelve la fricción 1 de rsc-brain |
+
+**Riesgos.** Doc que se pudre o crece (Kernia ya ronda 1,25 MB): tope del índice, lectura por
+`paths.json` y lo mecanizable sale a reglas. Conflictos con jobs en paralelo: archivos por área y un
+archivo de bitácora por job. Hechos falsos en el mapa: los revisan las Jardineras y la Vigía contra el
+código. PR más grandes: medir líneas de doc por PR y tiempo de revisión.
+
+**Medir con:** tokens y tiempo de Exploradora y Guía antes y después del mapa; hallazgos «ya existe» o
+«contradice una decisión»; recurrencia de lecciones; cobertura del mapa (% de archivos en globs); jobs
+que tocaron un área sin actualizar su doc.
+
+**Decisiones abiertas.**
+
+1. Orden: M2 primero (determinista, barata, cierra el loop de `needs-human`) o M1 primero.
+2. Dónde vive la bitácora de los jobs que no se mergean: commit del bot en `develop`, rama
+   `atta/journal`, o solo los mergeados.
+3. La rama `docs/f4x-brain-backlog`: mergearla como contexto, renumerando su «6.2 Memoria compartida»,
+   que choca con la §6.2 de `main`.
+
+**Herramientas evaluadas (nov-2025, decisión tentativa).** La fuente de verdad sigue en el repo, en
+Markdown escrito por la espina (`lessons.md`, M1, M2). **Engram** (binario Go, SQLite+FTS5, MCP/CLI/HTTP,
+MIT, soporta Claude Code y Pi) entra solo como **adaptador opcional** (`memory.backend: engram`, apagado
+por defecto): la espina exporta lecciones y bitácora al cerrar el job (`topic_key = atta/<área>/<slug>`,
+vía CLI, sin dependencias de Python), consulta en el intake y **congela el resultado como artefacto del
+job** (M3); `atta doctor` detecta el binario. Va después de M2 y solo si la búsqueda stdlib no alcanza
+(búsqueda entre repos o sesiones). Descartadas como núcleo: **rsc-brain** (Postgres + Docker + Caddy,
+v0.7 temprana, doble curación con la Reina; queda como destino de exportación para memoria de
+organización en F6+), **basic-memory** (AGPL-3.0, Python 3.12+), **Graphiti/Zep** y **Mem0** (extracción
+por LLM, no deterministas, infra obligatoria), **Beads** (duplica GitHub Issues). Ideas a tomar sin
+adoptar: de **OwnMem** (memoria git-native en niveles ruteo/área/tema) la entrada que baja a
+«advisory» cuando su evidencia cambió, el tope de entradas que solo baja y la búsqueda que se abstiene
+diciendo por qué; de **Beads** el claim atómico (ver C1); de **rsc-brain** el desvanecimiento por tipo
+(notas expiran, decisiones quedan).
+
+### 6.5 Concurrencia entre jobs (backlog C1-C7, a revisar)
+
+Sale de revisar qué pasa con varios issues a la vez (nov-2025). **Cubierto hoy:** worktree y rama por
+job (`flow.py:494-509`, `branches.py`), un solo job por issue (`store.py:78-87`), lock por job con
+escritura atómica (`lock.py`, `store.py`), cosecha de lecciones con lock e idempotente, sincronización con
+`develop` antes del merge (conflicto → build; diff cambiado → review, K7; mismo diff → merge-checks),
+merge en el SHA exacto (K6), `concurrency` = 3 y `BLOCKED-BY`. Queda **documentado para revisar**.
+
+| # | Hueco | Evidencia | Propuesta | Tipo |
+|---|---|---|---|---|
+| C1 | Dos `atta start` simultáneos superan `concurrency`: el conteo se lee sin lock | `flow.py:422` | Lock de cola en `atta/jobs/` para `start`, `queue` y `next`, y claim atómico del job (idea de Beads) para que dos sesiones no lancen el mismo agente | Script |
+| C2 | Dos jobs con migraciones: `MIGRATION:` se guarda y nada lo lee | `intake.py:88-99`, `cli.py:89` | Un job con migración corre solo: no arranca si hay otro activo y nada arranca a su lado | Script |
+| C3 | Dos jobs que tocan los mismos archivos se enteran recién al sincronizar, con una ronda gastada | sin código | Al arrancar, comparar `FILES:` con los jobs activos: solapamiento → esperar (como `BLOCKED-BY`) o avisar según config | Script |
+| C4 | Conflicto semántico: mergea limpio, el diff no cambia y rompe | `flow.py:891-897` | Ya corren los merge-checks; documentar que dependen de `checks.json` y que `atta doctor` avise si no hay tests en los merge-checks | Script + docs |
+| C5 | El agente del job A puede escribir en el worktree de B | `guard.py:633-640` | Atar el guard al job del agente (`ATTA_JOB_ID` en el entorno del subagente) | Script |
+| C6 | Suites en paralelo comparten puertos o base de datos | `gate.py:494` | Pasar `ATTA_JOB_ID` y `ATTA_SLOT` a los checks para que el proyecto derive puertos y BD (como el `DB_NAME` por worktree de Kernia) | Script + docs |
+| C7 | Bordes menores: `atta merge` largo sin lock (segunda sesión reanuda en el mismo worktree), `_apply_rework` escribe `events.jsonl` sin lock, `fetch`/`worktree add` concurrentes en el checkout principal dependen de los locks de git | `flow.py:1416`, `flow.py:928`, `flow.py:504-506` | Lock de merge por job, append bajo lock y un lock corto para operaciones de git en el checkout principal | Script |
+
+### 6.6 Lecciones del curso *Learn Harness Engineering* (backlog H1-H8, a revisar)
+
+Salen de [walkinglabs/learn-harness-engineering](https://walkinglabs.github.io/learn-harness-engineering/en/)
+(leídas: portada, plantillas, temario, L01, L06, L11, L13, L14). Atta ya es lo que el curso llama un
+*grafo* (L14): constructor y verificador separados, verificación adversarial (G4/G6), reintentos
+acotados (K13), nodo humano antes del merge, worktrees, DoD que la máquina verifica (K3), el repo como
+registro (§10) y divulgación progresiva (G12). No se adoptan sus plantillas (`init.sh`,
+`claude-progress.md`, `feature_list.json`): duplicarían `job.json`, los issues y la máquina de estados.
+Queda **documentado para revisar**.
+
+| # | Idea del curso | En Atta | Tipo | Por qué vale |
+|---|---|---|---|---|
+| H1 | **Anclas contra Goodhart** (L14): un lazo que optimiza su propia métrica aprende a hacerla subir | Muestreo humano de un N% de merges aprobados por regla o con hallazgos refutados (`atta audit sample`, evento con el resultado); defectos escapados post-merge como ancla; dejar explícito que ningún lazo toca `checks.json` ni las reglas (`protected_paths`) | Script | Sin anclas, `merge_rate` y rondas pueden mejorar porque la colonia aprende a aprobar más |
+| H2 | Atribuir cada falla a una de cinco capas: spec, contexto, entorno, verificación, estado (L01) | `cause_layer` en cada escalada y ronda fallida (extiende `KIND: config\|code`) | Script + prompt | Muestra qué capa es el cuello de botella antes de culpar al modelo |
+| H3 | Fase de inicialización: base sana antes de trabajar (L06) | Antes de la Cortadora, correr los checks sobre el commit base en el worktree; base en rojo → `needs-human` con causa «entorno», sin gastar ronda. La misma corrida alimenta P1 (RED contra la base) | Script | El job no paga por una base rota; un mecanismo cubre H3 y P1 |
+| H4 | Calibrar evaluadores contra el juicio humano en 3-5 ciclos registrados (plantilla de rúbrica, L11) | `atta feedback agree\|disagree <job>` sobre los veredictos de la Reina y el Soldado; medir la divergencia y ajustar plantillas | Script + prompt | Los evaluadores «se convencen de aprobar» |
+| H5 | Ablación: sacar un componente y ver si la calidad baja (plantilla `quality-document`) | En F6, correr el benchmark sin Vigía, Refutador, Rastreador o lecciones, uno a la vez | Benchmark | Justifica con datos cada pieza de la colonia |
+| H6 | *Sprint contract*: alcance, estándares de verificación y **exclusiones** (L11) | `## Fuera de alcance` en `spec.md`, usado por el revisor (enlaza con P5) | Prompt + script | Frena el desvío de alcance con una base explícita |
+| H7 | Traza tipo OpenTelemetry: una traza por sesión, un span por tarea, sub-spans por verificación (L11) | `atta events --otel`: traza por job, span por etapa, sub-span por check; JSON con stdlib | Script | Ver los jobs en Jaeger o Grafana sin agregar dependencias |
+| H8 | *Orchestration tax*: la persona es el único lock global (L14) | Tope de pendientes humanos (`awaiting-merge` + `needs-human`) que frena la cola, y métrica de espera humana (`blocked_s`) | Script | La capacidad de revisión humana es el techo real de la fábrica |
+
+Prioridad sugerida: H3 + P1 → H1 → H2 y H4 → H5 en F6 → H6, H7, H8. Para F5, leer la sección *Harness
+Design Breakdowns* del curso sobre Pi antes de escribir `PiRunner`.
+
 ## 7. Decisiones
 
 **Tomadas**
