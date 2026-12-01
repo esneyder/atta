@@ -12,6 +12,7 @@ Rama: `feat/f2y-advisories` (apilada sobre `feat/f4x-pendientes` en f0b8032, sin
 - **S5** A5, textual (F2.y L10): «`atta PROFILES USE` recibe ask pero el CLI lo rechaza». El guard da `ask` solo a la forma que el CLI acepta.
 - **S6** Legibilidad del guard, textual (F2.y L6): «docstring del guard largo, `_NOT_PLAIN_*` casi duplicados, `MAX_SHOWN_COMMAND` sin explicar (explicado ahora), `evaluate()` frente a `decide()` (un resultado no-`None` de `evaluate` no es un allow), helpers de test repetidos». Decisión del usuario: «Refactor sin cambio de comportamiento».
 - **S7** Advisories de F4.x L9, textual: «expansiones de shell multilínea sin comillas, `//sys` de Go». Decisión del usuario: «Expansiones de shell multilínea y `//sys` de Go cuentan como código para `untested`.»
+- **S9** A1 del guard (verificación de T2, L3): «`python -m atta.spine.cli` carga el módulo desde la carpeta en la que está parada la sesión, así que un agente puede poner su propio `atta/spine/cli.py` en una subcarpeta del worktree, pararse ahí y aun así recibir `ask`». Decisión del usuario: «ask solo desde la raíz del proyecto (Recomendado)»: «python -m recibe ask solo si la sesión está en la raíz del proyecto, donde `atta/**` está protegido para los agentes; desde cualquier otra carpeta, deny. `atta`, `atta.exe` y `atta.cmd` siguen igual.»
 - **S8** Reglas vigentes: multiplataforma; solo stdlib; configuración solo por humanos (el guard); mensajes en español con la voz de Atta; README, ayuda y docs al día.
 
 ## Tasks
@@ -22,6 +23,7 @@ Rama: `feat/f2y-advisories` (apilada sobre `feat/f4x-pendientes` en f0b8032, sin
 | T2 | S5, S6, S8 | Guard: `ask` solo para la forma aceptada y refactor de legibilidad sin cambio de comportamiento (worker B); Risk: item 2 → verify | hecho | d04ccea + 2d433a4 (tests) |
 | T3 | S7, S8 | `risk.py`: expansiones de shell multilínea y `//sys` de Go cuentan como código (worker C) | hecho | 9101a83 |
 | T4 | S1-S8 | README y docs | hecho | b72ca39 |
+| T5 | S9, S8 | Guard: `python -m atta.spine.cli` con subcomando de configuración recibe `ask` solo con el cwd del hook en la raíz del proyecto; Risk: item 2 → verify | pendiente | — |
 
 ## Log
 
@@ -30,3 +32,4 @@ Rama: `feat/f2y-advisories` (apilada sobre `feat/f4x-pendientes` en f0b8032, sin
 - **L3** (verificación independiente de T2) S5, S6 y S8 cumplidos, sin bloqueantes. Corpus: 1.581 comandos / 62.767 claves; solo difieren los casos de S5. Advisories: **A1** (previo) `python -m atta.spine.cli` importa desde el cwd de la sesión, así que un agente podría sombrear el módulo en una carpeta anidada del worktree y seguir recibiendo `ask`; decisión pendiente con el usuario. **A2** formas que el CLI rechaza todavía reciben `ask` (inofensivo: el CLI las rechaza).
 - **L4** (sandbox, terminal) Chequeos pasados: `atta doctor` ⚠ por `pythonx` faltante; pista del perfil desconocido en `atta settings` y en `atta doctor`; `atta profiles clear` sale 0; `"profile": null` aceptado; línea `Vigente:`; sin init sale 2 sin crear nada; guard `ask`/`deny`/`deny`.
 - **L5** (T4) README (perfiles: `Vigente:`, perfil desconocido, `null`, sin init; `models` y `settings` sin init; guard con `atta profiles use|clear` y forma exacta; `untested` con expansiones de shell y `//sys`; doctor y síntomas), `docs/design/arquitectura.md` (§7 y §8.3) y `docs/PLAN.md` (estado, F2.y y F4.x) al día.
+- **L6** (usuario) siguiente paso: «Primero los cierres, después H3 (Recomendado)»; A1: «ask solo desde la raíz del proyecto (Recomendado)»; ramas: «PR main → develop y desde ahora todo a develop (Recomendado)». `origin/develop` ya estaba al día con `main` (bd12472, más dos commits de docs del plan), así que no hizo falta el PR; `feat/f2y-advisories-cierre` se rebaseó sobre `origin/develop`.
