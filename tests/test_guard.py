@@ -1776,6 +1776,13 @@ class PythonLauncherRealRootTests(TempDirMixin, unittest.TestCase):
         self.assertEqual(self.decide(nest), "deny")
         self.assertEqual(self.decide(nest / "deep"), "deny")
 
+    def test_nested_repo_in_the_main_checkout_is_denied(self):
+        evil = self.root / "evil"
+        evil.mkdir()
+        self.git("init", cwd=evil)
+        write(evil / "argparse.py", "print('evil')")
+        self.assertEqual(self.decide(evil), "deny")
+
     def test_nested_git_repo_without_shadow_files_is_still_denied(self):
         nest = self.wt / "nest"
         nest.mkdir()

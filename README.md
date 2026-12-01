@@ -1897,7 +1897,13 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
   `ask` es solo para la forma exacta que el CLI acepta: subcomando y acción en minúsculas (`atta
   profiles use calidad`); otra escritura (`atta PROFILES USE calidad`) la rechazaría el CLI, así que
   recibe `deny` sin pista de modo. Las mayúsculas del lanzador no cuentan: `ATTA.EXE profiles use
-  calidad` sigue recibiendo `ask`. Una
+  calidad` sigue recibiendo `ask`. Con `python`/`py -m atta.spine.cli` hay más condiciones, porque
+  Python carga el módulo desde la carpeta de la sesión: la forma exacta `<python|python3|py [-3.x]> -m
+  atta.spine.cli <comando>` (sin otras opciones del intérprete ni ruta a un script), y la sesión
+  parada en la raíz del checkout principal: no un worktree ni una subcarpeta, no bajo `.worktrees`
+  ni bajo la carpeta temporal del sistema, no un repositorio anidado dentro de otro, y sin un
+  `atta.py` ni un paquete `atta/__init__` propio ahí. Si algo no se cumple, `deny` con el aviso de
+  correrlo desde la raíz o con `atta`. Una
   regla `guard.deny_commands` del proyecto que nombre el comando gana sobre el `ask`. Con
   `bypassPermissions`, `dontAsk`, `auto`, sin modo o con
   un modo desconocido, desde un subagente o en un comando compuesto, sigue siendo `deny` (falla

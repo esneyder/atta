@@ -1297,7 +1297,7 @@ def _python_may_ask(ctx: "_Ctx") -> bool:
     `cd` before the command) is the resolved project root; no path component of the root is
     `.worktrees` and the root is not under the system temp dir (a folder an agent can write and
     `git init`); the root is the main checkout, not a linked worktree; nothing in it shadows the
-    installed package."""
+    installed package; and the root is not nested inside another git work tree."""
     if not ctx.cwd_known or ctx.cwd is None:
         return False
     cwd = _real(ctx.cwd)
@@ -1311,6 +1311,10 @@ def _python_may_ask(ctx: "_Ctx") -> bool:
     if git_entry.exists() and not git_entry.is_dir():
         return False
     if project.main_checkout(ctx.root) is not None:
+        return False
+    # R1: a repository nested inside another work tree (e.g. `git init`/`git clone` by an agent
+    # inside the main checkout) is not a project root a person opened.
+    if any((parent / ".git").exists() for parent in ctx.root.parents):
         return False
     return not _shadows_atta(cwd)
 
