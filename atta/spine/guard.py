@@ -137,6 +137,9 @@ Atta configuration commands (L29; F2.y S4, advisories S5)
   - the command fits in MAX_SHOWN_COMMAND (400) characters, so the prompt shows it whole;
   - the subcommand and its action are spelled exactly as the CLI accepts them (argparse is
     case-sensitive: `atta PROFILES USE` would be approved and then rejected);
+  - run through a Python launcher (`python -m atta.spine.cli`, which imports the module from the
+    session's folder), the hook `cwd` -- plus any `cd` before it -- is the project root (real
+    paths); from any other folder, or when unknown, it is `deny` (S9);
   - no `guard.deny_commands` rule of the project matches it.
   `ask` is never given to a non-config command. Every reason carries the exact command (cut at
   400 characters) for the human's terminal; a plain, exactly spelled command from the main
@@ -452,6 +455,7 @@ def _evaluate(hook, root, explicit, environ) -> None:
     ctx = _Ctx(root, cfg, rules, base, environ,
                subagent=isinstance(agent_id, str) and bool(agent_id.strip()))
     ctx.command = _shown_command(command)
+    ctx.cwd_known = cwd is not None
     # S4: `ask` only for a person at an interactive prompt: main session (agent_id absent or
     # blank; any other value fails closed) running a single plain Atta invocation.
     main = agent_id is None or (isinstance(agent_id, str) and not agent_id.strip())
@@ -656,6 +660,9 @@ class _Ctx:
         self.command = ""
         self.ask_ok = False
         self.mode_hint = ""
+        # S9: False when the hook gave no usable `cwd`; then the folder the session stands in is
+        # unknown and a Python launcher is never asked.
+        self.cwd_known = True
 
 
 def deny_rules(cfg: dict):
@@ -1209,7 +1216,7 @@ def _check_words(words: list[str], ctx: _Ctx, powershell: bool, depth: int) -> N
         if atta_args is not None:
             if ctx.ask_ok:
                 _check_deny_rules(name, args, ctx)
-            _check_atta(atta_args, ctx)
+            _check_atta(atta_args, ctx, python=True)
     _check_deny_rules(name, args, ctx)
 
 
@@ -1232,9 +1239,18 @@ def _first_positional(args: list[str], valued=()) -> tuple[str | None, list[str]
     return None, []
 
 
-def _check_atta(args: list[str], ctx: "_Ctx | None" = None) -> None:
+def _at_project_root(ctx: "_Ctx") -> bool:
+    """True when the folder the command runs in (hook `cwd` plus any `cd` before it) is certainly
+    the project root: resolved real paths, compared like the rest of the guard."""
+    if not ctx.cwd_known or ctx.cwd is None:
+        return False
+    return _relparts(_real(ctx.cwd), ctx.root) == ()
+
+
+def _check_atta(args: list[str], ctx: "_Ctx | None" = None, python: bool = False) -> None:
     """Deny Atta's configuration-mutating subcommands, and the driver-only ones inside a
-    subagent (see module docstring)."""
+    subagent (see module docstring). `python`: Atta runs as `python -m atta.spine.cli`, which
+    imports the module from the session's folder, so `ask` needs the session at the root (S9)."""
     typed, rest = _first_positional(args, _ATTA_GLOBAL_VALUED)
     subcmd = (typed or "").lower()
     if subcmd in _ATTA_DRIVER_ONLY and ctx is not None and ctx.subagent:
@@ -1257,6 +1273,11 @@ def _check_atta(args: list[str], ctx: "_Ctx | None" = None) -> None:
         exact = exact and typed == action
         shown += f" {action}"
     command = ctx.command if ctx is not None else ""
+    if ctx is not None and ctx.ask_ok and exact and python and not _at_project_root(ctx):
+        raise Deny(f"Atta solo te pregunta por «python -m» si la sesión está en la raíz del "
+                   "proyecto; desde otra carpeta ese módulo podría ser un archivo escrito por un "
+                   f"agente. Corre el comando desde la raíz del proyecto o con `atta` ({shown}). "
+                   f"Comando: {command}")
     if ctx is not None and ctx.ask_ok and exact:
         raise Ask(f"Atta pide tu aprobación para cambiar la configuración ({shown}). Comando "
                   f"exacto: {command}. Apruébalo solo si lo pediste tú; si no, recházalo y corre "

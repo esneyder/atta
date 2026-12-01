@@ -1237,6 +1237,109 @@ class AskConfigCommandTests(GuardBase):
         self.assertAsk(self.decide("py -3.11 -m atta.spine.cli init", tool="PowerShell"),
                        "atta init", "py -3.11 -m atta.spine.cli init")
 
+    # S9 (F2.y T5, A1): `python -m atta.spine.cli` loads the module from the session's folder,
+    # so it gets `ask` only from the project root (where atta/** is protected for agents).
+    PY_LAUNCHERS = (
+        ("python -m atta.spine.cli settings set max_rounds 9", "atta settings set"),
+        ("python3.11 -m atta.spine.cli init", "atta init"),
+        ("py -3.11 -m atta.spine.cli profiles clear", "atta profiles clear"),
+        ("py -m atta.spine.cli models reset", "atta models reset"),
+        ("python.exe -m atta.spine.cli models unset --role guia", "atta models unset"),
+        ("python -X utf8 -m atta.spine.cli init", "atta init"),
+    )
+    ATTA_LAUNCHERS = (
+        ("atta settings set max_rounds 9", "atta settings set"),
+        ("atta.exe models reset", "atta models reset"),
+        ("atta.cmd profiles use calidad", "atta profiles use"),
+    )
+    NOT_ROOT = ("Atta solo te pregunta por «python -m» si la sesión está en la raíz del proyecto; "
+                "desde otra carpeta ese módulo podría ser un archivo escrito por un agente. "
+                "Corre el comando desde la raíz del proyecto o con `atta` ({shown}). "
+                "Comando: {command}")
+
+    def decide_in(self, command, cwd, tool="Bash", mode="default"):
+        return guard.decide(self.shell_hook(command, tool, cwd=cwd, mode=mode), root=self.root)
+
+    def assertNotRoot(self, got, shown, command):
+        self.assertEqual(got, ("deny", self.NOT_ROOT.format(shown=shown, command=command)))
+
+    def folders(self):
+        sub = self.root / "sub"
+        deep = self.wt / "sub"
+        deep.mkdir(parents=True)
+        sub.mkdir()
+        return {"subfolder": sub, "atta dir": self.root / "atta", "worktree": self.wt,
+                "worktree subfolder": deep}
+
+    def test_python_config_command_asks_only_from_the_project_root(self):
+        for tool in ("Bash", "PowerShell"):
+            for command, shown in self.PY_LAUNCHERS:
+                with self.subTest(tool=tool, command=command):
+                    self.assertAsk(self.decide_in(command, self.root, tool), shown, command)
+
+    def test_python_config_command_is_denied_from_any_other_folder(self):
+        for name, cwd in self.folders().items():
+            for tool in ("Bash", "PowerShell"):
+                for command, shown in self.PY_LAUNCHERS:
+                    with self.subTest(folder=name, tool=tool, command=command):
+                        self.assertNotRoot(self.decide_in(command, cwd, tool), shown, command)
+
+    def test_worktree_by_id_with_dashes_is_denied(self):
+        cwd = self.root / ".worktrees" / "7-x" / "sub"
+        cwd.mkdir(parents=True)
+        command = "python -m atta.spine.cli init"
+        self.assertNotRoot(self.decide_in(command, cwd), "atta init", command)
+
+    def test_python_config_command_with_unknown_cwd_is_denied(self):
+        command = "python -m atta.spine.cli init"
+        for cwd in (None, self.root / "no-such-folder", ""):
+            hook = self.shell_hook(command, mode="default")
+            if cwd is None:
+                del hook["cwd"]
+            else:
+                hook["cwd"] = str(cwd)
+            with self.subTest(cwd=cwd):
+                self.assertNotRoot(guard.decide(hook, root=self.root), "atta init", command)
+
+    def test_python_after_cd_is_denied(self):
+        (self.root / "sub").mkdir()
+        for command in ("cd sub && python -m atta.spine.cli init",
+                        "pushd sub; python -m atta.spine.cli init",
+                        "Set-Location sub; py -3.11 -m atta.spine.cli init",
+                        "cd sub && py -3.11 -m atta.spine.cli init",
+                        "cd .\\sub && python -m atta.spine.cli init",
+                        "cd $X && python -m atta.spine.cli init"):
+            for tool in ("Bash", "PowerShell"):
+                with self.subTest(command=command, tool=tool):
+                    got = self.decide_in(command, self.root, tool)
+                    self.assertEqual(got[0], "deny")
+                    self.assertNotEqual(got[0], "ask")
+
+    def test_python_after_cd_to_the_root_is_still_never_asked(self):
+        (self.root / "sub").mkdir()
+        got = self.decide_in("cd .. && python -m atta.spine.cli init", self.root / "sub")
+        self.assertEqual(got[0], "deny")
+
+    def test_python_non_config_command_keeps_its_decision_from_any_folder(self):
+        for cwd in self.folders().values():
+            for command in ("python -m atta.spine.cli status", "py -3.11 -m atta.spine.cli "
+                            f"next {JID}", "python -m atta.spine.cli settings get max_rounds",
+                            "python -m atta.spine.cli profiles"):
+                with self.subTest(cwd=cwd, command=command):
+                    self.assertIsNone(self.decide_in(command, cwd))
+
+    def test_atta_launchers_still_ask_from_a_subfolder(self):  # PRESERVE
+        for name, cwd in self.folders().items():
+            for command, shown in self.ATTA_LAUNCHERS:
+                for tool in ("Bash", "PowerShell"):
+                    with self.subTest(folder=name, tool=tool, command=command):
+                        self.assertAsk(self.decide_in(command, cwd, tool), shown, command)
+
+    def test_python_denied_by_mode_keeps_the_mode_hint_from_the_root(self):  # PRESERVE
+        command = "python -m atta.spine.cli init"
+        self.assertDenyByMode(self.decide_in(command, self.root, mode="bypassPermissions"),
+                              "atta init", command, "bypassPermissions")
+
     def test_surrounding_whitespace_is_still_plain(self):
         self.assertAsk(self.decide("  atta init  "), "atta init", "atta init")
 
