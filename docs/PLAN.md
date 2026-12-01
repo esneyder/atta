@@ -86,6 +86,31 @@ en la sección 13 de [`arquitectura.md`](design/arquitectura.md).
 
 Cada fase se entrega en commits de unidad de trabajo (~400 líneas) con tests y docs junto al comportamiento.
 
+### 6.1 Lecciones de gentle-ai para Atta (backlog G1-G13)
+
+Salen de usar gentle-ai / gentle-shell durante la construcción de Atta y de su documentación. Orden de
+prioridad: G1 → G3 → G4/G5 → G7 → G6/G13.
+
+| # | Idea de gentle-ai | En Atta | Fase | Por qué vale |
+|---|---|---|---|---|
+| G1 | `gentle-ai doctor` | `atta doctor`: `atta` en PATH, Python con pip, cuenta de `gh` con acceso al repo, `origin/develop`, labels, hook instalado, `checks.json` no vacío, versión de Claude Code y `/atta` registrado | F2.x | Habría detectado de entrada cada tropiezo de la corrida real |
+| G2 | `gentle-ai sync` (assets administrados) | `atta init --check`: avisa si los agentes, el skill o el comando del proyecto quedaron atrás de la versión instalada | F2.x | Hoy se actualiza a mano con `--force` |
+| G3 | Profundidad de revisión por riesgo + lista de alto riesgo (datos irreversibles, seguridad, contratos consumidos, concurrencia, entrega/CI, cambios sin test que los detecte) | El riesgo sale de **reglas** sobre el diff además del juicio de la Exploradora; si el diff toca esas categorías, sube | F3 | Hace verificable el riesgo que decide revisores y auto-merge (T13) |
+| G4 | Refutador de hallazgos graves | Un Refutador barato (Haiku, solo lectura) confirma o descarta cada `CHANGES` antes de abrir otra ronda | F3 | Cada `CHANGES` falso cuesta una ronda entera: ataca la lentitud |
+| G5 | Una sola corrección acotada | La ronda de corrección solo puede tocar lo señalado por los hallazgos (alcance verificado por la espina); si no alcanza → `needs-human` | F3 | Evita quemar rondas en cambios que se desvían |
+| G6 | Verificador independiente adversarial | Rol **Rastreador** (solo riesgo alto): intenta romper el cambio y reporta bypasses | F3 | En la construcción de Atta encontró bypasses que los tests no veían |
+| G7 | Perfiles con cadenas de fallback (cuota, rate limit, red; no contexto) | `atta models` con `fallbacks` por tier (decisión F4 L4; nunca a un modelo más caro); el cambio queda en `events.jsonl` | F4 | Un 429 no corta el job |
+| G8 | Orquestador barato (full-delegation) | `/atta` corre en Haiku: con `atta next` el orquestador ya no razona el pipeline | F4 | El orquestador era la mayor parte del costo |
+| G9 | Engram: memoria como tema que evoluciona (buscar → actualizar, no duplicar) | La Cultivadora actualiza una lección existente en vez de agregar otra | F3 | `lessons.md` no crece hasta volverse inmanejable |
+| G10 | Reporte estructurado de los workers (status, cambios, evidencia, riesgos, foco de revisión) | `build.md` con secciones fijas que la espina valida | F3 | La Reina revisa evidencia, no prosa |
+| G11 | Specs con citas textuales (ODD) | La Guía copia tal cual los criterios de aceptación del issue | F3 | El modelo barato no «interpreta» de más |
+| G12 | Presupuesto de evidencia y de contexto | Cada agente recibe solo spec + diff + lecciones relevantes, con tope | F3 | Menos tokens y menos tiempo por etapa |
+| G13 | Judgment Day (dos jueces ciegos) | Soldado en riesgo alto: dos jueces baratos e independientes contra un juez caro, medido | F6 | Calidad parecida a menor costo, si el benchmark lo confirma |
+
+**No se adopta:** el review nativo con consentimiento interactivo por candidato (choca con una fábrica
+desatendida) ni la ceremonia de admisión de writers (Atta ya tiene su máquina de estados). La regla
+«nunca le busques la vuelta al guard» ya está en el skill `/atta`.
+
 ### 6.2 Configuración interactiva (F2.y, hecha)
 
 Pedido del usuario: «todo el tema de configuraciones es completo y poco practico con comandos …
@@ -124,31 +149,6 @@ Preguntas abiertas (se deciden antes de implementar):
    contra CSRF y confirmación local.
 4. **Perfiles.** Formato (archivo por usuario o por proyecto) y cómo conviven con los overrides de
    `atta models`.
-
-### 6.1 Lecciones de gentle-ai para Atta (backlog G1-G13)
-
-Salen de usar gentle-ai / gentle-shell durante la construcción de Atta y de su documentación. Orden de
-prioridad: G1 → G3 → G4/G5 → G7 → G6/G13.
-
-| # | Idea de gentle-ai | En Atta | Fase | Por qué vale |
-|---|---|---|---|---|
-| G1 | `gentle-ai doctor` | `atta doctor`: `atta` en PATH, Python con pip, cuenta de `gh` con acceso al repo, `origin/develop`, labels, hook instalado, `checks.json` no vacío, versión de Claude Code y `/atta` registrado | F2.x | Habría detectado de entrada cada tropiezo de la corrida real |
-| G2 | `gentle-ai sync` (assets administrados) | `atta init --check`: avisa si los agentes, el skill o el comando del proyecto quedaron atrás de la versión instalada | F2.x | Hoy se actualiza a mano con `--force` |
-| G3 | Profundidad de revisión por riesgo + lista de alto riesgo (datos irreversibles, seguridad, contratos consumidos, concurrencia, entrega/CI, cambios sin test que los detecte) | El riesgo sale de **reglas** sobre el diff además del juicio de la Exploradora; si el diff toca esas categorías, sube | F3 | Hace verificable el riesgo que decide revisores y auto-merge (T13) |
-| G4 | Refutador de hallazgos graves | Un Refutador barato (Haiku, solo lectura) confirma o descarta cada `CHANGES` antes de abrir otra ronda | F3 | Cada `CHANGES` falso cuesta una ronda entera: ataca la lentitud |
-| G5 | Una sola corrección acotada | La ronda de corrección solo puede tocar lo señalado por los hallazgos (alcance verificado por la espina); si no alcanza → `needs-human` | F3 | Evita quemar rondas en cambios que se desvían |
-| G6 | Verificador independiente adversarial | Rol **Rastreador** (solo riesgo alto): intenta romper el cambio y reporta bypasses | F3 | En la construcción de Atta encontró bypasses que los tests no veían |
-| G7 | Perfiles con cadenas de fallback (cuota, rate limit, red; no contexto) | `atta models` con `fallbacks` por tier (decisión F4 L4; nunca a un modelo más caro); el cambio queda en `events.jsonl` | F4 | Un 429 no corta el job |
-| G8 | Orquestador barato (full-delegation) | `/atta` corre en Haiku: con `atta next` el orquestador ya no razona el pipeline | F4 | El orquestador era la mayor parte del costo |
-| G9 | Engram: memoria como tema que evoluciona (buscar → actualizar, no duplicar) | La Cultivadora actualiza una lección existente en vez de agregar otra | F3 | `lessons.md` no crece hasta volverse inmanejable |
-| G10 | Reporte estructurado de los workers (status, cambios, evidencia, riesgos, foco de revisión) | `build.md` con secciones fijas que la espina valida | F3 | La Reina revisa evidencia, no prosa |
-| G11 | Specs con citas textuales (ODD) | La Guía copia tal cual los criterios de aceptación del issue | F3 | El modelo barato no «interpreta» de más |
-| G12 | Presupuesto de evidencia y de contexto | Cada agente recibe solo spec + diff + lecciones relevantes, con tope | F3 | Menos tokens y menos tiempo por etapa |
-| G13 | Judgment Day (dos jueces ciegos) | Soldado en riesgo alto: dos jueces baratos e independientes contra un juez caro, medido | F6 | Calidad parecida a menor costo, si el benchmark lo confirma |
-
-**No se adopta:** el review nativo con consentimiento interactivo por candidato (choca con una fábrica
-desatendida) ni la ceremonia de admisión de writers (Atta ya tiene su máquina de estados). La regla
-«nunca le busques la vuelta al guard» ya está en el skill `/atta`.
 
 ### 6.3 Lecciones del `plan-loop` de Kernia (backlog P1-P9, a revisar)
 
