@@ -137,6 +137,14 @@ Atta configuration commands (L29; F2.y S4, advisories S5)
   - the command fits in MAX_SHOWN_COMMAND (400) characters, so the prompt shows it whole;
   - the subcommand and its action are spelled exactly as the CLI accepts them (argparse is
     case-sensitive: `atta PROFILES USE` would be approved and then rejected);
+  - run through a Python launcher (`python -m atta.spine.cli`, which imports the module from the
+    session's folder) in exactly the shape `<launcher> [py -3.x] -m atta.spine.cli <args>` (no
+    interpreter flag, no script path), the hook `cwd` -- plus any `cd` before it -- is the
+    project root (real paths), that root is the main checkout (no `.worktrees` component, not a
+    linked worktree, not under the system temp dir) and has no `atta.py`, `atta.*.so|pyd` or
+    regular package `atta/__init__.*` of its own (except the guard's own package); otherwise, or
+    when the folder is unknown, it is `deny` (S9). A `-m atta.spine.cli` hidden by other flags
+    is a config command too, so it is denied;
   - no `guard.deny_commands` rule of the project matches it.
   `ask` is never given to a non-config command. Every reason carries the exact command (cut at
   400 characters) for the human's terminal; a plain, exactly spelled command from the main
@@ -384,6 +392,7 @@ def evaluate(hook, *, root=None, explicit=None, environ=None) -> str | None:
 # Python running the installed module. A launcher given by path (`./atta.sh`, `/x/atta`,
 # `x/atta.py`) could be a file an agent wrote, so it is denied (F2.y T1, A1).
 _PLAIN_LAUNCHERS = frozenset(("atta", "atta.exe", "atta.cmd"))
+_PY_SELECTOR = re.compile(r"-[0-9](?:\.[0-9]+)?(?:-(?:32|64))?")
 _PLAIN_PYTHON = re.compile(r"(?:python(?:3(?:\.[0-9]+)?)?|py)(?:\.exe)?", re.IGNORECASE)
 
 
@@ -405,11 +414,14 @@ def _is_plain_atta(command: str, powershell: bool) -> bool:
         return False
     if first.lower() in _PLAIN_LAUNCHERS:
         return True
-    if not _PLAIN_PYTHON.fullmatch(first) or _atta_via_interpreter(words[1:]) is None:
+    if not _PLAIN_PYTHON.fullmatch(first):
         return False
+    # Exact shape (S9): `<launcher> [py version selector] -m atta.spine.cli <args>`. No script
+    # path and no other interpreter flag (`-X pycache_prefix=` would run a planted .pyc).
     rest = words[1:]
-    return any(rest[i] == "-m" and rest[i + 1] == "atta.spine.cli"
-               for i in range(len(rest) - 1))
+    if rest and _PY_SELECTOR.fullmatch(rest[0]) and _cmd_name(first) == "py":
+        rest = rest[1:]
+    return len(rest) >= 2 and rest[0] == "-m" and rest[1] == "atta.spine.cli"
 
 
 def _shown_command(command: str) -> str:
@@ -452,6 +464,7 @@ def _evaluate(hook, root, explicit, environ) -> None:
     ctx = _Ctx(root, cfg, rules, base, environ,
                subagent=isinstance(agent_id, str) and bool(agent_id.strip()))
     ctx.command = _shown_command(command)
+    ctx.cwd_known = cwd is not None
     # S4: `ask` only for a person at an interactive prompt: main session (agent_id absent or
     # blank; any other value fails closed) running a single plain Atta invocation.
     main = agent_id is None or (isinstance(agent_id, str) and not agent_id.strip())
@@ -656,6 +669,9 @@ class _Ctx:
         self.command = ""
         self.ask_ok = False
         self.mode_hint = ""
+        # S9: False when the hook gave no usable `cwd`; then the folder the session stands in is
+        # unknown and a Python launcher is never asked.
+        self.cwd_known = True
 
 
 def deny_rules(cfg: dict):
@@ -1209,7 +1225,14 @@ def _check_words(words: list[str], ctx: _Ctx, powershell: bool, depth: int) -> N
         if atta_args is not None:
             if ctx.ask_ok:
                 _check_deny_rules(name, args, ctx)
-            _check_atta(atta_args, ctx)
+            _check_atta(atta_args, ctx, python=True)
+        else:
+            # Flag parsing can hide the module (`-BX dev -m ...`, `--check-hash-based-pycs never
+            # -m ...`): any `-m atta.spine.cli` in the argv still counts as Atta (never asked,
+            # as such forms are not plain).
+            hidden = _atta_module_anywhere(args)
+            if hidden is not None:
+                _check_atta(hidden, ctx, python=True)
     _check_deny_rules(name, args, ctx)
 
 
@@ -1232,9 +1255,74 @@ def _first_positional(args: list[str], valued=()) -> tuple[str | None, list[str]
     return None, []
 
 
-def _check_atta(args: list[str], ctx: "_Ctx | None" = None) -> None:
+# Package the running guard was imported from: the Atta repo itself (editable install) may sit in
+# the folder the session stands in without shadowing anything.
+_OWN_PACKAGE = _real(Path(__file__).resolve().parent.parent)
+_SHADOW_FILE = re.compile(r"atta(?:\.[^.]+)*\.(?:py|pyc|pyw|pyd|so|dll)")
+_SHADOW_INIT = re.compile(r"__init__(?:\..+)?")
+
+
+def _shadows_atta(cwd: Path) -> bool:
+    """True when `python -m atta.spine.cli` from `cwd` could load something other than the
+    installed package: `atta.py`, an extension module `atta.*.so|pyd`, or a regular package
+    `atta/__init__.*` (source, .pyc, extension), unless that `atta/` is the guard's own package.
+    A folder `atta/` without `__init__` is a namespace and loses to a regular package. Any error
+    reading the folder counts as shadowing (fails closed)."""
+    try:
+        names = os.listdir(cwd)
+        for name in names:
+            low = name.lower() if CASE_INSENSITIVE else name
+            if _SHADOW_FILE.fullmatch(low) and (cwd / name).is_file():
+                return True
+        for name in names:
+            if _key(name) != "atta" or not (cwd / name).is_dir():
+                continue
+            if _real(cwd / name) == _OWN_PACKAGE:
+                continue
+            for inner in os.listdir(cwd / name):
+                if _SHADOW_INIT.fullmatch(_key(inner)):
+                    return True
+            pycache = cwd / name / "__pycache__"
+            if pycache.is_dir() and any(_SHADOW_INIT.match(_key(x))
+                                        for x in os.listdir(pycache)):
+                return True
+    except (OSError, ValueError):
+        return True
+    return False
+
+
+def _python_may_ask(ctx: "_Ctx") -> bool:
+    """S9/B1: `python -m atta.spine.cli` imports from the session's folder, and the root is
+    resolved from that same folder, so `ask` needs ALL of: the effective cwd (hook `cwd` plus any
+    `cd` before the command) is the resolved project root; no path component of the root is
+    `.worktrees` and the root is not under the system temp dir (a folder an agent can write and
+    `git init`); the root is the main checkout, not a linked worktree; nothing in it shadows the
+    installed package; and the root is not nested inside another git work tree."""
+    if not ctx.cwd_known or ctx.cwd is None:
+        return False
+    cwd = _real(ctx.cwd)
+    if _relparts(cwd, ctx.root) != ():
+        return False
+    if any(_key(part) == _key(WORKTREES_DIR) for part in ctx.root.parts):
+        return False
+    if any(_relparts(ctx.root, t) is not None for t in temp_roots(ctx.environ)):
+        return False
+    git_entry = ctx.root / ".git"
+    if git_entry.exists() and not git_entry.is_dir():
+        return False
+    if project.main_checkout(ctx.root) is not None:
+        return False
+    # R1: a repository nested inside another work tree (e.g. `git init`/`git clone` by an agent
+    # inside the main checkout) is not a project root a person opened.
+    if any((parent / ".git").exists() for parent in ctx.root.parents):
+        return False
+    return not _shadows_atta(cwd)
+
+
+def _check_atta(args: list[str], ctx: "_Ctx | None" = None, python: bool = False) -> None:
     """Deny Atta's configuration-mutating subcommands, and the driver-only ones inside a
-    subagent (see module docstring)."""
+    subagent (see module docstring). `python`: Atta runs as `python -m atta.spine.cli`, which
+    imports the module from the session's folder, so `ask` needs the session at the root (S9)."""
     typed, rest = _first_positional(args, _ATTA_GLOBAL_VALUED)
     subcmd = (typed or "").lower()
     if subcmd in _ATTA_DRIVER_ONLY and ctx is not None and ctx.subagent:
@@ -1257,6 +1345,12 @@ def _check_atta(args: list[str], ctx: "_Ctx | None" = None) -> None:
         exact = exact and typed == action
         shown += f" {action}"
     command = ctx.command if ctx is not None else ""
+    if ctx is not None and ctx.ask_ok and exact and python and not _python_may_ask(ctx):
+        raise Deny("Atta solo te pregunta por «python -m» si la sesión está en la raíz del "
+                   "proyecto (la carpeta principal, no un worktree ni una carpeta temporal) y esa "
+                   "carpeta no trae su propio módulo `atta`; si no, ese módulo podría ser un "
+                   "archivo escrito por un agente. Corre el comando desde la raíz del proyecto o "
+                   f"con `atta` ({shown}). Comando: {command}")
     if ctx is not None and ctx.ask_ok and exact:
         raise Ask(f"Atta pide tu aprobación para cambiar la configuración ({shown}). Comando "
                   f"exacto: {command}. Apruébalo solo si lo pediste tú; si no, recházalo y corre "
@@ -1270,6 +1364,23 @@ def _check_atta_script(args: list[str], ctx: "_Ctx | None" = None) -> None:
     """`sh atta.sh ...`: `args[0]` is the script a shell runs."""
     if args and _cmd_name(args[0]) == "atta.sh":
         _check_atta(args[1:], ctx)
+
+
+def _atta_module_anywhere(args: list[str]) -> list[str] | None:
+    """Atta CLI arguments after a `-m atta.spine.cli` found anywhere in a Python argv, in the
+    separate (`-m X`), joined (`-mX`) and clustered (`-Bm X`) spellings; None when absent."""
+    for i, a in enumerate(args):
+        if not a.startswith("-") or a.startswith("--") or len(a) < 2:
+            continue
+        for k, ch in enumerate(a):
+            if ch != "m" or k == 0:
+                continue
+            tail = a[k + 1:]
+            if tail in ATTA_MODULES:
+                return args[i + 1:]
+            if not tail and i + 1 < len(args) and args[i + 1] in ATTA_MODULES:
+                return args[i + 2:]
+    return None
 
 
 def _atta_via_interpreter(args: list[str]) -> list[str] | None:

@@ -78,6 +78,12 @@ Spanish; relay them as they are.
    stderr and leave that job alone. `wait`, `hold` and `skip` rows are left alone.
    `atta queue` already respects `concurrency` from `atta/config.json`; never work on more
    than `concurrency` jobs at the same time.
+   `atta queue` and `atta start` look at the base (`gate.baseline`, the local `origin/develop`).
+   In `warn` they never wait: the first time a base is seen its checks run in a background
+   process, and a line starting with «Aviso:» on stderr appears on later calls once the result
+   is cached and red (the job still starts). With `enforce` they wait for the result: the `new`
+   rows come out as `hold` and `atta start` exits 2 saying why (red, or still running). Report
+   that line to the person; never run `atta baseline --refresh` or edit `gate.baseline` yourself.
 2. Run `atta status` to list the jobs. Every job whose stage is not `merged` or `rejected` is
    active (`awaiting-merge` too: check it once per pass, see Hard rules). Drive each active job with the loop below. Jobs are independent: while one job's
    agents run in the background, you may advance another job.

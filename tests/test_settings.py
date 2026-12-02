@@ -18,7 +18,7 @@ KEYS = ("integration_branch", "forbidden_branches", "branch_prefix", "max_rounds
         "max_total_rounds", "concurrency", "merge_method", "labels.queue", "labels.needs_info",
         "labels.needs_human", "labels.needs_review", "labels.ratchet", "protected_paths",
         "delivery.auto_merge_up_to", "scope.enforce", "scope.max_files",
-        "guard.deny_commands", "prices_usd_per_mtok", "routing", "risk_rules", "models",
+        "gate.baseline", "guard.deny_commands", "prices_usd_per_mtok", "routing", "risk_rules", "models",
         "profile")
 NOT_KEY = "La clave «foo» no existe; mira las claves con `atta settings`."
 FLAG = Setting("experimental.flag", "bool", False, "Bandera de prueba.")

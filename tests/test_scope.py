@@ -50,6 +50,30 @@ class ParseFilesTests(unittest.TestCase):
         self.assertEqual(scope.finding_paths([text], root="C:\\Users\\u\\proj"),
                          ["src/w.py"])
 
+    def test_home_paths_are_not_project_findings(self):
+        # S2: only in-project paths count; `~/…` is outside the project.
+        for cited in ("~/x.py:1", "~/.claude/settings.json:4", "~\\x.py:1"):
+            with self.subTest(cited=cited):
+                self.assertEqual(
+                    scope.finding_paths([f"- [minor] {cited} — x"], root="/srv/proj"), [])
+        self.assertEqual(
+            scope.finding_paths(["- [minor] src/a.py:1 — x\n- [minor] ~/notes.md:2 — y"],
+                                root="/srv/proj"), ["src/a.py"])
+
+    def test_tilde_before_a_relative_path_keeps_the_path(self):
+        self.assertEqual(scope.finding_paths(["~~src/a.py:3~~"]), ["src/a.py"])
+        self.assertEqual(scope.finding_paths(["- [minor] src/FEATUR~1.PY:3 — x"]),
+                         ["src/FEATUR~1.PY"])
+
+    def test_windows_short_names_with_a_tilde_are_part_of_the_path(self):
+        # Windows 8.3 short names (C:\\Users\\RUNNER~1\\...) are how CI's temp dir looks.
+        root = "C:/Users/RUNNER~1/AppData/Local/Temp/tmpab/proj"
+        for cited in (f"{root}/.worktrees/7-x/src/app.py:1",
+                      root.replace("/", "\\") + "\\.worktrees\\7-x\\src\\app.py:1"):
+            with self.subTest(cited=cited):
+                self.assertEqual(scope.finding_paths([f"- [minor] {cited} — x"], root=root),
+                                 ["src/app.py"])
+
     def test_absolute_finding_paths_without_root_are_ignored(self):
         self.assertEqual(scope.finding_paths(["- [minor] /srv/proj/a.py:1 — x\n"]), [])
 

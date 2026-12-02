@@ -87,7 +87,8 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
         return [c["argv"] for c in
                 json.loads(self.state.read_text(encoding="utf-8")).get("calls", [])]
 
-    def run_doctor(self, *, no_github=False, via_cli=False, stdout=None, env=None):
+    def run_doctor(self, *, no_github=False, via_cli=False, stdout=None, env=None,
+                   jobs_dir=None):
         out = stdout if stdout is not None else io.StringIO()
         environ = {"ATTA_GH": str(FAKEGH), "FAKEGH_STATE": str(self.state), **(env or {})}
         with mock.patch.dict(os.environ, environ), \
@@ -99,7 +100,8 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             os.environ.pop("ATTA_ASCII", None)
             if via_cli:
-                argv = ["--project", str(self.root), "doctor"] + (
+                argv = ["--project", str(self.root)] + (
+                    ["--jobs-dir", str(jobs_dir)] if jobs_dir else []) + ["doctor"] + (
                     ["--no-github"] if no_github else [])
                 code = cli.main(argv)
             else:
@@ -107,6 +109,9 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
         if stdout is not None:
             return code, None
         return code, out.getvalue()
+
+    def base_sha(self):
+        return git("rev-parse", "origin/develop", cwd=self.root).stdout.strip()
 
     def healthy_lines(self):
         py = f"{platform.python_version()} con pip {PIP} ({sys.executable})"
@@ -121,6 +126,8 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
             f"✓ remoto origin: {self.origin}",
             "✓ origin/develop existe: ahí integra Atta",
             "✓ el checkout principal (develop) está al día con origin/develop",
+            f"✓ gate.baseline: warn (origin/develop {self.base_sha()[:7]} sin chequear; "
+            "corre atta baseline)",
             "✓ gh instalado (gh version 2.0.0 (fakegh))",
             "✓ gh tiene una sesión iniciada",
             "✓ la cuenta operador de gh ve el repo proj",
@@ -140,7 +147,7 @@ class HealthyTest(DoctorBase):
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         self.assertEqual(out.splitlines(), self.healthy_lines() + [
-            "Resumen: 19 bien, 0 avisos, 0 fallas.",
+            "Resumen: 20 bien, 0 avisos, 0 fallas.",
             "Todo listo para correr /atta.",
             "— Atta",
         ])
@@ -172,11 +179,39 @@ class HealthyTest(DoctorBase):
         for gone in ("✓ gh instalado", "✓ gh tiene", "✓ la cuenta", "✓ labels"):
             self.assertFalse(any(line.startswith(gone) for line in lines), gone)
         self.assertEqual(self.gh_calls(), [])
-        self.assertEqual(lines[-3:], ["Resumen: 15 bien, 1 aviso, 0 fallas.",
+        self.assertEqual(lines[-3:], ["Resumen: 16 bien, 1 aviso, 0 fallas.",
                                       "Listo para correr /atta; revisa los avisos.", "— Atta"])
 
 
 class FailureTest(DoctorBase):
+    def test_doctor_reads_the_baseline_cache_from_the_given_jobs_dir(self):
+        sha = self.base_sha()
+        jobs = self.tmp / "otros-jobs"
+        cache = jobs / ".baseline" / f"{sha}.json"
+        cache.parent.mkdir(parents=True)
+        cache.write_text(json.dumps({"sha": sha, "result": "fail", "failed_check": "tests",
+                                     "exit_code": 3, "timed_out": False, "attempts": 2,
+                                     "duration_s": 1, "tail": "", "ts": "x"}), encoding="utf-8")
+        code, out = self.run_doctor(via_cli=True, jobs_dir=jobs)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"⚠ gate.baseline: warn (origin/develop {sha[:7]} en rojo: falla `tests` "
+                      "(exit 3))", out.splitlines())
+
+    def test_red_base_in_the_cache_is_a_warning_and_nothing_runs(self):
+        sha = self.base_sha()
+        cache = self.root / "atta" / "jobs" / ".baseline" / f"{sha}.json"
+        cache.parent.mkdir(parents=True)
+        cache.write_text(json.dumps({"sha": sha, "result": "fail", "failed_check": "tests",
+                                     "exit_code": 3, "timed_out": False, "attempts": 2,
+                                     "duration_s": 1, "tail": "", "ts": "x"}), encoding="utf-8")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assert_line(out, f"⚠ gate.baseline: warn (origin/develop {sha[:7]} en rojo: falla "
+                              "`tests` (exit 3))",
+                         "Pon develop en verde y corre atta baseline --refresh (con enforce, "
+                         "Atta no empieza jobs nuevos sobre una base en rojo).")
+        self.assertEqual(sorted(p.name for p in cache.parent.iterdir()), [cache.name])
+
     def assert_line(self, out, line, hint=None):
         lines = out.splitlines()
         self.assertIn(line, lines, out)
@@ -194,7 +229,7 @@ class FailureTest(DoctorBase):
                          "develop")
         self.assertFalse(any("está al día con origin/develop" in line
                              for line in out.splitlines()), out)
-        self.assertIn("Resumen: 18 bien, 0 avisos, 1 falla.", out.splitlines())
+        self.assertIn("Resumen: 19 bien, 0 avisos, 1 falla.", out.splitlines())
         self.assertEqual(tree(self.root), before)
 
     def test_detached_main_checkout_fails(self):
@@ -276,7 +311,7 @@ class FailureTest(DoctorBase):
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         self.assert_line(out, self.MATRIX_WARNING, self.MATRIX_HINT)
-        self.assertIn("Resumen: 19 bien, 1 aviso, 0 fallas.", out)
+        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out)
         self.assertEqual(tree(self.root), before)
 
     def test_routing_matrix_true_or_false_is_silent(self):
@@ -415,14 +450,14 @@ class FailureTest(DoctorBase):
         self.assert_line(out, "⚠ No se encontró el comando «pytest» en el PATH de este equipo "
                               "(check «tests»): el Filtro no va a correr (needs-human)",
                          "Instálalo o corrige atta/checks.json en el checkout principal.")
-        self.assertIn("Resumen: 15 bien, 2 avisos, 0 fallas.", out.splitlines())
+        self.assertIn("Resumen: 16 bien, 2 avisos, 0 fallas.", out.splitlines())
         self.assertEqual(tree(self.root), before)
 
     def test_check_command_on_path_adds_no_line(self):
         code, out = self.run_doctor(no_github=True)
         self.assertEqual(code, 0, out)
         self.assertFalse(any("No se encontró" in line for line in out.splitlines()), out)
-        self.assertIn("Resumen: 15 bien, 1 aviso, 0 fallas.", out.splitlines())
+        self.assertIn("Resumen: 16 bien, 1 aviso, 0 fallas.", out.splitlines())
 
     def test_outdated_agent_is_a_warning(self):
         agent = self.root / ".claude" / "agents" / "atta-guia.md"

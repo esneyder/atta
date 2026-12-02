@@ -113,6 +113,7 @@ está hecho y falta validarlo en el sandbox. Sigue F5 (Pi como segundo runtime).
 | Memoria: la Cultivadora convierte las `PREVENTION:` en lecciones (`atta/memory/lessons.md`) | ✅ F3 |
 | Contratos: `build.md` con secciones fijas, PR con plantilla, tope de `REVISE` de la Vigía | ✅ F3 |
 | Diff antes y después del sync; issue `atta:ratchet` para las lecciones | ✅ F3.x |
+| H3: chequeo de la base (`origin/develop`) antes de empezar jobs nuevos, `gate.baseline` (`off`, `warn`, `enforce`) y `atta baseline` | ✅ H3 |
 | Pendientes de F4: `untested` sin falsos positivos por comentarios, espera por `BLOCKED-BY` aparte, criterios del spec tal cual, comando faltante como falla de configuración | ⏳ F4.x (falta el sandbox) |
 | Configuración interactiva (menús `/atta:*` en Claude Code) | ⏳ F2.y |
 | Ruteo de modelos por etapa e intento, Reina determinista en riesgo bajo | ⏳ F4 |
@@ -802,7 +803,9 @@ checks por riesgo y riesgo solo corren con `--kind checks`. Sale `0` si pasa, `1
 #### `status [job]`
 
 Tabla de jobs (o de uno): `JOB`, `ISSUE`, `ETAPA`, `RONDAS` (usadas / tope), `COSTO` (`-` si no hay
-precio) y `TIEMPO`. Sin jobs: «No hay jobs.».
+precio) y `TIEMPO`. Sin jobs: «No hay jobs.». Debajo avisa («Aviso: <job> empezó sobre una base en
+rojo …») de cada job en curso que empezó sobre una base en rojo (H3). Si algún job empezó con el
+resultado aún pendiente, `status` le guarda el registro en cuanto está en la caché.
 
 #### `status [job] --models`
 
@@ -857,7 +860,32 @@ en 64 KB. Rechaza con `2` (sin crear nada) si:
 - no hay cupo («El issue #7 espera: sin cupo (3 de 3 jobs corriendo).»);
 - el issue está cerrado;
 - no tiene la label `atta` («… Atta solo toma issues de la cola.»);
-- tiene `atta:needs-info` o `atta:needs-human` («… espera a una persona; quítala para empezar.»).
+- tiene `atta:needs-info` o `atta:needs-human` («… espera a una persona; quítala para empezar.»);
+- con `gate.baseline` en `enforce`, la base está en rojo o su chequeo sigue corriendo en otro proceso
+  (sección 9, «La base antes de trabajar»).
+
+Con `warn` (por defecto) y una base en rojo ya chequeada, `atta queue` y `atta start` avisan por
+stderr («Aviso: la base origin/develop (a1b2c3d) está en rojo: …») y siguen. `atta queue` pasa a
+`hold` las filas `new` en `enforce` con la base en rojo; las `resume` no cambian.
+
+#### `baseline [--refresh | --clear]`
+
+H3: muestra el resultado guardado de los checks sobre la base de los jobs nuevos (el commit de la
+referencia local `origin/<integración>`) y, con `--refresh`, los vuelve a correr. Ver «La base antes
+de trabajar» en la sección 9.
+
+- Sin opciones lee la caché y no corre nada: «La base origin/develop (a1b2c3d) está en verde: …» o
+  «… en rojo: falla `tests` (exit 1) (2 intentos).» con el final de la salida del check; si aún no se
+  chequeó, lo dice y propone `--refresh`.
+- `--refresh` hace `git fetch origin` (con 30 s de tiempo límite; si falla avisa por stderr y usa la
+  referencia local que ya tenía), olvida el resultado y corre los checks en un worktree temporal
+  (un reintento si fallan). Si el chequeo ya está corriendo en otro proceso, no lo duplica: avisa y
+  sale `2`.
+- `--clear` olvida el resultado de la base actual: el próximo job la vuelve a chequear.
+- Con `gate.baseline` en `off` solo avisa que no chequea nada.
+
+Sale `0` base en verde o sin chequear, `1` base en rojo, `2` no se pudo chequear (configuración,
+sin `origin/<integración>` local, o el chequeo corriendo en otro proceso).
 
 #### `refresh <job>`
 
@@ -1026,7 +1054,10 @@ sección «Matriz etapa×riesgo» muestra solo los roles cuyo modelo cambia con 
 `"routing_matrix": false` dice que está desactivada).
 
 Cada cambio valida, escribe `atta/config.json` de forma atómica (las demás claves quedan igual y en su
-orden) y luego cambia **solo** la línea `model:` de cada `.claude/agents/atta-<rol>.md`:
+orden) y luego cambia **solo** la línea `model:` de cada `.claude/agents/atta-<rol>.md`. `set`,
+`unset`, `reset` y `fallback` necesitan `atta init` antes: sin `atta/config.json` salen `2` con «No
+encontré atta/config.json en <raíz>: corre atta init primero. No cambié nada.» y no crean nada (la
+tabla sigue funcionando con los modelos de fábrica):
 
 ```text
 $ atta models set --role soldado opus
@@ -1072,7 +1103,10 @@ interpreta el valor según el tipo de la clave (listas como `a,b` o `["a", "b"]`
 atómica, sin tocar las demás claves. `reset` quita la clave para que rija su valor por defecto.
 `prices_usd_per_mtok`, `routing` y `risk_rules` son de solo lectura aquí (se editan a mano en
 `atta/config.json`) y `models` se cambia con `atta models`. Una clave desconocida o de solo
-lectura, o un valor inválido, sale `2` sin escribir nada.
+lectura, o un valor inválido, sale `2` sin escribir nada. `set` y `reset` necesitan `atta init`
+antes: sin `atta/config.json` salen `2` con «No encontré atta/config.json en <raíz>: corre atta init
+primero. No cambié nada.» y no crean nada; la tabla y `get` funcionan igual con los valores por
+defecto.
 
 ```text
 $ atta settings set delivery.auto_merge_up_to low
@@ -1161,6 +1195,30 @@ de entrega de una vez. Atta los trae (`atta/templates/claude/profiles.json`, val
 cambiaría frente a la configuración actual (tiers, agentes, entrega, y qué overrides siguen
 ganando); `use <perfil>` guarda el perfil y sincroniza la línea `model:` de los agentes como
 `atta models set`; `clear` quita `profile`. Un perfil inexistente sale `2` sin escribir nada.
+`"profile": null` vale como «sin perfil», igual que no tener la clave.
+
+**Valores vigentes.** Debajo de «Perfil actual», `atta profiles` imprime una línea `Vigente:` con
+los modelos de cada tier y la entrega que rigen de verdad, cada uno con su origen cuando no es el de
+fábrica:
+
+```text
+Perfil actual: calidad.
+Vigente: T0 haiku · T1 sonnet (perfil) · T2 haiku (proyecto) · T3 opus · entrega hasta low (proyecto).
+```
+
+Un tier escrito con `atta models set` sale `proyecto` aunque coincida con el del perfil o el de
+fábrica; un tier del perfil igual al de fábrica no lleva origen. La entrega sale `perfil` si es igual al nivel del perfil actual, `proyecto` si es otro
+valor escrito (por ejemplo, un `atta settings set delivery.auto_merge_up_to …` posterior) y sin
+origen si `atta/config.json` no tiene la clave (rige el valor por defecto).
+
+**Perfil desconocido.** Un `profile` que no existe en `atta/config.json` deja la configuración
+inválida: todo comando que la lee sale `2` (falla cerrado) con la pista «Quítalo con atta profiles
+clear en tu terminal o borra «profile» de atta/config.json.». `atta profiles clear` es el único
+comando que corre con ese `profile` y lo quita; `atta doctor` lo marca con la misma pista.
+
+**Sin `atta init`.** `use` y `clear` necesitan `atta/config.json`: sin él salen `2` con «No
+encontré atta/config.json en <raíz>: corre atta init primero. No cambié nada.» y no crean nada.
+`atta profiles` y `show` funcionan igual con los valores de fábrica.
 
 **Precedencia (S6).** Fábrica < perfil < tus overrides de `atta models` (por tier y por rol):
 `atta models` muestra el origen `perfil` en el tier que decidió el perfil y `proyecto` o `rol` en
@@ -1475,12 +1533,15 @@ niega todo `--force*`, también `--force-with-lease=…`.
    normal) cuyo cambio solo toca líneas vacías o comentarios en un lenguaje conocido, o, en `.py`,
    solo docstrings, comentarios o líneas vacías (el AST sin docstrings es el mismo), no cuenta para
    `untested`. Ante la duda cuenta como código:
-   - los comentarios con efecto cuentan: shebang, en Go `//go:`, `// +build`, `//export` y cgo
+   - los comentarios con efecto cuentan: shebang, en Go `//go:`, `//sys`, `//sysnb`, `// +build`, `//export` y cgo
      (`// #`), `@ts-` y pragmas de JS/TS, magic comments de Ruby y `#{`, `#requires` de
      PowerShell, anotaciones `@` de PHP;
    - un cambio solo de comentarios cuenta igual si el archivo tiene strings multilínea, heredocs,
      JSX, cgo, líneas que siguen con `\` o un `/*` sin cerrar; en Rust, shell, Ruby, PHP, PowerShell
      y YAML, siempre que las líneas de código tengan comillas;
+   - en shell, una línea con `#` dentro de una expansión que sigue en otra línea (`${…}`, `$(…)`,
+     `$((…))`, `<(…)`, `>(…)`) es código, y un archivo con una línea de código que deja una de
+     esas expansiones abierta nunca es de solo comentarios;
    - una extensión desconocida, un `.py` que no parsea, un cambio de modo, un renombre y los
      archivos nuevos o borrados siguen contando.
 
@@ -1555,6 +1616,47 @@ Riesgo efectivo: medio.
 `## Frescura`, `## Alcance` y `## Riesgo` solo aparecen en `checks.md` (no en `merge-checks.md`);
 `## Riesgo` solo cuando el Filtro pasa.
 
+### La base antes de trabajar (H3)
+
+Antes de gastar rondas, Atta mira si la base ya está en rojo. Corre **los mismos checks** de
+`atta/checks.json` (mismos shells y límites de tiempo, con el entorno de quien llama) sobre el commit
+base, en un worktree temporal y separado (`git worktree add --detach`, dentro de
+`atta/jobs/.baseline/`): el worktree del job no se toca y el temporal se borra al terminar. Funciona
+igual en Windows, macOS y Linux.
+
+- **Cuándo.** En `atta start` y `atta queue`, antes de que exista el job. La base es la referencia
+  local `origin/<integración>` (`origin/develop`): no hace fetch (solo `atta baseline --refresh` lo
+  hace, con 30 s de tiempo límite). Un job nuevo parte de esa base.
+- **Una sola vez por base.** El resultado se guarda por SHA en `atta/jobs/.baseline/<sha>.json`: dos
+  jobs de la misma base corren el chequeo una vez. Una base en rojo se reintenta **una vez** antes de
+  darla por rota (tests inestables: si pasa al reintento es verde con `attempts: 2`). Un problema de
+  configuración (sin checks, comando o shell que faltan, rama equivocada) **no cuenta como rojo**: es
+  `config`, no se guarda y se avisa («esto no cuenta como base en rojo»).
+- **`gate.baseline`** (solo una persona lo cambia; aparece en `atta settings`):
+  - `off`: no hace nada.
+  - `warn` (por defecto): lanza el chequeo como proceso aparte (en segundo plano, su salida va a
+    `atta/jobs/.baseline/<sha>.log`) y **nunca espera**: `atta queue` y `atta start` siguen al
+    instante. El aviso («Aviso: la base origin/develop (a1b2c3d) está en rojo: falla `tests`
+    (exit 1). El job sigue, …») aparece cuando el resultado ya está en la caché: en `atta queue`,
+    `atta start` y `atta status`, y queda en el job (`baseline` en `job.json`).
+  - `enforce`: espera el resultado y no empieza jobs **nuevos** sobre una base en rojo (`atta queue`
+    los deja en `hold`, `atta start` los rechaza con `2`); los jobs en curso siguen y su Filtro
+    decide. Si el chequeo de esa base sigue corriendo en otro proceso, falla cerrado: no empieza
+    jobs hasta tener el resultado.
+- **Registro.** Cada corrida agrega un evento `baseline` (`sha`, `result`, `duration_s`, `attempts`) a
+  `atta/jobs/.baseline/events.jsonl`; `atta start` lo copia al `events.jsonl` del job y guarda
+  `base_sha` y `baseline` en `job.json`. Un job que empezó con el resultado pendiente recibe su
+  registro cuando está en la caché (siguiente `atta queue` o `atta status`).
+- **Limpieza.** Un worktree huérfano (un proceso cortado, o Windows con un archivo abierto) se borra
+  en el siguiente chequeo.
+- **Comando.** `atta baseline [--refresh|--clear]` (sección 7.2) y la línea de `atta doctor`
+  (sección 16).
+
+Límites conocidos: si se mata una corrida puede quedar vivo el proceso hijo de un check; la carpeta
+`atta/jobs/.baseline/` no se poda; el guard no protege `atta baseline --refresh` ni `--clear` (un
+agente puede correrlos); los checks con `when` corren siempre sobre la base (no hay riesgo todavía), y
+`ast-grep` no se corre sobre la base.
+
 Si falla, `## Checks` incluye el código de salida, la duración y las últimas 80 líneas del check que
 falló, y la tercera línea dice el tipo de falla: `KIND: config` (la corrige una persona; el reporte
 suma `## Configuración`) o `KIND: code` (la corrige la Cortadora). Un `checks.md` sin `KIND:` (de
@@ -1585,6 +1687,7 @@ un Atta anterior) cuenta como `code`.
 | `merge_method` | `"merge"` (opcional) | Método de `gh pr merge`: `merge`, `squash` o `rebase` |
 | `guard.deny_commands` | lista interna (opcional) | Comandos de despliegue que el guard bloquea. **Reemplaza** la lista por defecto (sección 14.2) |
 | `risk_rules` | tabla de fábrica (`atta/spine/risk.py`) | Reglas que suben el riesgo según el diff (sección 2.6): `source` y `tests` (globs) y `categories` (`data`, `security`, `contracts`, `concurrency`, `delivery`, `untested`), cada una con `risk` y, salvo `untested`, `paths`, `added` y `removed`. La tabla del proyecto **reemplaza** entera la de fábrica |
+| `gate.baseline` | `"warn"` | Qué hace Atta con la base en rojo antes de empezar un job (H3, sección 9): `off` (no chequea), `warn` (avisa y no frena) o `enforce` (no empieza jobs nuevos sobre ella). Solo una persona la cambia (`atta settings set gate.baseline enforce`; el guard lo bloquea a los agentes) |
 | `scope.enforce` | `false` | Con `true`, salir de `FILES:` del spec o de los hallazgos de la ronda anterior hace fallar el Filtro; con `false` solo avisa (sección 9) |
 | `scope.max_files` | `12` | Archivos cambiados a partir de los cuales el Filtro avisa que el diff es grande (nunca falla) |
 
@@ -1654,6 +1757,7 @@ muestran el dashboard y el PR.
 | `risk_effective` | Riesgo efectivo del job: el mayor entre el de `intake`, el de las reglas y el anterior; nunca baja |
 | `risk_escalation` | El mensaje del Filtro cuando subió el riesgo («El Filtro subió el riesgo a alto: …») |
 | `gate_failure` | `{kind: "config", reason}` mientras el Filtro está detenido por configuración (sección 9); otro resultado lo borra |
+| `base_sha`, `baseline` | H3: el commit base del que salió el job (`origin/<integración>` local al empezar) y su chequeo `{sha, result: pass\|fail\|config, failed_check}`. Los guarda `atta start`; si el resultado seguía pendiente al empezar (`warn`), `base_sha` queda solo y `baseline` se completa cuando el resultado entra en la caché (en el siguiente `atta queue` o `atta status`). Faltan con `gate.baseline` en `off` o sin `origin/<integración>` |
 | `build_retry` | El reintento del contrato de `build.md`: `{round, since, mtime}` (sección 2.5) |
 | `pending_agent` | Lo que `atta next` decidió al lanzar agentes en la etapa actual: `{stage, role, agent, model, tier, at}`, o una lista de esos para los reviewers en paralelo. Lo consume y borra la siguiente transición. `tier` es el del modelo con el que corre el agente (F4.x): un modelo propio del rol (`models set --role`) registra el tier de ese modelo y recorre la cadena de fallback de ese tier; en un modelo de fallback se agrega `chain_tier`, el tier de la cadena que recorre (`atta model-failed` y `model_fallback` usan ese). Un modelo propio del rol no cambia el tier mínimo del Refutador |
 | `blocked_since`, `blocked_s` | Espera por un bloqueante de `BLOCKED-BY` en la etapa actual (F4.x): `atta next` escribe `blocked_since` la primera vez que espera y, al desbloquearse, suma esa espera a `blocked_s`. La siguiente transición la pasa al evento y borra los dos; faltan si el job nunca esperó |
@@ -1694,6 +1798,15 @@ Cuando la etapa que se deja la hizo un agente lanzado por `atta next`, el evento
 
 `cost_usd` queda en `null` en los eventos de Claude Code: hoy no le pasa tokens a la espina. F4 los
 leerá de las transcripciones de la sesión.
+
+`baseline` (H3) tampoco es una transición: lo escribe `atta start` en el `events.jsonl` del job (y
+el chequeo mismo, en `atta/jobs/.baseline/events.jsonl`, una vez por corrida). Lleva `sha`, `result`
+(`pass`, `fail` o `config`), `duration_s`, `attempts` y, en el del job, `cached`:
+
+```json
+{"ts": "2025-06-05T08:00:30Z", "job": "1-agregar-la-funcion-de", "event": "baseline",
+ "sha": "a1b2c3d4e5f6…", "result": "pass", "duration_s": 41.2, "attempts": 1, "cached": false}
+```
 
 Dos eventos no son transiciones (no llevan `from` ni `to`): `risk`, cuando el Filtro sube el riesgo
 (`stage`, `risk_from`, `risk_to`, `categories`, `reasons` y `message`), y `refute`, uno por ronda
@@ -1849,7 +1962,8 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
   `--mirror`, `--all`, `--tags`, `--delete`, `+refspec` y similares; `git -c alias.*|remote.*|url.*…`,
   escribir esas claves con `git config`, `git send-pack`, `git update-ref -d`, borrar ramas;
 - los comandos de Atta que cambian la configuración: `atta settings set|reset`,
-  `atta models set|unset|reset|fallback` y `atta init` (con cualquier opción). Las formas de solo
+  `atta models set|unset|reset|fallback`, `atta profiles use|clear` y `atta init` (con cualquier
+  opción). Las formas de solo
   lectura (`atta settings`, `atta settings get`, `atta models`) y `atta doctor` sí se permiten. El
   motivo trae siempre el comando exacto para que lo corras tú en tu terminal. **Excepción: `ask`.**
   El guard responde `permissionDecision: ask` (Claude Code te pide aprobar ese comando exacto)
@@ -1859,7 +1973,17 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
   `;`, `&&`, `||`, pipes, subshells, `$(...)`, backticks, `bash -c`, `env`/`sudo`/`timeout`/`nohup`,
   heredocs, redirecciones ni variables (`VAR=valor atta …`), de hasta 400 caracteres, y lanzada
   como `atta`, `atta.exe`, `atta.cmd` o `python`/`py -m atta.spine.cli`, **sin ruta**: `./atta.sh`,
-  `/ruta/atta` o `x/atta.py` podrían ser un archivo escrito por un agente y reciben `deny`. Una
+  `/ruta/atta` o `x/atta.py` podrían ser un archivo escrito por un agente y reciben `deny`. El
+  `ask` es solo para la forma exacta que el CLI acepta: subcomando y acción en minúsculas (`atta
+  profiles use calidad`); otra escritura (`atta PROFILES USE calidad`) la rechazaría el CLI, así que
+  recibe `deny` sin pista de modo. Las mayúsculas del lanzador no cuentan: `ATTA.EXE profiles use
+  calidad` sigue recibiendo `ask`. Con `python`/`py -m atta.spine.cli` hay más condiciones, porque
+  Python carga el módulo desde la carpeta de la sesión: la forma exacta `<python|python3|py [-3.x]> -m
+  atta.spine.cli <comando>` (sin otras opciones del intérprete ni ruta a un script), y la sesión
+  parada en la raíz del checkout principal: no un worktree ni una subcarpeta, no bajo `.worktrees`
+  ni bajo la carpeta temporal del sistema, no un repositorio anidado dentro de otro, y sin un
+  `atta.py` ni un paquete `atta/__init__` propio ahí. Si algo no se cumple, `deny` con el aviso de
+  correrlo desde la raíz o con `atta`. Una
   regla `guard.deny_commands` del proyecto que nombre el comando gana sobre el `ask`. Con
   `bypassPermissions`, `dontAsk`, `auto`, sin modo o con
   un modo desconocido, desde un subagente o en un comando compuesto, sigue siendo `deny` (falla
@@ -1994,13 +2118,14 @@ cambia nada; revisa, en orden:
 |---|---|
 | `atta` y `atta-board` en el `PATH` | `✗`: agrega la carpeta `Scripts` de ese Python al `PATH` o `pipx ensurepath` (sin `atta` el hook del guard no bloquea nada) |
 | Python de Atta con pip | `⚠`: para actualizar usa `pipx` o un Python con pip |
-| Repo git, `atta/config.json` válido, `atta/checks.json` con al menos un check | `✗`: sin checks el Filtro siempre falla (sección 4.2) |
+| Repo git, `atta/config.json` válido, `atta/checks.json` con al menos un check | `✗`: sin checks el Filtro siempre falla (sección 4.2). Con un `profile` desconocido: «Quítalo con atta profiles clear en tu terminal o borra «profile» de atta/config.json.» |
 | El shell y el primer comando de cada check de `atta/checks.json` en el `PATH` (F4.x; la misma búsqueda que el Filtro, sección 9) | `⚠`: el Filtro se detiene por configuración (`needs-human`, sin gastar ronda); instálalo o corrige `atta/checks.json` en el checkout principal |
 | Si tu `config.json` no define `routing_matrix`: el routing por defecto cambió (modelos por riesgo, F4) | `⚠`: con `"routing_matrix": true` aceptas la matriz y con `false` conservas el routing de antes (solo una persona edita ese archivo); `atta models` muestra el efecto |
 | Si tu `config.json` tiene un `routing` propio, que incluya al Rastreador en riesgo alto | `⚠`: si nunca lo editaste, borra la clave `routing`; si es tuyo, agrega el reviewer `rastreador` (T3) a `high` |
 | Si hay `sgconfig.yml`, el binario `ast-grep` (o `sg`) en el `PATH` | `⚠`: sin él el Filtro falla por configuración; instálalo o quita `sgconfig.yml` del checkout principal |
 | Remoto `origin` y `origin/develop` | `✗`: Atta integra solo en `develop`; créala en `origin` |
 | Checkout principal en `develop` | `✗`: «Atta lee checks.json y las reglas desde develop. Corre: git switch develop» (en `main` el Filtro lee otro `checks.json`) |
+| `gate.baseline` (H3): el modo y el último resultado de los checks sobre el `origin/develop` local (no corre nada ni usa la red) | `⚠` si esa base está en rojo: deja `develop` en verde y corre `atta baseline --refresh`; sin resultado dice «sin chequear» (`ok`) |
 | Checkout principal al día con `origin/develop` | `⚠`: `git pull --ff-only origin develop` (el Filtro lee `checks.json` de ahí) |
 | `gh` instalado, con sesión y con acceso al repo (`gh repo view`) | `✗`: `gh auth login`, o `gh auth switch -u <usuario>` a la cuenta con acceso |
 | Labels de Atta en el repo (incluidas `atta:needs-review` y `atta:ratchet`) | `✗`: corre `atta init` en tu terminal (crea las que faltan) |
@@ -2041,6 +2166,8 @@ Corrige lo marcado con ✗ antes de correr /atta.
 | `gh` responde «Could not resolve to a Repository» o no ve un repo privado | La cuenta activa de `gh` no tiene acceso (`atta doctor` lo marca): `gh auth status` y `gh auth switch -u <usuario>` a la cuenta correcta |
 | `atta init` sale con `1` | Un aviso de GitHub: falta `develop` en `origin` o no se pudo crear una label. Los archivos sí se crearon; arréglalo y vuelve a correrlo |
 | `atta init` sale con `2` | `.claude/settings.json` no es JSON válido: corrígelo; no se cambió nada |
+| Todo comando sale `2` con «profile «X» no existe» | `atta/config.json` nombra un perfil que no existe: corre `atta profiles clear` en tu terminal (el único comando que corre así) o borra `profile` del archivo |
+| `atta models set`, `atta profiles use` o `atta settings set` dicen «corre atta init primero» | La carpeta no tiene `atta/config.json`: corre `atta init`; no se creó nada |
 | `atta status` dice «No hay jobs.» y sí hay | Estás fuera del proyecto, o `--project` / `ATTA_PROJECT` apuntan a otra carpeta |
 | Un job sigue en `needs-info` aunque el autor respondió | `atta queue` lo retoma cuando el autor comenta **después** de la pregunta de la Exploradora y hay cupo; si no, corre `atta refresh <job>` a mano |
 | `atta start` rechaza el issue | Lee el motivo: ya tiene job, sin cupo, cerrado, sin la label `atta` o con una label de espera |

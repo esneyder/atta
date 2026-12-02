@@ -19,6 +19,8 @@ Checks, in order (each one catches a stumble of the real runs, odd/tasks/f2-colo
   on that branch (✗ otherwise, T9: on `main` the Filtro reads an empty checks.json; same hint as
   the Filtro: «Atta lee checks.json y las reglas desde develop. Corre: git switch develop») and
   not behind it (⚠; L31: the Filtro reads checks.json from this checkout);
+- `gate.baseline` (H3): the mode and the cached result of the checks on the current
+  `origin/<integration_branch>` (⚠ when it is red; never runs the checks, see baseline.py);
 - gh (`github.command()`, so $ATTA_GH works): installed, logged in, the active account sees the
   repository (`gh repo view --json name`), and every Atta label of the config exists
   (`gh label list`; L31: a missing `atta:needs-review`). `--no-github` skips them (⚠);
@@ -40,7 +42,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import config, gate, github, initcmd, models, project
+from . import baseline, config, gate, github, initcmd, models, project
 
 OK, FAILED = 0, 1
 TIMEOUT_S = 60
@@ -310,6 +312,19 @@ def _git(r: Report, root: Path, is_repo: bool, branch: str) -> None:
                "atta/checks.json de este checkout).")
 
 
+def _baseline(r: Report, root: Path, cfg: dict, is_repo: bool, jobs_dir=None) -> None:
+    """H3: announce `gate.baseline` (mode and cached result of the current origin/<integration>);
+    never runs the checks and never touches the network."""
+    if not is_repo:
+        return
+    status, text = baseline.describe(root, cfg, jobs_dir=jobs_dir)
+    if status == "ok":
+        r.ok(text)
+    else:
+        r.warn(text, f"Pon {cfg['integration_branch']} en verde y corre atta baseline --refresh "
+                     "(con enforce, Atta no empieza jobs nuevos sobre una base en rojo).")
+
+
 def _gh(r: Report, root: Path, cfg: dict) -> None:
     argv = github.command()
     repo, labels = "repo en gh", "labels de Atta"
@@ -435,12 +450,13 @@ def _claude(r: Report, root: Path, cfg: dict) -> None:
         r.ok("archivos de Claude Code al día con esta versión de Atta")
 
 
-def collect(root: str | Path, *, no_github: bool = False) -> Report:
+def collect(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> Report:
     root = Path(root).resolve()
     r = Report()
     _tools(r)
     is_repo, cfg = _project(r, root)
     _git(r, root, is_repo, cfg["integration_branch"])
+    _baseline(r, root, cfg, is_repo, jobs_dir)
     if no_github:
         r.skip("GitHub (gh y labels)", "--no-github")
     else:
@@ -449,17 +465,17 @@ def collect(root: str | Path, *, no_github: bool = False) -> Report:
     return r
 
 
-def run(root: str | Path, *, no_github: bool = False) -> int:
+def run(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> int:
     """Run every check on `root`, print the report and return 0 (no ✗) or 1."""
     root = Path(root).resolve()
-    report = collect(root, no_github=no_github)
+    report = collect(root, no_github=no_github, jobs_dir=jobs_dir)
     print(render(root, report, _marks(sys.stdout)))
     return FAILED if report.count("fail") else OK
 
 
 def cmd_doctor(args, cfg, jobs) -> int:
     """Entry point for cli.py; reads the config itself so an invalid one is a ✗, not exit 2."""
-    return run(args.root, no_github=args.no_github)
+    return run(args.root, no_github=args.no_github, jobs_dir=jobs.root)
 
 
 def register(subparsers) -> None:
@@ -471,7 +487,8 @@ def register(subparsers) -> None:
                     "defecto ahora depende del riesgo), atta/checks.json con checks (avisa si el "
                     "shell o el primer comando de un check no está en el PATH), ast-grep si hay "
                     "sgconfig.yml, origin y origin/develop, que el checkout principal esté en "
-                    "develop (falla si no) y al día, gh (instalado, con "
+                    "develop (falla si no) y al día, gate.baseline (el modo y el último "
+                    "resultado guardado de la base; no corre los checks), gh (instalado, con "
                     "sesión, con acceso al repo), las labels de Atta, los agentes, el skill, el "
                     "comando /atta, el hook del guard, Claude Code y que los archivos estén al "
                     "día (como atta init --check).",
