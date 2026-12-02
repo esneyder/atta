@@ -145,6 +145,28 @@ class ScriptedTests(WorkBase):
         self.once(Script(queue=[queue]))
         self.assertTrue(seen["status"].get("pass_active"))
 
+    def test_a_signal_during_the_queue_records_the_pass_and_stops_the_rows(self):  # S5, L13
+        holder = {}
+        rows = [{"action": "new", "issue": 7, "job": None, "stage": None, "reason": "x"},
+                {"action": "new", "issue": 8, "job": None, "stage": None, "reason": "x"}]
+
+        def start(rest):
+            holder["c"].signalled = True  # SIGTERM lands while the first start runs
+            return work.Proc(0, "", "")
+
+        script = Script(queue=[work.Proc(0, json.dumps(rows), "")], start=[start, start])
+        with mock.patch.object(work, "run_spine", script), \
+                contextlib.redirect_stdout(io.StringIO()):
+            holder["c"] = work.Conductor(self.root, self.store)
+            self.assertEqual(holder["c"].run_pass(), {})
+        self.assertEqual(len(script.of("start")), 1)
+        self.assertEqual(script.of("next"), [])
+        self.assertTrue(holder["c"].stop.is_set())
+        status = json.loads((self.jobs_dir / ".work" / "status.json").read_text(encoding="utf-8"))
+        self.assertEqual((status["pass_active"], status["passes"], status["summary"]),
+                         (False, 1, {}))
+        self.assertTrue(status["last_pass_at"])
+
     def test_a_signal_during_the_queue_starts_no_worker(self):  # S5, L12 blocker 2
         self.make_job()
         holder = {}
