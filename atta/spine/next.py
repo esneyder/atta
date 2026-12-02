@@ -32,7 +32,8 @@ spawn-group (a list of those, merged by agent so a reviewer retry keeps the ones
 finished; a single spawn in a stage that already holds such a list, the Refutador in review,
 joins it). `machine.advance` moves it to the event
 that leaves the stage and clears it. Its only other writes are the `refute` event (below),
-job.json `build_retry` (build.md contract, below), on low risk the rule's decision.md and
+job.json `build_retry` (build.md contract, below), `build_missing_retry` (missing build.md,
+below), on low risk the rule's decision.md and
 `reina_rule` event (Reina determinista, below) and clearing an agent's `model_failures` when
 its fallback chain is spent (below), and what timeouts.py writes for a stage timeout (above).
 
@@ -114,6 +115,17 @@ with a note naming what is missing or which criteria are open; she rewrites the 
 and the mtime of the report it judged); when the rewritten report (another mtime) is still
 malformed or still has a ✗, the job goes to needs-human.
 
+Missing build.md: when the Cortadora already ran in this build entry (`pending_agent` of the
+Cortadora at or after `stage_since`) and `round-N/build.md` is still not fresh, `atta next` spawns
+her once more with a prompt that names the file, says to write it with the Write tool (never from
+the terminal) and to keep the code already committed, and records it in job.json
+`build_missing_retry` ({round, since}); a stage timeout of the first launch relaunches the plain
+spawn instead. If the file is still missing afterwards the action is label needs-human, then a
+comment (job folder `build-missing.md`, written by `atta next` before printing) and advance to
+needs-human, with no round spent; it never spawns a third time. When the Cortadora never ran in
+the entry and an older build.md of the round exists (the job came back after a sync conflict or
+human feedback), the plain spawn says to rewrite it for this pass with the Write tool.
+
 Vigía REVISE cap (S9): a REVISE goes back to spec until it would be the
 `machine.MAX_SPEC_REVISE`-th one (`spec_reviews` in job.json, see machine.py); that one goes to
 needs-human. From the second review on, the Vigía's prompt says so.
@@ -178,6 +190,7 @@ SERIOUS = ("blocker", "major")
 REFUTE_FILE, REFUTE_RETRY_FILE = "refute.md", "refute-retry.md"
 _PREVENTION = re.compile(r"^PREVENTION:", re.M)
 BUILD_FILE = "build.md"
+BUILD_MISSING_FILE = "build-missing.md"
 BUILD_SECTIONS = ("Summary", "Changes", "Tests", "Acceptance", "Risks")
 _HEADING = re.compile(r"^##[ \t]+(.+?)[ \t]*$")
 _ACCEPT_MARK = re.compile(r"^(?:[-*][ \t]+)?([✓✗])")
@@ -512,7 +525,8 @@ def _table(cfg: dict, models) -> mdl.Table:
 
 
 _INTERNAL = ("tier", "chain_tier", "avoid", "build_retry", "refute", "rule_decision",
-             "rule_fallback", "model_reset", "restart")
+             "rule_fallback", "model_reset", "restart", "build_missing_retry", "timeout_spawn",
+             "write_note")
 
 
 def _public(action: dict) -> dict:
@@ -564,7 +578,14 @@ def _spent(c: _Ctx, spawn: dict) -> dict:
 def _with_fallbacks(c: _Ctx, action: dict) -> dict:
     if action["action"] == "spawn":
         moved = _failover(c, action)
-        return moved if moved is not None else _spent(c, action)
+        if moved is None:
+            return _spent(c, action)
+        if isinstance(moved.get("timeout_spawn"), dict):
+            # A timed-out first launch is relaunched on the model it ran on, never on a model
+            # that already failed (the retry prompt is the one that gets swapped).
+            timeout = _failover(c, moved["timeout_spawn"])
+            moved = dict(moved, timeout_spawn=timeout if timeout is not None else moved)
+        return moved
     if action["action"] == "spawn-group":
         agents = []
         for spawn in action["agents"]:
@@ -725,12 +746,73 @@ def _build_contract(c: _Ctx, build: Path) -> dict | None:
     return action
 
 
+def _cortadora_launched(c: _Ctx) -> bool:
+    """True when `atta next` already launched the Cortadora in this build entry (job.json
+    `pending_agent` of the build stage, written at or after `stage_since`). A Cortadora that
+    failed on a model by quota, rate limit or network never finished: that is a fallback, not
+    a missing report; once she ran on a model that did not fail, a missing build.md counts."""
+    failed = list(fallback.failed_models(c.job, "atta-cortadora") or ())
+    pending = c.job.get("pending_agent")
+    for entry in pending if isinstance(pending, list) else [pending]:
+        if (isinstance(entry, dict) and entry.get("stage") == "build"
+                and entry.get("agent") == "atta-cortadora" and isinstance(entry.get("at"), str)
+                and entry.get("model") not in failed):
+            try:
+                if from_iso(entry["at"]) >= from_iso(c.job["stage_since"]):
+                    return True
+            except (TypeError, ValueError):
+                continue
+    return False
+
+
+def _build_missing_used(c: _Ctx) -> bool:
+    """True when `atta next` already spent the one retry for a missing build.md in this round
+    and stage entry (job.json `build_missing_retry`)."""
+    retry = c.job.get("build_missing_retry")
+    return (isinstance(retry, dict) and retry.get("round") == c.round
+            and retry.get("since") == c.job["stage_since"])
+
+
+def _build_missing(c: _Ctx, build: Path) -> dict:
+    """build.md is not fresh. The Cortadora never launched in this entry: the plain spawn (with
+    a note to rewrite a stale report from before the job came back to build). She already ran:
+    one more spawn that names the file and how to write it, then needs-human (no round spent)."""
+    stale = (f" Your previous {build} no longer counts: the job came back to build. Write "
+             f"{build} again for this pass with the Write tool (never from the terminal)."
+             ) if build.exists() else ""
+    if not _cortadora_launched(c):
+        return _cortadora_spawn(c, build, stale)
+    if _build_missing_used(c):
+        rel = f"round-{c.round}/{BUILD_FILE}"
+        return dict(_run(
+            "label", c.jid, "add", c.cfg["labels"]["needs_human"],
+            then=[["atta", "comment", c.jid, "--role", "cortadora", "--file",
+                   str(c.dir / BUILD_MISSING_FILE)], ["atta", "advance", c.jid, "needs-human"]]),
+            # Internal (stripped by _public): `atta next` writes this file before printing.
+            write_note={"path": str(c.dir / BUILD_MISSING_FILE), "text": (
+                f"La Cortadora terminó dos veces sin escribir {rel}; revisa el worktree y su "
+                "transcripción. Atta no la lanza otra vez ni gasta una ronda: el código puede "
+                "estar listo y solo faltar el informe, o la escritura pudo ser negada. Deja tu "
+                "feedback con /atta.\n")})
+    note = (f" The Cortadora already ran in this round but {build} was not written. Write "
+            f"{build} with the Write tool, at exactly that path, never from the terminal "
+            "(heredoc, `>`, `tee`, `cp`, python). Keep the code and commits already in the "
+            f"worktree and write only the report, unless work is missing.{stale}")
+    action = _cortadora_spawn(c, build, note)
+    # Internal (stripped by _public): `atta next` records the retry (build_missing_retry). A
+    # stage timeout of the first launch relaunches `timeout_spawn`, not this retry.
+    action["build_missing_retry"] = {"round": c.round, "since": c.job["stage_since"]}
+    action["timeout_spawn"] = _cortadora_spawn(c, build, stale)
+    action["restart"] = True
+    return action
+
+
 def _build(c: _Ctx) -> dict:
     if c.worktree is None:
         return _run("worktree", c.jid)
     build = c.round_dir / BUILD_FILE
     if not c.fresh(build):
-        return _cortadora_spawn(c, build)
+        return _build_missing(c, build)
     if _first_line(build) != "STATUS: DONE":
         return _run("advance", c.jid, "needs-human")
     contract = _build_contract(c, build)
@@ -1160,7 +1242,7 @@ def _clock(previous, job: dict, stage: str, spawn: dict, now: str) -> str:
     stage entry keeps running (T5: asking `atta next` again must not postpone its time limit),
     unless the spawn is a new attempt (build.md retry, reviewer or Refutador retry)."""
     if spawn.get("restart") or "build_retry" in spawn:
-        return now
+        return now  # (a build_missing_retry spawn carries restart)
     entries = previous if isinstance(previous, list) else [previous]
     for e in entries:
         if (isinstance(e, dict) and e.get("stage") == stage and e.get("agent") == spawn["agent"]
@@ -1202,6 +1284,16 @@ def record_build_retry(jobs, jid: str, stage: str, retry: dict) -> None:
         if job["stage"] != stage:
             return
         job["build_retry"] = dict(retry)
+        jobs.save(job)
+
+
+def record_build_missing_retry(jobs, jid: str, stage: str, retry: dict) -> None:
+    """Store the retry for a missing build.md in job.json `build_missing_retry`, under the lock."""
+    with job_lock(jobs.job_dir(jid)):
+        job = jobs.load(jid)
+        if job["stage"] != stage:
+            return
+        job["build_missing_retry"] = dict(retry)
         jobs.save(job)
 
 
@@ -1336,9 +1428,20 @@ def cmd_next(args, cfg, jobs) -> int:
         if action is not None:
             print(json.dumps(action, ensure_ascii=False))
             return OK
+        if note and "timeout_spawn" in raw:
+            raw = raw["timeout_spawn"]  # the first launch timed out: same spawn, not the retry
         record_pending(jobs, job["id"], job["stage"], raw)
     if raw["action"] == "spawn" and "build_retry" in raw:
         record_build_retry(jobs, job["id"], job["stage"], raw["build_retry"])
+    if raw["action"] == "spawn" and "build_missing_retry" in raw:
+        record_build_missing_retry(jobs, job["id"], job["stage"], raw["build_missing_retry"])
+    if raw["action"] == "run" and "write_note" in raw:
+        try:
+            _write_atomic(Path(raw["write_note"]["path"]), raw["write_note"]["text"])
+        except OSError as exc:
+            print(f"No se pudo escribir {raw['write_note']['path']}: {exc.strerror or exc}.",
+                  file=sys.stderr)
+            return REFUSED
     if raw["action"] == "run" and "refute" in raw:
         record_refute(jobs, job["id"], job["stage"], raw["refute"])
     if raw["action"] == "run" and "rule_decision" in raw:
@@ -1365,6 +1468,9 @@ def register(subparsers) -> None:
                     "wait o done, en una línea JSON. Solo escribe pending_agent (rol, modelo y "
                     "tier decididos) en job.json cuando la acción lanza agentes, build_retry "
                     "cuando pide a la Cortadora rehacer un build.md que no cumple el contrato, "
+                    "build_missing_retry cuando la relanza una vez porque terminó sin escribir "
+                    "build.md (y, si vuelve a faltar, build-missing.md con el motivo de "
+                    "needs-human), "
                     "el evento refute (una vez por ronda) cuando decide con el refute.md del "
                     "Refutador y, en riesgo bajo, el decision.md APPROVE de la Reina por regla "
                     "con su evento reina_rule (o, una vez por etapa, el motivo por el que la "

@@ -172,6 +172,16 @@ class StructuredContractTests(TempDirMixin, unittest.TestCase):
         out = self.check("atta-cortadora", "is not evidence", "is fine")
         self.assertIn("agents/atta-cortadora.md: el prompt no contiene «is not evidence».", out)
 
+    def test_cortadora_writes_build_md_only_with_the_write_tool(self):
+        # S1: the template says it and the checker pins it (a hand-off DONE without the file
+        # was the bug).
+        text = (TEMPLATES / "agents" / "atta-cortadora.md").read_text(encoding="utf-8")
+        for needle in ("ONLY with the Write tool", "heredoc, `>`, `tee`, `cp`, python",
+                       "do not reply `STATUS: DONE`"):
+            self.assertIn(needle, text)
+            out = self.check("atta-cortadora", needle, "x")
+            self.assertIn(f"agents/atta-cortadora.md: el prompt no contiene «{needle}».", out)
+
     def test_guia_copies_criteria_verbatim(self):
         out = self.check("atta-guia", "verbatim", "loosely")
         self.assertIn("agents/atta-guia.md: el prompt no contiene «verbatim».", out)

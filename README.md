@@ -266,6 +266,16 @@ inválido, con el mismo reintento y la nota «criterio de spec.md ausente o rees
 (cópialo tal cual): «…»» (F4.x). En riesgo bajo, la regla de la Reina deja ese job a la Reina LLM.
 La espina no detecta un ✓ falso: la Reina lee el test detrás de cada ✓.
 
+**`build.md` ausente.** La Cortadora escribe `round-N/build.md` solo con la herramienta Write y en la
+ruta exacta del prompt (nunca desde la terminal: el guard lo niega) y, si no pudo escribirlo, no
+devuelve `DONE` sino `BLOCKED`. Si aun así termina sin dejar un `build.md` fresco, `atta next` la
+lanza **una sola vez más** con un prompt que nombra el archivo, pide Write y conservar el código ya
+commiteado (`job.json`: `build_missing_retry`); si vuelve a faltar, escribe `build-missing.md`
+(«La Cortadora terminó dos veces sin escribir round-N/build.md; revisa el worktree y su
+transcripción»), comenta el issue y el job pasa a `needs-human` **sin gastar ronda**. Tras un
+conflicto de sync (`approve`/`awaiting-merge` → `build`) el `build.md` de la ronda deja de contar y
+el prompt le pide reescribirlo para esa vuelta. Un timeout de etapa sigue relanzando el mismo spawn.
+
 ### 2.6 Ruteo por riesgo
 
 La Exploradora fija `RISK` y `SURFACES` en `intake.md`; el router decide quién revisa (tabla en
@@ -548,7 +558,7 @@ independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
   corre `atta refresh <job>`, que vuelve a leer el issue (con la respuesta) en `issue.md`, quita la
   label y devuelve el job a intake, donde la Exploradora decide otra vez. También puedes correr
   `atta refresh <job>` a mano.
-- **`needs-human`** (la Cortadora se bloqueó, se acabaron las rondas, una revisión salió inválida, la
+- **`needs-human`** (la Cortadora se bloqueó o terminó dos veces sin escribir `build.md`, se acabaron las rondas, una revisión salió inválida, la
   Reina escaló o el merge falló): corre `/atta <tu respuesta>`. `/atta` copia tu texto, sin cambios, a
   `atta/jobs/<job>/feedback-<k>.md` (`k` = 1, 2, …) y corre `atta advance <job> build`. La Cortadora
   lee todo el feedback y las revisiones anteriores en la siguiente ronda. Si el job ya no tiene
