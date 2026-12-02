@@ -113,6 +113,7 @@ está hecho y falta validarlo en el sandbox. Sigue F5 (Pi como segundo runtime).
 | Memoria: la Cultivadora convierte las `PREVENTION:` en lecciones (`atta/memory/lessons.md`) | ✅ F3 |
 | Contratos: `build.md` con secciones fijas, PR con plantilla, tope de `REVISE` de la Vigía | ✅ F3 |
 | Diff antes y después del sync; issue `atta:ratchet` para las lecciones | ✅ F3.x |
+| H3: chequeo de la base (`origin/develop`) antes de empezar jobs nuevos, `gate.baseline` (`off`, `warn`, `enforce`) y `atta baseline` | ✅ H3 |
 | Pendientes de F4: `untested` sin falsos positivos por comentarios, espera por `BLOCKED-BY` aparte, criterios del spec tal cual, comando faltante como falla de configuración | ⏳ F4.x (falta el sandbox) |
 | Configuración interactiva (menús `/atta:*` en Claude Code) | ⏳ F2.y |
 | Ruteo de modelos por etapa e intento, Reina determinista en riesgo bajo | ⏳ F4 |
@@ -802,7 +803,9 @@ checks por riesgo y riesgo solo corren con `--kind checks`. Sale `0` si pasa, `1
 #### `status [job]`
 
 Tabla de jobs (o de uno): `JOB`, `ISSUE`, `ETAPA`, `RONDAS` (usadas / tope), `COSTO` (`-` si no hay
-precio) y `TIEMPO`. Sin jobs: «No hay jobs.».
+precio) y `TIEMPO`. Sin jobs: «No hay jobs.». Debajo avisa («Aviso: <job> empezó sobre una base en
+rojo …») de cada job en curso que empezó sobre una base en rojo (H3). Si algún job empezó con el
+resultado aún pendiente, `status` le guarda el registro en cuanto está en la caché.
 
 #### `status [job] --models`
 
@@ -857,7 +860,32 @@ en 64 KB. Rechaza con `2` (sin crear nada) si:
 - no hay cupo («El issue #7 espera: sin cupo (3 de 3 jobs corriendo).»);
 - el issue está cerrado;
 - no tiene la label `atta` («… Atta solo toma issues de la cola.»);
-- tiene `atta:needs-info` o `atta:needs-human` («… espera a una persona; quítala para empezar.»).
+- tiene `atta:needs-info` o `atta:needs-human` («… espera a una persona; quítala para empezar.»);
+- con `gate.baseline` en `enforce`, la base está en rojo o su chequeo sigue corriendo en otro proceso
+  (sección 9, «La base antes de trabajar»).
+
+Con `warn` (por defecto) y una base en rojo ya chequeada, `atta queue` y `atta start` avisan por
+stderr («Aviso: la base origin/develop (a1b2c3d) está en rojo: …») y siguen. `atta queue` pasa a
+`hold` las filas `new` en `enforce` con la base en rojo; las `resume` no cambian.
+
+#### `baseline [--refresh | --clear]`
+
+H3: muestra el resultado guardado de los checks sobre la base de los jobs nuevos (el commit de la
+referencia local `origin/<integración>`) y, con `--refresh`, los vuelve a correr. Ver «La base antes
+de trabajar» en la sección 9.
+
+- Sin opciones lee la caché y no corre nada: «La base origin/develop (a1b2c3d) está en verde: …» o
+  «… en rojo: falla `tests` (exit 1) (2 intentos).» con el final de la salida del check; si aún no se
+  chequeó, lo dice y propone `--refresh`.
+- `--refresh` hace `git fetch origin` (con 30 s de tiempo límite; si falla avisa por stderr y usa la
+  referencia local que ya tenía), olvida el resultado y corre los checks en un worktree temporal
+  (un reintento si fallan). Si el chequeo ya está corriendo en otro proceso, no lo duplica: avisa y
+  sale `2`.
+- `--clear` olvida el resultado de la base actual: el próximo job la vuelve a chequear.
+- Con `gate.baseline` en `off` solo avisa que no chequea nada.
+
+Sale `0` base en verde o sin chequear, `1` base en rojo, `2` no se pudo chequear (configuración,
+sin `origin/<integración>` local, o el chequeo corriendo en otro proceso).
 
 #### `refresh <job>`
 
@@ -1555,6 +1583,47 @@ Riesgo efectivo: medio.
 `## Frescura`, `## Alcance` y `## Riesgo` solo aparecen en `checks.md` (no en `merge-checks.md`);
 `## Riesgo` solo cuando el Filtro pasa.
 
+### La base antes de trabajar (H3)
+
+Antes de gastar rondas, Atta mira si la base ya está en rojo. Corre **los mismos checks** de
+`atta/checks.json` (mismos shells y límites de tiempo, con el entorno de quien llama) sobre el commit
+base, en un worktree temporal y separado (`git worktree add --detach`, dentro de
+`atta/jobs/.baseline/`): el worktree del job no se toca y el temporal se borra al terminar. Funciona
+igual en Windows, macOS y Linux.
+
+- **Cuándo.** En `atta start` y `atta queue`, antes de que exista el job. La base es la referencia
+  local `origin/<integración>` (`origin/develop`): no hace fetch (solo `atta baseline --refresh` lo
+  hace, con 30 s de tiempo límite). Un job nuevo parte de esa base.
+- **Una sola vez por base.** El resultado se guarda por SHA en `atta/jobs/.baseline/<sha>.json`: dos
+  jobs de la misma base corren el chequeo una vez. Una base en rojo se reintenta **una vez** antes de
+  darla por rota (tests inestables: si pasa al reintento es verde con `attempts: 2`). Un problema de
+  configuración (sin checks, comando o shell que faltan, rama equivocada) **no cuenta como rojo**: es
+  `config`, no se guarda y se avisa («esto no cuenta como base en rojo»).
+- **`gate.baseline`** (solo una persona lo cambia; aparece en `atta settings`):
+  - `off`: no hace nada.
+  - `warn` (por defecto): lanza el chequeo como proceso aparte (en segundo plano, su salida va a
+    `atta/jobs/.baseline/<sha>.log`) y **nunca espera**: `atta queue` y `atta start` siguen al
+    instante. El aviso («Aviso: la base origin/develop (a1b2c3d) está en rojo: falla `tests`
+    (exit 1). El job sigue, …») aparece cuando el resultado ya está en la caché: en `atta queue`,
+    `atta start` y `atta status`, y queda en el job (`baseline` en `job.json`).
+  - `enforce`: espera el resultado y no empieza jobs **nuevos** sobre una base en rojo (`atta queue`
+    los deja en `hold`, `atta start` los rechaza con `2`); los jobs en curso siguen y su Filtro
+    decide. Si el chequeo de esa base sigue corriendo en otro proceso, falla cerrado: no empieza
+    jobs hasta tener el resultado.
+- **Registro.** Cada corrida agrega un evento `baseline` (`sha`, `result`, `duration_s`, `attempts`) a
+  `atta/jobs/.baseline/events.jsonl`; `atta start` lo copia al `events.jsonl` del job y guarda
+  `base_sha` y `baseline` en `job.json`. Un job que empezó con el resultado pendiente recibe su
+  registro cuando está en la caché (siguiente `atta queue` o `atta status`).
+- **Limpieza.** Un worktree huérfano (un proceso cortado, o Windows con un archivo abierto) se borra
+  en el siguiente chequeo.
+- **Comando.** `atta baseline [--refresh|--clear]` (sección 7.2) y la línea de `atta doctor`
+  (sección 16).
+
+Límites conocidos: si se mata una corrida puede quedar vivo el proceso hijo de un check; la carpeta
+`atta/jobs/.baseline/` no se poda; el guard no protege `atta baseline --refresh` ni `--clear` (un
+agente puede correrlos); los checks con `when` corren siempre sobre la base (no hay riesgo todavía), y
+`ast-grep` no se corre sobre la base.
+
 Si falla, `## Checks` incluye el código de salida, la duración y las últimas 80 líneas del check que
 falló, y la tercera línea dice el tipo de falla: `KIND: config` (la corrige una persona; el reporte
 suma `## Configuración`) o `KIND: code` (la corrige la Cortadora). Un `checks.md` sin `KIND:` (de
@@ -1585,6 +1654,7 @@ un Atta anterior) cuenta como `code`.
 | `merge_method` | `"merge"` (opcional) | Método de `gh pr merge`: `merge`, `squash` o `rebase` |
 | `guard.deny_commands` | lista interna (opcional) | Comandos de despliegue que el guard bloquea. **Reemplaza** la lista por defecto (sección 14.2) |
 | `risk_rules` | tabla de fábrica (`atta/spine/risk.py`) | Reglas que suben el riesgo según el diff (sección 2.6): `source` y `tests` (globs) y `categories` (`data`, `security`, `contracts`, `concurrency`, `delivery`, `untested`), cada una con `risk` y, salvo `untested`, `paths`, `added` y `removed`. La tabla del proyecto **reemplaza** entera la de fábrica |
+| `gate.baseline` | `"warn"` | Qué hace Atta con la base en rojo antes de empezar un job (H3, sección 9): `off` (no chequea), `warn` (avisa y no frena) o `enforce` (no empieza jobs nuevos sobre ella). Solo una persona la cambia (`atta settings set gate.baseline enforce`; el guard lo bloquea a los agentes) |
 | `scope.enforce` | `false` | Con `true`, salir de `FILES:` del spec o de los hallazgos de la ronda anterior hace fallar el Filtro; con `false` solo avisa (sección 9) |
 | `scope.max_files` | `12` | Archivos cambiados a partir de los cuales el Filtro avisa que el diff es grande (nunca falla) |
 
@@ -1654,6 +1724,7 @@ muestran el dashboard y el PR.
 | `risk_effective` | Riesgo efectivo del job: el mayor entre el de `intake`, el de las reglas y el anterior; nunca baja |
 | `risk_escalation` | El mensaje del Filtro cuando subió el riesgo («El Filtro subió el riesgo a alto: …») |
 | `gate_failure` | `{kind: "config", reason}` mientras el Filtro está detenido por configuración (sección 9); otro resultado lo borra |
+| `base_sha`, `baseline` | H3: el commit base del que salió el job (`origin/<integración>` local al empezar) y su chequeo `{sha, result: pass\|fail\|config, failed_check}`. Los guarda `atta start`; si el resultado seguía pendiente al empezar (`warn`), `base_sha` queda solo y `baseline` se completa cuando el resultado entra en la caché (en el siguiente `atta queue` o `atta status`). Faltan con `gate.baseline` en `off` o sin `origin/<integración>` |
 | `build_retry` | El reintento del contrato de `build.md`: `{round, since, mtime}` (sección 2.5) |
 | `pending_agent` | Lo que `atta next` decidió al lanzar agentes en la etapa actual: `{stage, role, agent, model, tier, at}`, o una lista de esos para los reviewers en paralelo. Lo consume y borra la siguiente transición. `tier` es el del modelo con el que corre el agente (F4.x): un modelo propio del rol (`models set --role`) registra el tier de ese modelo y recorre la cadena de fallback de ese tier; en un modelo de fallback se agrega `chain_tier`, el tier de la cadena que recorre (`atta model-failed` y `model_fallback` usan ese). Un modelo propio del rol no cambia el tier mínimo del Refutador |
 | `blocked_since`, `blocked_s` | Espera por un bloqueante de `BLOCKED-BY` en la etapa actual (F4.x): `atta next` escribe `blocked_since` la primera vez que espera y, al desbloquearse, suma esa espera a `blocked_s`. La siguiente transición la pasa al evento y borra los dos; faltan si el job nunca esperó |
@@ -1694,6 +1765,15 @@ Cuando la etapa que se deja la hizo un agente lanzado por `atta next`, el evento
 
 `cost_usd` queda en `null` en los eventos de Claude Code: hoy no le pasa tokens a la espina. F4 los
 leerá de las transcripciones de la sesión.
+
+`baseline` (H3) tampoco es una transición: lo escribe `atta start` en el `events.jsonl` del job (y
+el chequeo mismo, en `atta/jobs/.baseline/events.jsonl`, una vez por corrida). Lleva `sha`, `result`
+(`pass`, `fail` o `config`), `duration_s`, `attempts` y, en el del job, `cached`:
+
+```json
+{"ts": "2025-06-05T08:00:30Z", "job": "1-agregar-la-funcion-de", "event": "baseline",
+ "sha": "a1b2c3d4e5f6…", "result": "pass", "duration_s": 41.2, "attempts": 1, "cached": false}
+```
 
 Dos eventos no son transiciones (no llevan `from` ni `to`): `risk`, cuando el Filtro sube el riesgo
 (`stage`, `risk_from`, `risk_to`, `categories`, `reasons` y `message`), y `refute`, uno por ronda
@@ -2001,6 +2081,7 @@ cambia nada; revisa, en orden:
 | Si hay `sgconfig.yml`, el binario `ast-grep` (o `sg`) en el `PATH` | `⚠`: sin él el Filtro falla por configuración; instálalo o quita `sgconfig.yml` del checkout principal |
 | Remoto `origin` y `origin/develop` | `✗`: Atta integra solo en `develop`; créala en `origin` |
 | Checkout principal en `develop` | `✗`: «Atta lee checks.json y las reglas desde develop. Corre: git switch develop» (en `main` el Filtro lee otro `checks.json`) |
+| `gate.baseline` (H3): el modo y el último resultado de los checks sobre el `origin/develop` local (no corre nada ni usa la red) | `⚠` si esa base está en rojo: deja `develop` en verde y corre `atta baseline --refresh`; sin resultado dice «sin chequear» (`ok`) |
 | Checkout principal al día con `origin/develop` | `⚠`: `git pull --ff-only origin develop` (el Filtro lee `checks.json` de ahí) |
 | `gh` instalado, con sesión y con acceso al repo (`gh repo view`) | `✗`: `gh auth login`, o `gh auth switch -u <usuario>` a la cuenta con acceso |
 | Labels de Atta en el repo (incluidas `atta:needs-review` y `atta:ratchet`) | `✗`: corre `atta init` en tu terminal (crea las que faltan) |
