@@ -274,6 +274,96 @@ class QueueTests(FlowBase):
         self.assertEqual(self.ok("queue"), "No hay issues abiertos con la label atta.\n")
 
 
+class StalledQueueTests(FlowBase):
+    """A1 (S7): the `resume` row of a job without progress carries the message; read-only."""
+
+    def setUp(self):
+        super().setUp()
+        st = self.state()
+        st["issues"] = {str(n): issue(n, f"Tarea {n}") for n in (2, 3)}
+        self.write_state(st)
+        self.start = from_iso(self.store.create(1, "Base", None, self.cfg)["stage_since"])
+
+    def make_job(self, number, stage="build", **fields):
+        job = self.store.create(number, f"Tarea {number}", None, self.cfg)
+        self.set_job(job["id"], stage=stage, **fields)
+        return job["id"]
+
+    def queue(self, seconds, *flags, cfg=None):
+        from datetime import timedelta
+        with mock.patch.object(flow, "utcnow",
+                               return_value=self.start + timedelta(seconds=seconds)):
+            return self.run_cmd("queue", *flags, cfg=cfg)
+
+    def stamp(self, jid, when="2025-01-01T00:00:00Z"):
+        self.set_job(jid, stage_since=when)
+
+    def test_stalled_resume_row_carries_the_message_and_the_json_key(self):
+        jid = self.make_job(2, "build")
+        self.stamp(jid, to_iso_of(self.start))
+        code, out, err = self.queue(3601, "--json")
+        row = json.loads(out)[0]
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(row["action"], "resume")
+        self.assertEqual(row["stalled"], {"elapsed_s": 3601, "limit_s": 3600})
+        self.assertEqual(row["reason"], "en curso en la etapa build: sin avance hace 1 h 0 min "
+                         "(límite 1 h 0 min): retómalo con /atta run o atta work.")
+
+    def test_stalled_row_in_the_table(self):
+        jid = self.make_job(2, "intake")
+        self.stamp(jid, to_iso_of(self.start))
+        code, out, err = self.queue(601)
+        self.assertIn("en curso en la etapa intake: sin avance hace 10 min 1 s (límite 10 min 0 s): "
+                      "retómalo con /atta run o atta work.", out)
+
+    def test_exactly_at_the_limit_is_not_stalled(self):
+        jid = self.make_job(2, "build")
+        self.stamp(jid, to_iso_of(self.start))
+        row = json.loads(self.queue(3600, "--json")[1])[0]
+        self.assertNotIn("stalled", row)
+        self.assertEqual(row["reason"], "en curso en la etapa build.")
+
+    def test_pending_agent_and_custom_limit(self):
+        from datetime import timedelta
+        jid = self.make_job(2, "build", pending_agent={
+            "stage": "build", "agent": "atta-cortadora", "model": "sonnet",
+            "at": to_iso_of(self.start + timedelta(seconds=1000))})
+        self.stamp(jid, to_iso_of(self.start))
+        cfg = config.with_defaults({"stage_timeouts_s": {"build": 100}})
+        self.assertNotIn("stalled", json.loads(self.queue(1100, "--json", cfg=cfg)[1])[0])
+        self.assertEqual(json.loads(self.queue(1101, "--json", cfg=cfg)[1])[0]["stalled"],
+                         {"elapsed_s": 101, "limit_s": 100})
+
+    def test_human_and_terminal_rows_never_carry_it(self):
+        for number, stage in ((2, "needs-human"), (3, "merged")):
+            self.stamp(self.make_job(number, stage))
+        rows = json.loads(self.queue(10 ** 7, "--json")[1])
+        self.assertEqual([r["action"] for r in rows], ["hold", "skip"])
+        self.assertTrue(all("stalled" not in r for r in rows))
+        self.assertNotIn("sin avance", self.queue(10 ** 7)[1])
+
+    def test_queue_writes_nothing_when_stalled(self):
+        jid = self.make_job(2, "build")
+        self.stamp(jid)
+        path = self.jobs_dir / jid / "job.json"
+        before = path.read_bytes()
+        self.queue(10 ** 7)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_output_is_unchanged_when_nothing_is_stalled(self):
+        self.make_job(2, "build")
+        out = self.queue(5)[1]
+        self.assertNotIn("sin avance", out)
+        self.assertIn("en curso en la etapa build.", out)
+        row = json.loads(self.queue(5, "--json")[1])[0]
+        self.assertEqual(set(row), {"issue", "title", "job", "stage", "action", "reason"})
+
+
+def to_iso_of(dt):
+    from atta.spine.timeutil import to_iso
+    return to_iso(dt)
+
+
 class BlockedByQueueTests(FlowBase):
     """F4 S7 (K5): a job whose BLOCKED-BY is not merged waits; a rejected blocker holds it."""
 

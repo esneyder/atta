@@ -89,7 +89,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import baseline, branches, config, deps, gate, github, intake, issue, machine, memory, project, voice
+from . import baseline, branches, config, deps, gate, github, intake, issue, machine, memory, project, stall, voice
 from .board import summary as artifact_summary
 from .github import GhError
 from .ids import InvalidId
@@ -441,6 +441,21 @@ def _refuse_beside_conductor(jobs: JobStore) -> None:
                         "/atta run a la vez. Páusalo con `atta work --pause` o detenlo.")
 
 
+def _mark_stalled(rows: list[dict], job_list: list[dict], cfg: dict) -> None:
+    """A1 (S7): a `resume` row of a job whose stage outlived its limit carries the message in its
+    reason and, for --json, `stalled` {elapsed_s, limit_s}. Rows of other jobs are untouched."""
+    by_id = {j["id"]: j for j in job_list}
+    now = utcnow()
+    for row in rows:
+        job = by_id.get(row["job"])
+        if row["action"] != "resume" or job is None or row["stage"] != job["stage"]:
+            continue
+        found = stall.check(job, cfg, now)
+        if found:
+            row.update(reason=f"en curso en la etapa {row['stage']}: {stall.message(found)}.",
+                       stalled=found)
+
+
 def cmd_queue(args, cfg, jobs: JobStore) -> int:
     _refuse_beside_conductor(jobs)
     label = cfg["labels"]["queue"]
@@ -456,7 +471,9 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
         baseline.backfill(jobs)  # B2: results that arrived since the jobs started
     issues = github.list_issues(label)
     closed = _issue_closed(i["number"] for i in issues)
-    rows = plan_queue(issues, _all_jobs(jobs), cfg, answered, closed)
+    job_list = _all_jobs(jobs)
+    rows = plan_queue(issues, job_list, cfg, answered, closed)
+    _mark_stalled(rows, job_list, cfg)
     _hold_on_red_base(args, cfg, jobs, rows)
     if args.json:
         print(json.dumps(rows, ensure_ascii=False))

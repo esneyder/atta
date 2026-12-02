@@ -91,6 +91,8 @@ header.top h1 { font: var(--text-titulo-1); letter-spacing: -0.01em; margin: 0; 
 .chip.ok { border-color: var(--hoja); color: var(--hoja); }
 .chip.run { background: var(--chicamocha); border-color: var(--chicamocha); color: var(--tinta-oscura); }
 
+.stall { font: var(--text-pequeno); color: var(--culona); border: 1px solid var(--culona); border-radius: var(--radius-sm); padding: 2px var(--space-2); overflow-wrap: anywhere; }
+
 .empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: var(--space-4) var(--space-2); color: var(--tinta-suave); font: var(--text-pequeno); }
 .empty svg { width: 56px; height: 46px; }
 

@@ -9,12 +9,15 @@ import shutil
 import subprocess
 import sys
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
 from support import TempDirMixin
 
-from atta.spine import cli, doctor, gate, initcmd, project
+from atta.spine import cli, config, doctor, gate, initcmd, project
+from atta.spine.store import JobStore
+from atta.spine.timeutil import from_iso, to_iso
 
 HAS_GIT = shutil.which("git") is not None
 FAKEGH = Path(__file__).resolve().parent / "fakegh" / "fakegh.py"
@@ -181,6 +184,82 @@ class HealthyTest(DoctorBase):
         self.assertEqual(self.gh_calls(), [])
         self.assertEqual(lines[-3:], ["Resumen: 16 bien, 1 aviso, 0 fallas.",
                                       "Listo para correr /atta; revisa los avisos.", "— Atta"])
+
+
+class StalledJobsTest(DoctorBase):
+    """A1 (S7): one ⚠ per job whose stage outlived its limit; never an error, never a write."""
+
+    def setUp(self):
+        super().setUp()
+        self.store = JobStore(project.jobs_dir(self.root))
+        self.cfg = config.with_defaults({})
+        self.job = self.store.create(12, "Agregar CSV", None, self.cfg)
+        self.start = from_iso(self.job["stage_since"])
+
+    def set_job(self, jid=None, **fields):
+        jid = jid or self.job["id"]
+        job = self.store.load(jid)
+        job.update(fields)
+        self.store.save(job)
+
+    def doctor_at(self, seconds):
+        with mock.patch.object(doctor, "utcnow",
+                               return_value=self.start + timedelta(seconds=seconds)):
+            return self.run_doctor()
+
+    def test_stalled_job_is_one_warning_with_the_message_and_exit_0(self):
+        self.set_job(stage="build")
+        before = tree(self.root)
+        code, out = self.doctor_at(3601)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"⚠ {self.job['id']}: sin avance hace 1 h 0 min (límite 1 h 0 min): "
+                      "retómalo con /atta run o atta work", out.splitlines())
+        self.assertEqual(sum("sin avance" in line for line in out.splitlines()), 1)
+        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out)
+        self.assertEqual(tree(self.root), before)
+
+    def test_one_warning_per_stalled_job(self):
+        other = self.store.create(13, "Otra", None, self.cfg)
+        self.set_job(other["id"], stage_since=to_iso(self.start))
+        code, out = self.doctor_at(601)
+        self.assertEqual(code, 0)
+        self.assertEqual(sum("sin avance" in line for line in out.splitlines()), 2)
+        self.assertIn(f"⚠ {other['id']}: sin avance hace 10 min 1 s (límite 10 min 0 s)", out)
+
+    def test_exactly_at_the_limit_is_healthy_and_unchanged(self):
+        code, out = self.doctor_at(600)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines()[:len(self.healthy_lines())], self.healthy_lines())
+        self.assertIn("Resumen: 20 bien, 0 avisos, 0 fallas.", out)
+
+    def test_pending_agent_and_custom_limit(self):
+        path = self.root / "atta" / "config.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["stage_timeouts_s"] = {"intake": 30}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.set_job(pending_agent={"stage": "intake", "agent": "atta-exploradora",
+                                    "model": "haiku",
+                                    "at": to_iso(self.start + timedelta(seconds=100))})
+        self.assertNotIn("sin avance", self.doctor_at(130)[1])
+        self.assertIn("sin avance hace 31 s (límite 30 s)", self.doctor_at(131)[1])
+
+    def test_human_and_terminal_stages_are_not_flagged(self):
+        for stage in ("needs-human", "merged"):
+            self.set_job(stage=stage)
+            self.assertNotIn("sin avance", self.doctor_at(10 ** 7)[1], stage)
+
+    def test_jobs_dir_option_is_honoured(self):
+        other = JobStore(self.tmp / "otros")
+        made = other.create(14, "En otro lado", None, self.cfg)
+        made["stage_since"] = to_iso(self.start)
+        other.save(made)
+        with mock.patch.object(doctor, "utcnow",
+                               return_value=self.start + timedelta(seconds=601)):
+            code, out = self.run_doctor(via_cli=True, jobs_dir=self.tmp / "otros")
+        self.assertEqual(code, 0)
+        self.assertEqual(sum("sin avance" in line for line in out.splitlines()), 1)
+        self.assertIn("14-en-otro-lado", out)
+        self.assertNotIn("12-agregar-csv", out)
 
 
 class FailureTest(DoctorBase):

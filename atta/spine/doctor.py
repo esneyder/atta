@@ -19,6 +19,7 @@ Checks, in order (each one catches a stumble of the real runs, odd/tasks/f2-colo
   on that branch (✗ otherwise, T9: on `main` the Filtro reads an empty checks.json; same hint as
   the Filtro: «Atta lee checks.json y las reglas desde develop. Corre: git switch develop») and
   not behind it (⚠; L31: the Filtro reads checks.json from this checkout);
+- one ⚠ per job whose running stage outlived its limit (A1, S7: `stall.py`; reads jobs only);
 - `gate.baseline` (H3): the mode and the cached result of the checks on the current
   `origin/<integration_branch>` (⚠ when it is red; never runs the checks, see baseline.py);
 - gh (`github.command()`, so $ATTA_GH works): installed, logged in, the active account sees the
@@ -42,7 +43,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import baseline, config, gate, github, initcmd, models, project
+from . import baseline, config, gate, github, initcmd, models, project, stall
+from .store import JobStore, StoreError
+from .timeutil import utcnow
 
 OK, FAILED = 0, 1
 TIMEOUT_S = 60
@@ -325,6 +328,20 @@ def _baseline(r: Report, root: Path, cfg: dict, is_repo: bool, jobs_dir=None) ->
                      "(con enforce, Atta no empieza jobs nuevos sobre una base en rojo).")
 
 
+def _stalled(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
+    """A1 (S7): one ⚠ per job whose running stage outlived its limit; reads job files only."""
+    store = JobStore(jobs_dir if jobs_dir is not None else project.jobs_dir(root))
+    now = utcnow()
+    for jid in store.list_ids():
+        try:
+            job = store.load(jid)
+        except StoreError:
+            continue
+        found = stall.check(job, cfg, now)
+        if found:
+            r.warn(f"{jid}: {stall.message(found)}")
+
+
 def _gh(r: Report, root: Path, cfg: dict) -> None:
     argv = github.command()
     repo, labels = "repo en gh", "labels de Atta"
@@ -457,6 +474,7 @@ def collect(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> Repo
     is_repo, cfg = _project(r, root)
     _git(r, root, is_repo, cfg["integration_branch"])
     _baseline(r, root, cfg, is_repo, jobs_dir)
+    _stalled(r, root, cfg, jobs_dir)
     if no_github:
         r.skip("GitHub (gh y labels)", "--no-github")
     else:
