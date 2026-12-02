@@ -4,7 +4,10 @@ Git es real (FlowBase: clon con `origin` bare); los checks son scripts de Python
 corridas en un archivo y siguen un plan de códigos de salida, así se ve cuántas veces corrieron.
 """
 
+import contextlib
+import io
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -458,6 +461,137 @@ class RealSpawnTests(BaselineBase):
         # the double of FlowBase already computed it inline: forget it for the real run
         baseline.clear(self.root, self.sha, jobs_dir=self.jobs_dir)
         self.counter.unlink(missing_ok=True)
+
+
+class JobStartedWhilePending(BaselineBase):
+    """B2: a job started while the background result is pending learns the red base later."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(baseline, "spawn_background")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def status(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(["--project", str(self.root), "--jobs-dir", str(self.jobs_dir),
+                             "status"])
+        return code, out.getvalue()
+
+    def line(self):
+        return f"Aviso: {JID} empezó sobre una base en rojo ({self.sha[:7]}: falla `tests`)."
+
+    def test_the_red_base_reaches_the_job_once_the_background_result_is_cached(self):
+        code, out, err = self.run_cmd("start", "12", cfg=cfg_with("warn"))
+        self.assertEqual((code, out, err), (0, f"{JID}\n", ""))
+        self.assertEqual(self.job()["base_sha"], self.sha)
+        self.assertNotIn("baseline", self.job())
+        self.set_plan(3, 3)
+        self.check()
+        self.run_cmd("queue", cfg=cfg_with("warn"))
+        code, out = self.status()
+        self.assertEqual(code, 0)
+        self.assertIn(self.line(), out.splitlines())
+        self.assertEqual(self.job()["baseline"],
+                         {"sha": self.sha, "result": "fail", "failed_check": "tests"})
+        events = [e for e in read_events(self.store.job_dir(JID)) if e["event"] == "baseline"]
+        self.assertEqual([(e["sha"], e["result"], e["job"]) for e in events],
+                         [(self.sha, "fail", JID)])
+
+    def test_status_alone_shows_the_line_and_the_event_is_written_once(self):
+        self.run_cmd("start", "12", cfg=cfg_with("warn"))
+        self.set_plan(3, 3)
+        self.check()
+        for _ in range(2):
+            code, out = self.status()
+            self.assertIn(self.line(), out.splitlines())
+        self.run_cmd("queue", cfg=cfg_with("warn"))
+        events = [e for e in read_events(self.store.job_dir(JID)) if e["event"] == "baseline"]
+        self.assertEqual(len(events), 1)
+
+    def test_without_a_cached_result_nothing_is_written_and_no_line_is_shown(self):
+        self.run_cmd("start", "12", cfg=cfg_with("warn"))
+        before = self.job()
+        code, out = self.status()
+        self.run_cmd("queue", cfg=cfg_with("warn"))
+        self.assertNotIn("Aviso:", out)
+        self.assertEqual(self.job(), before)
+
+    def test_a_green_base_is_recorded_without_a_warning_and_other_shas_are_left_alone(self):
+        self.run_cmd("start", "12", cfg=cfg_with("warn"))
+        other = self.store.create(30, "Otra base", None, self.cfg)
+        self.set_job(other["id"], base_sha="0" * 40, stage="build")
+        self.check()  # green
+        code, out = self.status()
+        self.assertNotIn("Aviso:", out)
+        self.assertEqual(self.job()["baseline"]["result"], "pass")
+        self.assertNotIn("baseline", self.store.load(other["id"]))
+
+    def test_merged_and_rejected_jobs_are_not_backfilled(self):
+        self.run_cmd("start", "12", cfg=cfg_with("warn"))
+        self.set_job(stage="merged")
+        self.set_plan(3, 3)
+        self.check()
+        self.status()
+        self.run_cmd("queue", cfg=cfg_with("warn"))
+        self.assertNotIn("baseline", self.job())
+
+
+class DetachedRunTests(BaselineBase):
+    def setUp(self):
+        super().setUp()
+        self.probe = self.tmp / "pythonpath.txt"
+        probe = self.tmp / "probe.py"
+        write(probe, ("import os\n"
+                      f"open({str(self.probe)!r}, 'w').write(repr(os.environ.get('PYTHONPATH')))\n"))
+        self.set_checks([{"name": "tests", "run": f'{PY} "{probe}"', "shell": SHELL}])
+
+    def spawn_and_wait(self):
+        import time
+        baseline.clear(self.root, self.sha, jobs_dir=self.jobs_dir)
+        REAL_SPAWN(self.root, self.cfg, self.sha, jobs_dir=self.jobs_dir)
+        marker = self.jobs_dir / ".baseline" / f"{self.sha}.running"
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and (not self.cache_file().exists()
+                                               or marker.exists()):
+            time.sleep(0.1)
+        self.assertTrue(self.cache_file().exists())
+
+    def test_the_detached_run_does_not_add_atta_to_the_checks_pythonpath(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("PYTHONPATH", None)
+            self.spawn_and_wait()
+        self.assertEqual(self.probe.read_text(encoding="utf-8"), "None")
+
+    def test_the_detached_run_keeps_the_callers_pythonpath_exactly(self):
+        with mock.patch.dict(os.environ, {"PYTHONPATH": "/algun/lugar"}):
+            self.spawn_and_wait()
+        self.assertEqual(self.probe.read_text(encoding="utf-8"), repr("/algun/lugar"))
+
+    def test_concurrent_spawns_start_one_process_thanks_to_an_atomic_marker(self):
+        with mock.patch.object(subprocess, "Popen") as popen:
+            REAL_SPAWN(self.root, self.cfg, self.sha, jobs_dir=self.jobs_dir)
+            REAL_SPAWN(self.root, self.cfg, self.sha, jobs_dir=self.jobs_dir)
+        self.assertEqual(popen.call_count, 1)
+
+    def test_the_windows_flags_hide_the_console(self):
+        if os.name == "nt":
+            self.skipTest("solo se prueba la rama POSIX aquí")
+        self.assertEqual(baseline.WINDOWS_FLAGS & 0x08000000, 0x08000000)  # CREATE_NO_WINDOW
+        self.assertEqual(baseline.WINDOWS_FLAGS & 0x00000008, 0x00000008)  # DETACHED_PROCESS
+        self.assertEqual(baseline.WINDOWS_FLAGS & 0x00000200, 0x00000200)  # NEW_PROCESS_GROUP
+
+    def test_refresh_while_the_check_runs_says_so_in_spanish(self):
+        lock_dir = self.jobs_dir / ".baseline" / self.sha
+        lock_dir.mkdir(parents=True)
+        with lock.job_lock(lock_dir):
+            code, out, err = CommandTests.run_cmd(self, "baseline", "--refresh",
+                                                  cfg=cfg_with("warn"))
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err, (f"El chequeo de la base origin/develop ({self.sha[:7]}) ya está "
+                               "corriendo; espera a que termine y mira el resultado con "
+                               "`atta baseline`.\n"))
 
 
 class EnforceWaitTests(BaselineBase):

@@ -441,6 +441,8 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
             operator_login.append(github.operator())
         return author_answered(github.view_issue(number), operator_login[0])
 
+    if baseline.mode_of(cfg) != "off":
+        baseline.backfill(jobs)  # B2: results that arrived since the jobs started
     issues = github.list_issues(label)
     closed = _issue_closed(i["number"] for i in issues)
     rows = plan_queue(issues, _all_jobs(jobs), cfg, answered, closed)
@@ -502,8 +504,11 @@ def cmd_start(args, cfg, jobs: JobStore) -> int:
     job = jobs.create(number, title, data.get("url"), cfg)
     issue.write_issue_md(jobs.job_dir(job["id"]), number, title, data.get("body"), comments,
                          allowed_authors={c["author"] for c in comments})
-    if base is not None and base[1]["result"] != baseline.PENDING:
-        baseline.record_job(jobs, job["id"], *base)
+    if base is not None:
+        if base[1]["result"] == baseline.PENDING:  # B2: a later queue/status backfills it
+            baseline.record_base(jobs, job["id"], base[0])
+        else:
+            baseline.record_job(jobs, job["id"], *base)
     print(job["id"])
     return OK
 

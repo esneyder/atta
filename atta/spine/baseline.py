@@ -280,29 +280,57 @@ def _running(base: Path, sha: str) -> bool:
     return False
 
 
+WINDOWS_FLAGS = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                 | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                 | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+
+
+def _claim_marker(marker: Path) -> bool:
+    """Create `marker` atomically (O_EXCL); a stale one (older than MARKER_FRESH_S) is taken
+    over. False when another call just claimed it: it spawns, this one does not."""
+    for _ in range(2):
+        try:
+            fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                if time.time() - marker.stat().st_mtime < MARKER_FRESH_S:
+                    return False
+                marker.unlink()
+            except OSError:
+                pass
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"{os.getpid()}\n")
+        return True
+    return False
+
+
 def spawn_background(root, cfg: dict, sha: str, *, jobs_dir=None) -> None:
-    """Start `python -m atta.spine.baseline` detached (new session; on Windows a new process
-    group, detached and without a console) so queue and start never wait for the checks. Its
-    output goes to `<jobs>/.baseline/<sha>.log`; a `<sha>.running` marker covers the instant
-    before it takes the lock. If the spawn fails nothing is lost: the next call tries again."""
+    """Start the baseline of `sha` in a detached process (new session; on Windows a new
+    process group, detached and without a console) so queue and start never wait for the
+    checks. Its output goes to `<jobs>/.baseline/<sha>.log`; a `<sha>.running` marker, created
+    atomically, covers the instant before it takes the lock and makes concurrent calls spawn
+    once. If the spawn fails nothing is lost: the next call tries again.
+
+    The child is made importable with `-c` (the package root goes into its sys.path), never
+    through PYTHONPATH: the project's checks must see exactly the environment of the caller."""
     base = _ensure(base_dir(root, jobs_dir))
     marker = base / f"{sha}.running"
-    marker.write_text(f"{os.getpid()}\n", encoding="utf-8")
-    env = dict(os.environ)
-    package_root = str(Path(__file__).resolve().parents[2])
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [package_root, env.get("PYTHONPATH")]))
+    if not _claim_marker(marker):
+        return
     kwargs: dict = {}
     if os.name == "nt":
-        kwargs["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP
-                                   | getattr(subprocess, "DETACHED_PROCESS", 0x00000008))
+        kwargs["creationflags"] = WINDOWS_FLAGS
     else:
         kwargs["start_new_session"] = True
-    argv = [sys.executable, "-m", "atta.spine.baseline", "--root", str(root), "--sha", sha,
-            "--base", str(base)]
+    package_root = str(Path(__file__).resolve().parents[2])
+    boot = (f"import sys; sys.path.insert(0, {package_root!r}); "
+            "from atta.spine import baseline; sys.exit(baseline.main())")
+    argv = [sys.executable, "-c", boot, "--root", str(root), "--sha", sha, "--base", str(base)]
     try:
         with open(base / f"{sha}.log", "ab") as log:
-            subprocess.Popen(argv, cwd=str(root), env=env, stdin=subprocess.DEVNULL,
-                             stdout=log, stderr=subprocess.STDOUT, **kwargs)
+            subprocess.Popen(argv, cwd=str(root), stdin=subprocess.DEVNULL, stdout=log,
+                             stderr=subprocess.STDOUT, **kwargs)
     except OSError:
         marker.unlink(missing_ok=True)
 
@@ -409,14 +437,45 @@ def summary(sha: str, result: dict) -> dict:
 
 
 def record_job(jobs, jid: str, sha: str, result: dict) -> None:
-    """Event `baseline` in the job's events.jsonl and `baseline` in job.json."""
+    """Event `baseline` in the job's events.jsonl and `baseline` in job.json, once: a job that
+    already has its record (a concurrent backfill got there first) is left alone."""
     event = {**_event(sha, {**result, "ts": to_iso(utcnow())}), "job": jid}
     event["cached"] = bool(result.get("cached"))
-    append_event(jobs.job_dir(jid), event)
     with job_lock(jobs.job_dir(jid)):
         job = jobs.load(jid)
+        if "baseline" in job:
+            return
+        append_event(jobs.job_dir(jid), event)
+        job["base_sha"] = sha
         job["baseline"] = summary(sha, result)
         jobs.save(job)
+
+
+def record_base(jobs, jid: str, sha: str) -> None:
+    """Remember the base sha a job started from (even when its result is still pending)."""
+    with job_lock(jobs.job_dir(jid)):
+        job = jobs.load(jid)
+        job["base_sha"] = sha
+        jobs.save(job)
+
+
+def backfill(jobs, *, jobs_dir=None) -> None:
+    """B2: a job started while the background result was pending has `base_sha` and no
+    `baseline`. Once the cache has that sha, record it in the job (job.json and one event), for
+    every job not yet merged or rejected. Idempotent, and cheap when there is nothing to do."""
+    from . import machine
+    base = base_dir(None, jobs.root if jobs_dir is None else jobs_dir)
+    for jid in jobs.list_ids():
+        try:
+            job = jobs.load(jid)
+        except Exception:  # a damaged job is somebody else's problem here
+            continue
+        sha = job.get("base_sha")
+        if not sha or "baseline" in job or job.get("stage") in machine.TERMINAL:
+            continue
+        cached = read_cache(base, sha)
+        if cached is not None:
+            record_job(jobs, jid, sha, {**cached, "cached": True})
 
 
 # ---------------------------------------------------------------- doctor and CLI
@@ -473,7 +532,16 @@ def cmd_baseline(args, cfg, jobs) -> int:
               f"La base {_where(cfg, sha)} no tenía resultado guardado.")
         return 0
     if args.refresh:
-        result = check(args.root, cfg, sha, jobs_dir=jobs_dir, refresh=True)
+        busy = (f"El chequeo de la base {_where(cfg, sha)} ya está corriendo; espera a que "
+                "termine y mira el resultado con `atta baseline`.")
+        if _running(base_dir(args.root, jobs_dir), sha):
+            print(busy, file=sys.stderr)
+            return 2
+        try:
+            result = check(args.root, cfg, sha, jobs_dir=jobs_dir, refresh=True)
+        except LockTimeout:
+            print(busy, file=sys.stderr)
+            return 2
     else:
         result = read_cache(base_dir(args.root, jobs_dir), sha)
         if result is None:

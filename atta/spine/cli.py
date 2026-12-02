@@ -12,7 +12,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import (branches, config, events, gate, intake, issue, machine, project, router, store,
+from . import (baseline, branches, config, events, gate, intake, issue, machine, project, router, store,
                term, voice)
 from .ids import InvalidId
 from .lock import LockTimeout, job_lock
@@ -181,6 +181,10 @@ def _all(jobs: store.JobStore) -> list[dict]:
 
 
 def cmd_status(args, cfg, jobs: store.JobStore) -> int:
+    if baseline.mode_of(cfg) != "off":
+        # B2: a job started while the background check was pending learns its base here too.
+        # status writes only that one record, under the job lock, once (idempotent).
+        baseline.backfill(jobs)
     listed = [jobs.load(args.job)] if args.job else _all(jobs)
     if not listed:
         print("No hay jobs.")
