@@ -14,9 +14,10 @@ Rama: `fix/missing-build-artifact` (desde `origin/develop`).
 
 | ID | Specs | Route | Estado | Commit |
 |---|---|---|---|---|
-| T1 | S1-S4 | Plantilla de la Cortadora, reintento único y needs-human en `next._build`, prompt tras sync_conflict, skill, tests y README (worker) | pendiente | — |
-| T2 | S1-S4 | Verificación independiente (Risk item 3: `atta next` lo usan todos los jobs) y destrabe de #41/#43 en el sandbox | pendiente | — |
+| T1 | S1-S4 | Plantilla de la Cortadora, reintento único y needs-human en `next._build`, prompt tras sync_conflict, skill, tests y README (worker) | hecho (L2) | 03f074b, 56ff532, 7c06b2b |
+| T2 | S1-S4 | Verificación independiente (Risk item 3: `atta next` lo usan todos los jobs) y destrabe de #41/#43 en el sandbox | verificación hecha (L2); destrabe pendiente | — |
 
 ## Log
 
 - **L1** (usuario) tras ver #41 y #43 trabados: «Sí, arréglalo ahora y luego A3 (Recomendado)». Evidencia: Cortadora #41 `agent-a4df8db72476d3b7c` (commit 8496a58, build.md negado por el guard, handback DONE); Cortadora #43 `abc1e2f190c2c9ee4` (merge 964a4d0, build.md negado, handback DONE); `next.py:728-740` sin contador; `flow.py:986-1007` `_apply_rework` no cambia de ronda.
+- **L2** T1 (worker, 03f074b) + verificación independiente en 3 rondas: B1 (tras un fallback de modelo el job seguía en bucle; 56ff532) y B2 (el timeout de una corrida en el modelo de fallback relanzaba el modelo que había fallado; 7c06b2b) corregidos con RED/GREEN; última ronda sin bloqueantes, diferencial idéntico a la base en los caminos preservados. Advisories A1-A5 (reanudar tras una sesión cortada consume el reintento; un reintento colgado escala como «faltante» sin evento de timeout; prompt del reintento perdido tras una falla de red; nota de build.md viejo también tras feedback humano; «BLOCKED con el motivo» junto a «una sola línea»). Revisión nativa `review-d18604a5ef7bb8a8`: escalada por R4-001 (causalidad desconocida, texto no disponible); el usuario eligió apagar la revisión en este clon (`gentle-ai review mode disable --scope clone`). Suite 1538 OK.
