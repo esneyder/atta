@@ -78,7 +78,9 @@ AGENTS = {
         "tiers": ("T2",),
         "tokens": ("STATUS: DONE|BLOCKED", "## Changes", "## Tests", "## Acceptance", "## Risks",
                    "## Blocked", "build.md", "checks.md", "review-*.md", "feedback-*.md",
-                   "is not evidence", "verbatim", "«ninguno»", "red → green"),
+                   "is not evidence", "verbatim", "«ninguno»", "red → green",
+                   "ONLY with the Write tool", "heredoc, `>`, `tee`, `cp`, python",
+                   "do not reply `STATUS: DONE`"),
         "artifact": ("Summary", "Changes", "Tests", "Acceptance", "Risks", "Blocked"),
     },
     "atta-jardinera-code": {
