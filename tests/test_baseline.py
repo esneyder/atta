@@ -561,13 +561,16 @@ class DetachedRunTests(BaselineBase):
         proc = REAL_SPAWN(self.root, self.cfg, self.sha, jobs_dir=self.jobs_dir)
         self.assertIsNotNone(proc)
         # Windows: the child keeps its log open until it exits, so wait for the exit before the
-        # temp dir is removed (WinError 32 in tearDown otherwise).
-        self.addCleanup(proc.wait, 60)
-        marker = self.jobs_dir / ".baseline" / f"{self.sha}.running"
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline and (not self.cache_file().exists()
-                                               or marker.exists()):
-            time.sleep(0.1)
+        # temp dir is removed (WinError 32 otherwise). It has to happen here, not in addCleanup:
+        # unittest runs tearDown (which removes the temp dir) before the cleanups.
+        try:
+            marker = self.jobs_dir / ".baseline" / f"{self.sha}.running"
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline and (not self.cache_file().exists()
+                                                   or marker.exists()):
+                time.sleep(0.1)
+        finally:
+            proc.wait(60)
         self.assertTrue(self.cache_file().exists())
 
     def test_the_detached_run_does_not_add_atta_to_the_checks_pythonpath(self):
