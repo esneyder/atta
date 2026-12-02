@@ -22,6 +22,9 @@ def ok_json(result="respuesta", **extra):
     return data
 
 
+DENIAL = {"tool_name": "Bash", "tool_use_id": "t", "tool_input": {"command": "touch x"}}
+
+
 class RunnerBase(TempDirMixin, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -84,10 +87,10 @@ class InvocationTests(RunnerBase):
 class ClassificationTests(RunnerBase):
     def test_ok_keeps_the_reply_cost_and_denials(self):
         res = self.run_one({"json": ok_json("hola\nmundo", total_cost_usd=0.5,
-                                            permission_denials=[{"tool_name": "Bash"}])})
+                                            permission_denials=[DENIAL])})
         self.assertEqual((res.status, res.reason, res.reply, res.returncode, res.cost_usd),
                          ("ok", None, "hola\nmundo", 0, 0.5))
-        self.assertEqual(res.permission_denials, ({"tool_name": "Bash"},))
+        self.assertEqual(res.permission_denials, (DENIAL,))
 
     def test_model_failed_by_status(self):
         for status, reason in ((429, "rate-limit"), (402, "quota"), (500, "network"),
@@ -111,10 +114,56 @@ class ClassificationTests(RunnerBase):
                     text, is_error=True, terminal_reason="api_error")})
                 self.assertEqual((res.status, res.reason), ("model-failed", reason))
 
-    def test_api_error_without_status_or_wording_is_network(self):
-        res = self.run_one({"exit": 1, "json": ok_json(
-            "???", is_error=True, terminal_reason="api_error")})
-        self.assertEqual((res.status, res.reason), ("model-failed", "network"))
+    def api_error(self, text="x", status=None, exit_code=1, stderr=None, **extra):
+        resp = {"exit": exit_code, "json": ok_json(text, is_error=True,
+                                                   terminal_reason="api_error",
+                                                   api_error_status=status, **extra)}
+        if stderr:
+            resp["stderr"] = stderr
+        return self.run_one(resp)
+
+    def test_api_error_without_status_or_wording_is_error(self):  # B2
+        res = self.api_error("???")
+        self.assertEqual((res.status, res.reason), ("error", None))
+
+    def test_context_and_auth_api_errors_are_errors_not_network(self):  # B2
+        for text in ("Prompt is too long", "context window exceeded",
+                     "Invalid API key · Please run /login", "authentication_error"):
+            with self.subTest(text=text):
+                res = self.api_error(text)
+                self.assertEqual((res.status, res.reason), ("error", None))
+
+    def test_non_api_errors_never_are_model_failures(self):  # B2, S4 «nunca ante otros errores»
+        cases = (
+            ok_json("fixing the connection pool timeout", is_error=True,
+                    terminal_reason="max_turns"),
+            ok_json("disk quota refactor incomplete", is_error=True, terminal_reason="error"),
+            ok_json("rate limit network quota", is_error=True, terminal_reason="error",
+                    api_error_status=429),
+        )
+        for data in cases:
+            with self.subTest(data=data["result"]):
+                res = self.run_one({"exit": 1, "json": data})
+                self.assertEqual((res.status, res.reason), ("error", None))
+
+    def test_clean_json_with_stderr_warning_is_not_a_model_failure(self):  # B2
+        res = self.run_one({"exit": 1, "stderr": "warning: socket hang up",
+                            "json": ok_json("x")})
+        self.assertEqual((res.status, res.reason), ("error", None))
+
+    def test_missing_json_with_connection_stderr_is_an_error(self):  # B2, conservative
+        res = self.run_one({"exit": 1, "stderr": "fetch failed: ECONNRESET"})
+        self.assertEqual((res.status, res.reason), ("error", None))
+
+    def test_malformed_status(self):  # B2
+        for status, expected in (("429", ("model-failed", "rate-limit")),
+                                 (" 402 ", ("model-failed", "quota")),
+                                 ("503", ("model-failed", "network")),
+                                 (True, ("error", None)), ("abc", ("error", None)),
+                                 (4.5, ("error", None)), ([429], ("error", None))):
+            with self.subTest(status=status):
+                res = self.api_error("rate limit quota", status=status)
+                self.assertEqual((res.status, res.reason), expected)
 
     def test_reasons_are_the_ones_model_failed_accepts(self):
         seen = set()
@@ -137,18 +186,71 @@ class ClassificationTests(RunnerBase):
         res = self.run_one({"json": ok_json("el rate limit y la cuota quota network")})
         self.assertEqual(res.status, "ok")
 
-    def test_guard_deny_by_signature(self):
-        denial = {"tool_name": "Bash", "tool_input": {"command": "echo x > atta/config.json"},
-                  "message": "Atta no deja escribir en la ruta protegida. — «Atta»"}
-        res = self.run_one({"json": ok_json("no pude", permission_denials=[denial])})
+    LIVE_PROTECTED = {"tool_name": "Bash", "tool_use_id": "toolu_01DRo1RcmDjz9U5WKxmLxEcA",
+                      "tool_input": {"command": "mkdir -p .github/workflows && echo \"name: x\""
+                                                " > .github/workflows/x.yml",
+                                     "description": "Create workflow test file"}}
+    LIVE_DRIVER_ONLY = {"tool_name": "Bash", "tool_use_id": "toolu_02",
+                        "tool_input": {"command": "atta model-failed 1-x --agent atta-cortadora "
+                                                  "--reason quota"}}
+
+    def denial_run(self, denials):
+        return self.run_one({"json": ok_json("no pude", permission_denials=denials)})
+
+    def test_guard_deny_protected_path_live_shape(self):  # B1
+        res = self.denial_run([self.LIVE_PROTECTED])
         self.assertEqual(res.status, "guard-deny")
         self.assertEqual(res.reply, "no pude")
+        self.assertEqual(res.permission_denials, (self.LIVE_PROTECTED,))
+        self.assertIn("Atta", res.detail)
+
+    def test_guard_deny_driver_only_command_live_shape(self):  # B1
+        res = self.denial_run([self.LIVE_DRIVER_ONLY])
+        self.assertEqual(res.status, "guard-deny")
+
+    def test_guard_is_asked_as_the_agent_that_ran(self):  # B1
+        seen = []
+        real = runner.guard.decide
+
+        def spy(hook, **kw):
+            seen.append((hook, kw))
+            return real(hook, **kw)
+        with mock.patch.object(runner.guard, "decide", spy):
+            self.denial_run([self.LIVE_DRIVER_ONLY])
+        (hook, kw), = seen
+        self.assertEqual((hook["tool_name"], hook["agent_type"], hook["permission_mode"],
+                          hook["hook_event_name"], "agent_id" in hook),
+                         ("Bash", "atta-cortadora", "acceptEdits", "PreToolUse", False))
+        self.assertEqual(os.path.realpath(hook["cwd"]), os.path.realpath(self.root))
+        self.assertEqual(hook["tool_input"], self.LIVE_DRIVER_ONLY["tool_input"])
+
+    def test_ordinary_denial_the_guard_allows_is_not_a_guard_deny(self):  # B1
+        denial = {"tool_name": "Bash", "tool_use_id": "t",
+                  "tool_input": {"command": "touch x", "description": "d"}}
+        res = self.denial_run([denial])
+        self.assertEqual(res.status, "ok")
         self.assertEqual(res.permission_denials, (denial,))
 
-    def test_denial_without_signature_is_not_a_guard_deny(self):
-        res = self.run_one({"json": ok_json(permission_denials=[
-            {"tool_name": "Bash", "tool_input": {"command": "touch x"}}])})
-        self.assertEqual(res.status, "ok")
+    def test_denial_text_with_atta_is_not_a_guard_deny(self):  # B1
+        denial = {"tool_name": "Bash", "tool_use_id": "t",
+                  "tool_input": {"command": "echo Atta «Atta» hola",
+                                 "description": "Atta notes"}}
+        self.assertEqual(self.denial_run([denial]).status, "ok")
+
+    def test_guard_deny_among_ordinary_denials(self):  # B1
+        res = self.denial_run([{"tool_name": "Bash", "tool_input": {"command": "touch x"}},
+                               self.LIVE_PROTECTED])
+        self.assertEqual(res.status, "guard-deny")
+
+    def test_guard_evaluation_failure_is_an_error(self):  # B1
+        with mock.patch.object(runner.guard, "decide", side_effect=RuntimeError("boom")):
+            res = self.denial_run([self.LIVE_PROTECTED])
+        self.assertEqual(res.status, "error")
+        self.assertIn("boom", res.detail)
+
+    def test_no_denials_never_asks_the_guard(self):
+        with mock.patch.object(runner.guard, "decide", side_effect=AssertionError):
+            self.assertEqual(self.run_one({"json": ok_json()}).status, "ok")
 
     def test_timeout(self):
         start = time.monotonic()
@@ -179,6 +281,54 @@ class ClassificationTests(RunnerBase):
     def test_statuses_are_a_closed_set(self):
         self.assertEqual(runner.STATUSES,
                          ("ok", "model-failed", "guard-deny", "timeout", "error"))
+
+
+class PlatformTests(RunnerBase):
+    def test_prompt_starting_with_dash_is_not_a_flag(self):  # A2
+        for prompt in ("-p injected", "--help", "-"):
+            with self.subTest(prompt=prompt):
+                argv = runner.build_argv("atta-x", "haiku", prompt)
+                self.assertFalse(argv[-1].startswith("-"))
+                self.assertEqual(argv[-1].strip(), prompt)
+        self.assertEqual(runner.build_argv("a", "m", "hola")[-1], "hola")
+
+    def test_windows_starts_a_new_process_group(self):  # A1
+        self.set_plan(default={"json": ok_json()})
+        with mock.patch.object(runner, "_is_windows", return_value=True), \
+                mock.patch.object(runner.subprocess, "Popen") as popen:
+            popen.return_value.communicate.return_value = ("{}", "")
+            popen.return_value.returncode = 0
+            runner.run_agent(self.root, "atta-x", "haiku", "p", 5)
+        kw = popen.call_args.kwargs
+        self.assertEqual(kw["creationflags"], 0x200)
+        self.assertNotIn("start_new_session", kw)
+
+    def test_windows_kill_uses_taskkill_tree(self):  # A1
+        proc = mock.Mock(pid=4242)
+        with mock.patch.object(runner, "_is_windows", return_value=True), \
+                mock.patch.object(runner.subprocess, "run",
+                                  return_value=mock.Mock(returncode=0)) as run:
+            runner._kill(proc)
+        self.assertEqual(run.call_args.args[0], ["taskkill", "/T", "/F", "/PID", "4242"])
+        proc.kill.assert_not_called()
+
+    def test_windows_kill_falls_back_to_proc_kill(self):  # A1
+        for failure in ({"return_value": mock.Mock(returncode=128)},
+                        {"side_effect": FileNotFoundError()}):
+            with self.subTest(failure=list(failure)):
+                proc = mock.Mock(pid=7)
+                with mock.patch.object(runner, "_is_windows", return_value=True), \
+                        mock.patch.object(runner.subprocess, "run", **failure):
+                    runner._kill(proc)
+                proc.kill.assert_called_once_with()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process groups")
+    def test_posix_kill_is_the_process_group(self):  # A1
+        proc = mock.Mock(pid=99)
+        with mock.patch.object(runner.os, "killpg") as killpg:
+            runner._kill(proc)
+        killpg.assert_called_once()
+        self.assertEqual(killpg.call_args.args[0], 99)
 
 
 class GroupTests(RunnerBase):

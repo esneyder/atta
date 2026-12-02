@@ -11,21 +11,28 @@ The outcome is one of STATUSES, read from the JSON `claude` prints (spike L4: `r
 code and the timeout:
   ok           ran to the end (the agent may still have refused: read the artifacts, not only this);
   model-failed `reason` is quota | rate-limit | network, exactly what `atta model-failed` accepts;
-  guard-deny   a permission denial carries the guard's signature «Atta» (the guard signs every
-               reason «Atta», see guard.SIGNATURE); the job must stop;
+  guard-deny   the guard itself denies a denied tool call (see below); the job must stop;
   timeout      killed after `timeout_s`;
   error        anything else: missing agent, malformed or empty JSON, non-zero exit, API error.
 Order: timeout, model-failed, guard-deny, error, ok.
 
-ASSUMPTIONS (L4 could not trigger these errors; revisit with a real capture): an API error
-(`is_error` or non-zero exit, or `terminal_reason` api_error) is a model failure when
-`api_error_status` is 429 (rate-limit), 402 (quota) or 500-599 (network), or, whatever the status,
-when `result`/stderr read like quota / usage limit / credit balance (quota), rate limit / too many
-requests (rate-limit) or connection / network / timeout / overloaded (network); with
-`terminal_reason` api_error and no status at all it is network. Any other status (404 model not
-found, 400, 401, 403) is `error`, never a model failure. A guard deny leaves rc 0 and
-`is_error` false, so it is read from `permission_denials`; any other denial stays `ok` and is
-exposed in `Result.permission_denials`. The reply (`Result.reply`) is the JSON `result` text.
+model-failed (S4: never for other errors) needs `terminal_reason == "api_error"`. Anything else
+(max_turns, a plain error, clean JSON with a non-zero exit, stderr warnings, missing/malformed
+JSON even with connection wording in stderr) is `error`: wording is never scanned outside an
+api_error. Then `api_error_status` (an int, or a string of digits) decides: 429 rate-limit, 402
+quota, 500-599 network, anything else (404, 400, 401, 403, bool, float, junk) `error`. With no
+status, only explicit wording in `result`/stderr counts: usage/quota limit or credit balance
+(quota), rate limit / too many requests (rate-limit), overloaded or connection-level failures
+(network); context-length and auth wording, and anything unmatched, are `error`, not network.
+(Statuses other than 404 are not measured live, L4: revisit with a real capture.)
+
+Guard denies: live `permission_denials` entries carry only `tool_name`, `tool_use_id` and
+`tool_input` (L7), never the hook's reason. So each denied entry is re-evaluated through the guard
+(`guard.decide`) with the payload the hook got (cwd = root, `agent_type` = the agent, mode
+acceptEdits, no `agent_id`); a deny (or ask) is a guard deny and keeps the guard's message in
+`Result.detail`. A denial the guard allows is Claude's own and stays in
+`Result.permission_denials` with status `ok`. If the guard evaluation raises, the result is `error`.
+The reply (`Result.reply`) is the JSON `result` text.
 """
 
 from __future__ import annotations
@@ -41,16 +48,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
+from . import guard
+
 ENV_VAR = "ATTA_CLAUDE"
 STATUSES = ("ok", "model-failed", "guard-deny", "timeout", "error")
-GUARD_SIGNATURE = "«Atta»"
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
 _KILL_GRACE_S = 5
 
-_QUOTA = re.compile(r"quota|usage limit|credit balance|billing|insufficient (?:credit|fund)",
-                    re.I)
-_RATE = re.compile(r"rate[ _-]?limit|too many requests|\b429\b", re.I)
-_NETWORK = re.compile(r"connection|network|econn|enotfound|etimedout|timed? ?out|socket|"
-                      r"fetch failed|overloaded|unreachable|service unavailable", re.I)
+_QUOTA = re.compile(r"usage limit|quota|credit balance|insufficient (?:credit|fund)", re.I)
+_RATE = re.compile(r"rate[ _-]?limit|too many requests", re.I)
+_NETWORK = re.compile(r"overloaded|connection (?:error|refused|reset|closed|timed out|failed)|"
+                      r"econn\w+|enotfound|etimedout|network (?:error|unreachable)|fetch failed|"
+                      r"socket hang up|request timed out|unable to connect|service unavailable",
+                      re.I)
+_NOT_MODEL = re.compile(r"too long|context|api key|/login|authenticat|unauthori[sz]ed|"
+                        r"invalid x-api-key", re.I)
 
 
 class Spawn(NamedTuple):
@@ -80,44 +92,85 @@ def command() -> list[str]:
 
 
 def build_argv(agent: str, model: str, prompt: str) -> list[str]:
+    if prompt.startswith("-"):  # never argv-interpretable as a flag
+        prompt = " " + prompt
     return [*command(), "-p", "--agent", agent, "--model", model, "--output-format", "json",
             "--permission-mode", "acceptEdits", "--no-session-persistence", prompt]
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def _kill(proc: subprocess.Popen) -> None:
+    """Kill `proc` and its children: the process group on POSIX, `taskkill /T /F` on Windows
+    (falling back to killing only the direct process)."""
     try:
-        if os.name == "posix":
-            os.killpg(proc.pid, signal.SIGKILL)
-        else:
+        if _is_windows():
+            try:
+                done = subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                                      capture_output=True, timeout=_KILL_GRACE_S)
+                if done.returncode == 0:
+                    return
+            except (OSError, subprocess.SubprocessError):
+                pass
             proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
     except (OSError, ProcessLookupError):
         pass
 
 
+def _status(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
 def _model_failure(data: dict, stderr: str) -> str | None:
-    status = data.get("api_error_status")
-    status = status if isinstance(status, int) and not isinstance(status, bool) else None
-    if status == 429:
-        return "rate-limit"
-    if status == 402:
-        return "quota"
-    if status is not None and 500 <= status <= 599:
-        return "network"
-    if status is not None:
+    """quota | rate-limit | network, only for an `api_error` run (see module docstring)."""
+    if data.get("terminal_reason") != "api_error":
+        return None
+    raw = data.get("api_error_status")
+    if raw is not None:
+        status = _status(raw)
+        if status == 429:
+            return "rate-limit"
+        if status == 402:
+            return "quota"
+        if status is not None and 500 <= status <= 599:
+            return "network"
         return None
     text = f"{data.get('result') or ''}\n{stderr}"
+    if _NOT_MODEL.search(text):
+        return None
     for reason, pattern in (("quota", _QUOTA), ("rate-limit", _RATE), ("network", _NETWORK)):
         if pattern.search(text):
             return reason
-    return "network" if data.get("terminal_reason") == "api_error" else None
+    return None
 
 
-def _guard_denials(denials) -> bool:
-    return any(GUARD_SIGNATURE in json.dumps(d, ensure_ascii=False) for d in denials)
+def _guard_denial(root, agent: str, denials) -> str | None:
+    """The guard's message when it denies any denied entry (re-evaluated as the hook saw it)."""
+    for entry in denials:
+        if not isinstance(entry, dict):
+            continue
+        hook = {"hook_event_name": "PreToolUse", "tool_name": entry.get("tool_name"),
+                "tool_input": entry.get("tool_input"), "cwd": str(root), "agent_type": agent,
+                "permission_mode": "acceptEdits"}
+        got = guard.decide(hook, root=root)
+        if got:
+            return got[1]
+    return None
 
 
-def classify(agent: str, returncode: int, stdout: str, stderr: str) -> Result:
+def classify(agent: str, returncode: int, stdout: str, stderr: str, root=None) -> Result:
     """Result of a finished run (see module docstring for the rules)."""
+    root = Path(root) if root is not None else Path.cwd()
     try:
         data = json.loads(stdout)
     except ValueError:
@@ -138,8 +191,13 @@ def classify(agent: str, returncode: int, stdout: str, stderr: str) -> Result:
         if reason:
             return Result(agent, "model-failed", reason=reason, detail=reply or stderr.strip(),
                           **common)
-    if _guard_denials(denials):
-        return Result(agent, "guard-deny", detail="el guard de Atta negó una acción", **common)
+    try:
+        denied = _guard_denial(root, agent, denials)
+    except Exception as exc:  # never `ok` when the guard could not be asked
+        return Result(agent, "error", detail=f"No se pudo consultar el guard sobre una "
+                      f"denegación ({type(exc).__name__}: {exc}).", **common)
+    if denied:
+        return Result(agent, "guard-deny", detail=denied, **common)
     if failed:
         return Result(agent, "error", detail=(reply or stderr.strip()
                                               or f"claude salió con código {returncode}"), **common)
@@ -148,7 +206,9 @@ def classify(agent: str, returncode: int, stdout: str, stderr: str) -> Result:
 
 def run_agent(root, agent: str, model: str, prompt: str, timeout_s: float) -> Result:
     argv = build_argv(agent, model, prompt)
-    popen_kw = {"start_new_session": True} if os.name == "posix" else {}
+    popen_kw = ({"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP",
+                                          _CREATE_NEW_PROCESS_GROUP)}
+                if _is_windows() else {"start_new_session": True})
     try:
         proc = subprocess.Popen(argv, cwd=str(Path(root)), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -166,7 +226,7 @@ def run_agent(root, agent: str, model: str, prompt: str, timeout_s: float) -> Re
         except (subprocess.TimeoutExpired, OSError):
             pass
         return Result(agent, "timeout", detail=f"{agent} no terminó en {timeout_s:g} s.")
-    return classify(agent, proc.returncode, stdout or "", stderr or "")
+    return classify(agent, proc.returncode, stdout or "", stderr or "", root)
 
 
 def run_group(root, agents, timeout_s: float) -> list[Result]:
