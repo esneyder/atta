@@ -95,7 +95,8 @@ Shell commands: denied
     write method (`-X/--request/--method/-Method PUT|POST|PATCH|DELETE`, or
     `-d/--data*/--json/-F/-T/--post-data` implying one);
   - Atta's configuration commands, unless they get `ask` (next section);
-  - orchestrator-only Atta commands (F4 T4): `atta model-failed` (any detected form, see next
+  - orchestrator-only Atta commands (F4 T4, A3 T3): `atta model-failed` and `atta work` (the
+    autonomous conductor: `--once`, `--pause`, `--resume`, `--status`, any form; see next
     section) when the hook payload carries a non-empty `agent_id`, which Claude Code sets only
     for tool calls inside a subagent. The /atta driver (main session, no `agent_id`) runs it; a
     payload without `agent_id` is treated as the main session, unless its `agent_type` starts
@@ -312,7 +313,14 @@ _ATTA_SUB_VALUED = {"models": ("--runtime",)}
 ATTA_AGENT_PREFIX = "atta-"
 
 # Orchestrator actions only the /atta driver runs; denied inside a subagent (F4 T4).
-_ATTA_DRIVER_ONLY = {"model-failed"}
+# `work` (A3 T3) starts or controls the autonomous conductor: no colony agent may, in any form.
+_ATTA_DRIVER_ONLY = {
+    "model-failed": ("Solo el orquestador /atta registra la falla de modelo de un agente (atta "
+                     "{subcmd}); un subagente no puede. Termina tu trabajo o informa el error "
+                     "en tu respuesta."),
+    "work": ("Solo quien opera Atta arranca o controla el conductor (atta {subcmd}); un "
+             "subagente no puede. Termina tu trabajo o informa en tu respuesta."),
+}
 _PY_VALUED = {"-X", "-W"}
 
 
@@ -1338,9 +1346,7 @@ def _check_atta(args: list[str], ctx: "_Ctx | None" = None, python: bool = False
     typed, rest = _first_positional(args, _ATTA_GLOBAL_VALUED)
     subcmd = (typed or "").lower()
     if subcmd in _ATTA_DRIVER_ONLY and ctx is not None and ctx.subagent:
-        raise Deny(f"Solo el orquestador /atta registra la falla de modelo de un agente (atta "
-                   f"{subcmd}); un subagente no puede. Termina tu trabajo o informa el error "
-                   "en tu respuesta.")
+        raise Deny(_ATTA_DRIVER_ONLY[subcmd].format(subcmd=subcmd))
     if subcmd not in _ATTA_MUTATING:
         return
     actions = _ATTA_MUTATING[subcmd]

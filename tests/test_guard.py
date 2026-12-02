@@ -1706,6 +1706,42 @@ class DriverOnlyCommandTests(GuardBase):
                                             command="atta models fallback T3 sonnet"))
 
 
+class ConductorCommandTests(GuardBase):
+    """A3 T3 (advisory A4): `atta work` starts or controls the conductor; a colony agent must
+    never do it (any form), the main session is unchanged."""
+
+    MESSAGE = ("Solo quien opera Atta arranca o controla el conductor (atta work); un subagente "
+               "no puede. Termina tu trabajo o informa en tu respuesta.")
+    FORMS = ("atta work", "atta work --once", "atta work --pause", "atta work --resume",
+             "atta work --status", "atta work --interval 30",
+             "atta --project /x work --once", "python -m atta.spine.cli work --pause",
+             "echo ok && atta.exe WORK --resume", "bash -c 'atta work --once'")
+
+    def test_subagent_is_denied_in_every_form(self):
+        for command in self.FORMS:
+            with self.subTest(command=command):
+                self.assertEqual(self.bash_reason(command, agent_id="a1b2"), self.MESSAGE)
+
+    def test_headless_atta_agent_is_denied(self):
+        for command in self.FORMS:
+            with self.subTest(command=command):
+                hook = self.shell_hook(command)
+                hook["agent_type"] = "atta-cortadora"
+                self.assertEqual(guard.decide(hook, root=self.root), ("deny", self.MESSAGE))
+
+    def test_main_session_is_unchanged(self):  # PRESERVE
+        for command in self.FORMS:
+            with self.subTest(command=command):
+                self.assertAllowed(self.bash_reason(command))
+                self.assertAllowed(self.bash_reason(command, agent_id=""))
+
+    def test_subagent_keeps_other_commands_and_model_failed_message(self):  # PRESERVE
+        self.assertAllowed(self.bash_reason(f"atta next {JID}", agent_id="a1b2"))
+        self.assertEqual(
+            self.bash_reason(f"atta model-failed {JID} --agent a --reason quota", agent_id="a1"),
+            DriverOnlyCommandTests.MESSAGE)
+
+
 class HeadlessAgentTests(GuardBase):
     """A3 T2: `claude -p --agent atta-<rol>` sends `agent_type` and no `agent_id` (spike L4);
     an Atta colony agent is a subagent, with the same answers an in-session subagent gets."""
