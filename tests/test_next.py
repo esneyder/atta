@@ -626,6 +626,28 @@ class BuildMissingArtifactTest(NextBase):
         self.assertIn("La cadena de fallback", action["reason"])
         self.assertNotIn("build_missing_retry", self.job)
 
+    def test_missing_build_md_after_a_model_fallback_is_still_bounded(self):
+        # S2: the Cortadora failed on sonnet (quota), ran on the fallback model and finished
+        # without build.md: one retry on that model, then needs-human; never the same spawn.
+        self.cfg["models"] = {"claude-code": {"fallbacks": {"T2": ["haiku"]}}}
+        self.call_next()
+        self.jobs.save(dict(self.jobs.load(JID), model_failures={
+            "stage": "build", "since": PAST, "agents": {"atta-cortadora": ["sonnet"]}}))
+        fallback_spawn = self.call_next()
+        self.assertEqual((fallback_spawn["action"], fallback_spawn["model"]), ("spawn", "haiku"))
+        self.assertNotIn("already ran", fallback_spawn["prompt"])
+        self.assertNotIn("build_missing_retry", self.job)
+        retry = self.call_next()
+        self.assertEqual((retry["action"], retry["model"]), ("spawn", "haiku"))
+        self.assertIn("already ran in this round", retry["prompt"])
+        self.assertIn("with the Write tool", retry["prompt"])
+        self.assertEqual(self.job["build_missing_retry"], {"round": 1, "since": PAST})
+        last = self.call_next()
+        self.assertEqual(last["argv"], ["atta", "label", JID, "add",
+                                        self.cfg["labels"]["needs_human"]])
+        self.assertEqual(last["then"][-1], ["atta", "advance", JID, "needs-human"])
+        self.assertEqual(self.job["total_rounds"], 0)
+
     def test_fresh_build_md_flow_is_unchanged(self):
         self.write("round-1/build.md", BUILD_OK)
         self.assertEqual(self.call_next(), self.run_action("publish", JID))

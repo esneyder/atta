@@ -743,13 +743,13 @@ def _cortadora_launched(c: _Ctx) -> bool:
     """True when `atta next` already launched the Cortadora in this build entry (job.json
     `pending_agent` of the build stage, written at or after `stage_since`). A Cortadora that
     failed on a model by quota, rate limit or network never finished: that is a fallback, not
-    a missing report."""
-    if fallback.failed_models(c.job, "atta-cortadora"):
-        return False
+    a missing report; once she ran on a model that did not fail, a missing build.md counts."""
+    failed = set(fallback.failed_models(c.job, "atta-cortadora") or ())
     pending = c.job.get("pending_agent")
     for entry in pending if isinstance(pending, list) else [pending]:
         if (isinstance(entry, dict) and entry.get("stage") == "build"
-                and entry.get("agent") == "atta-cortadora" and isinstance(entry.get("at"), str)):
+                and entry.get("agent") == "atta-cortadora" and isinstance(entry.get("at"), str)
+                and entry.get("model") not in failed):
             try:
                 if from_iso(entry["at"]) >= from_iso(c.job["stage_since"]):
                     return True
