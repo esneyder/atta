@@ -4,12 +4,13 @@ Plan keys: "agents" ({agent name: response}) and "default" (response for any oth
 it an unknown agent fails like claude: exit 1, stderr "--agent '<x>' not found"). A response may
 have "stdout" (a string printed as is) or "json" (an object printed as JSON), "stderr", "exit"
 (default 0) and "delay" (seconds to sleep before answering). The agent is the value after --agent.
-Every call is appended as one JSON line {"argv", "cwd", "stdin_is_tty"} to "$FAKECLAUDE_PLAN.calls"
+Every call is appended as one JSON line {"argv", "cwd", "stdin_eof"} to "$FAKECLAUDE_PLAN.calls"
 (one line per write, so parallel calls do not clobber each other).
 A response may also be a list: the n-th call to that agent (0-based) uses the n-th item, the last
 one repeats.
 """
 
+import contextlib
 import json
 import os
 import sys
@@ -23,21 +24,44 @@ def _opt(argv, name):
     return None
 
 
+@contextlib.contextmanager
+def _calls_lock(lock_path, timeout=30.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.01)
+    try:
+        yield
+    finally:
+        os.close(fd)
+        os.remove(lock_path)
+
+
 def main(argv):
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
     path = os.environ["FAKECLAUDE_PLAN"]
     with open(path, encoding="utf-8") as fh:
         plan = json.load(fh)
-    record = {"argv": argv, "cwd": os.getcwd(), "stdin_is_tty": sys.stdin.isatty()}
+    # stdin closed by the runner (DEVNULL) reads as EOF at once. isatty() cannot tell: on
+    # Windows NUL is a character device and reports True.
+    record = {"argv": argv, "cwd": os.getcwd(), "stdin_eof": sys.stdin.read() == ""}
     agent = _opt(argv, "--agent")
-    before = 0
-    if os.path.exists(path + ".calls"):
-        with open(path + ".calls", encoding="utf-8") as fh:
-            before = sum(1 for line in fh if json.loads(line)["argv"][
-                json.loads(line)["argv"].index("--agent") + 1] == agent)
-    with open(path + ".calls", "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    # Parallel fakes (spawn-group) share the calls file: count and append under an exclusive
+    # lock file, or concurrent appends collide on Windows.
+    with _calls_lock(path + ".calls.lock"):
+        before = 0
+        if os.path.exists(path + ".calls"):
+            with open(path + ".calls", encoding="utf-8") as fh:
+                before = sum(1 for line in fh if json.loads(line)["argv"][
+                    json.loads(line)["argv"].index("--agent") + 1] == agent)
+        with open(path + ".calls", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
     response = plan.get("agents", {}).get(agent, plan.get("default"))
     if isinstance(response, list):
         response = response[min(before, len(response) - 1)]

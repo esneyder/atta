@@ -61,7 +61,7 @@ class InvocationTests(RunnerBase):
                                         "--output-format", "json", "--permission-mode",
                                         "acceptEdits", "--no-session-persistence", "haz"])
         self.assertEqual(os.path.realpath(call["cwd"]), os.path.realpath(self.root))
-        self.assertFalse(call["stdin_is_tty"])
+        self.assertTrue(call["stdin_eof"])
 
     def test_never_bare_and_no_other_permission_flags(self):  # S3
         self.run_one({"json": ok_json()})
