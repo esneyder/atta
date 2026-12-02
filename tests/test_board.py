@@ -651,6 +651,88 @@ class AwaitingMergeBoardTests(TempDirMixin, unittest.TestCase):
         self.assertIn('"awaiting-merge"', js)
 
 
+class StalledBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
+    """A1 (S7): `/api/jobs` exposes the stall of a running job (elapsed/limit and the message)."""
+
+    MESSAGE = ("sin avance hace 36 min 20 s (límite 20 min 0 s): "
+               "retómalo con /atta run o atta work")
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / "jobs"
+        self.root.mkdir()
+        for jid in (MERGED, ESCALATED, IN_REVIEW):
+            shutil.copytree(FIXTURES / jid, self.root / jid)
+        self.config = self.tmp / "config.json"
+        self.config.write_text("{}", encoding="utf-8")
+
+    def payload(self):
+        return board.jobs_payload(self.root, NOW, self.config)
+
+    def by_id(self):
+        return {j["id"]: j for j in self.payload()["jobs"]}
+
+    def edit(self, jid, **fields):
+        path = self.root / jid / "job.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.update(fields)
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_stalled_job_carries_elapsed_limit_and_message_through_the_server(self):
+        self.start(self.root)
+        self.addCleanup(self.stop)
+        # served with the repo config (defaults): the review fixture sits 2180 s in `review`
+        got = {j["id"]: j for j in self.get_json("/api/jobs")["jobs"]}
+        self.assertEqual(got[IN_REVIEW]["stall"],
+                         {"elapsed_s": 2180, "limit_s": 1200, "message": self.MESSAGE})
+        self.assertNotIn("stall", got[MERGED])
+        self.assertNotIn("stall", got[ESCALATED])
+
+    def test_exactly_at_the_limit_is_not_stalled(self):
+        self.config.write_text(json.dumps({"stage_timeouts_s": {"review": 2180}}))
+        self.assertNotIn("stall", self.by_id()[IN_REVIEW])
+        self.config.write_text(json.dumps({"stage_timeouts_s": {"review": 2179}}))
+        self.assertEqual(self.by_id()[IN_REVIEW]["stall"]["limit_s"], 2179)
+
+    def test_pending_agent_starts_the_clock(self):
+        self.edit(IN_REVIEW, pending_agent={"stage": "review", "agent": "atta-jardineras",
+                                            "model": "sonnet", "at": "2025-06-06T11:55:00Z"})
+        self.assertNotIn("stall", self.by_id()[IN_REVIEW])
+        self.edit(IN_REVIEW, pending_agent={"stage": "review", "agent": "atta-jardineras",
+                                            "model": "sonnet", "at": "2025-06-06T11:39:59Z"})
+        self.assertEqual(self.by_id()[IN_REVIEW]["stall"]["elapsed_s"], 1201)
+
+    def test_human_and_terminal_jobs_are_never_stalled(self):
+        self.config.write_text(json.dumps({"stage_timeouts_s": {"review": 1}}))
+        by_id = self.by_id()
+        self.assertEqual((by_id[MERGED]["stage"], by_id[ESCALATED]["stage"]),
+                         ("merged", "needs-human"))
+        self.assertNotIn("stall", by_id[MERGED])
+        self.assertNotIn("stall", by_id[ESCALATED])
+
+    def test_payload_of_a_job_that_is_not_stalled_is_unchanged(self):
+        self.config.write_text(json.dumps({"stage_timeouts_s": {"review": 99999}}))
+        j = self.by_id()[IN_REVIEW]
+        self.assertNotIn("stall", j)
+        self.assertEqual(list(j), [
+            "id", "issue", "title", "pr", "pr_url", "branch", "stage", "stage_since", "started",
+            "ended", "column", "state", "risk", "surfaces", "intake_decision", "decision",
+            "human_reason", "counters", "round", "rounds", "latest", "durations", "blocked",
+            "elapsed_s", "cost_usd", "tier", "models", "warnings"])
+
+    def test_board_is_read_only_when_stalled(self):
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        self.payload()
+        self.assertEqual({p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}, before)
+
+    def test_board_js_and_css_show_the_marker(self):
+        js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
+        self.assertEqual(js.count("j.stall.message"), 3)
+        self.assertEqual(js.count('"⚠ " + j.stall.message'), 2)
+        css = (BOARD_DIR / "board.css").read_text(encoding="utf-8")
+        self.assertIn(".stall {", css)
+
+
 class BoardAssetsTests(unittest.TestCase):
     def test_tokens_are_a_copy_of_the_brand(self):
         self.assertEqual((BOARD_DIR / "tokens.css").read_bytes(),

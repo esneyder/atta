@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
-from . import project
+from . import project, stall
 from .ids import InvalidId, sanitize_id
 from .timeutil import from_iso, to_iso, utcnow
 
@@ -351,7 +351,7 @@ def _elapsed(job: dict, now: datetime) -> float | int | None:
     return _clean(max((end - start).total_seconds(), 0.0))
 
 
-def build_job(jid: str, job_dir: Path, raw: dict, now: datetime) -> dict:
+def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | None = None) -> dict:
     stage = _str(raw.get("stage")) or "intake"
     intake = raw.get("intake") if isinstance(raw.get("intake"), dict) else {}
     warnings: list[str] = []
@@ -367,7 +367,7 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime) -> dict:
     decision = verdict(decision_text)
     cost = _number(raw.get("cost_usd"))
     surfaces = intake.get("surfaces")
-    return {
+    job = {
         "id": jid,
         "issue": _int(raw.get("issue")),
         "title": _str(raw.get("title")) or jid,
@@ -399,6 +399,10 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime) -> dict:
         "models": models,
         "warnings": warnings,
     }
+    found = stall.check(raw, cfg or {}, now)  # A1 (S7): only a stalled job gets the key
+    if found:
+        job["stall"] = dict(found, message=stall.message(found))
+    return job
 
 
 def _job_dir(root: Path, jid: str) -> Path | None:
@@ -415,7 +419,7 @@ def _job_dir(root: Path, jid: str) -> Path | None:
     return directory
 
 
-def collect(root: Path, now: datetime) -> tuple[list[dict], list[str]]:
+def collect(root: Path, now: datetime, cfg: dict | None = None) -> tuple[list[dict], list[str]]:
     jobs, warnings = [], []
     try:
         children = sorted(p for p in Path(root).iterdir() if p.is_dir())
@@ -441,7 +445,7 @@ def collect(root: Path, now: datetime) -> tuple[list[dict], list[str]]:
         if not isinstance(raw, dict):
             warnings.append(f"Job ignorado: {jid}/job.json no es un objeto.")
             continue
-        jobs.append(build_job(jid, child, raw, now))
+        jobs.append(build_job(jid, child, raw, now, cfg))
     jobs.sort(key=lambda j: (j["issue"] is None, j["issue"] or 0, j["id"]))
     return jobs, warnings
 
@@ -484,8 +488,8 @@ def _config(path: str | Path | None = None) -> dict:
 
 
 def jobs_payload(root: Path, now: datetime, config_file: str | Path | None = None) -> dict:
-    jobs, warnings = collect(root, now)
     cfg = _config(config_file)
+    jobs, warnings = collect(root, now, cfg)
     branch = cfg.get("integration_branch")
     max_rounds = _int(cfg.get("max_rounds"))
     return {

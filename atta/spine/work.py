@@ -1,0 +1,630 @@
+"""`atta work`: the autonomous conductor (A3 T3, S1, S4, S5, S6). Deterministic; no LLM orchestrator.
+
+It reproduces in code the loop `/atta run` follows in the skill (templates/claude/skills/atta/
+SKILL.md): `atta queue --json` → `atta start` / `atta refresh` → for every active job
+`atta next` → execute the one action → `atta next` again, until `wait`, `done` or the job is
+stopped. It only calls existing spine commands (as subprocesses, never touching job files) and
+`atta.spine.runner` for the agents.
+
+One pass (`run_pass`):
+  1. queue: each `new` row → `atta start <issue>`; each `resume` row in `needs-info` →
+     `atta refresh <job>` (non-zero: logged, the job is left alone). Lines «Aviso:» on stderr are
+     logged as warnings. `wait`, `hold` and `skip` rows are untouched.
+  2. active jobs = the job store minus `merged`/`rejected` (read only).
+  3. one worker thread per active job; at most `concurrency` (config) of them hold a slot at
+     once (`awaiting-merge` jobs need no slot). The main thread only waits for the workers.
+
+Rules per job (`drive`), the same as the skill (S4):
+  - `spawn` / `spawn-group` → `runner.run_agent` / `run_group` in the main checkout with the stage
+    limit of `timeouts.limits(cfg)`. `ok` from the Exploradora → `atta save-artifact <job> intake
+    --from-reply <temp file>` (exit 2: stop). `model-failed` → `atta model-failed` once per failed
+    agent (exit 2: stop), unless the same result carries a guard denial (then it is a guard-deny).
+    `guard-deny` → stop, the guard's message logged verbatim. `error` → stop. `timeout` → just ask
+    `atta next` (the spine's `timeouts.handle` decides the retry; not counted as a repeated spawn).
+  - the same spawn / spawn-group asked again right after those agents finished, with nothing in
+    between, means they wrote nothing → stop. A different model or prompt is a new action.
+  - `run` → argv, then each `then` command in order; `atta ...` runs as
+    `python -m atta.spine.cli ...`. Exit 0 ok, 1 negative verdict (keep going, `then` included),
+    2 or anything else stops the job and skips the remaining `then`.
+  - `wait` → logged, the job is left for this pass; `done` → finished.
+  - `awaiting-merge`: `atta merge` at most once per pass; when it prints «sigue esperando tu
+    revisión» the job is not asked again this pass.
+
+A stopped job is skipped for the rest of this process's life and retried only when its stage
+changes (a person moved it) or after a restart of the conductor. Pause: marker file; status: a
+small JSON written each pass. One conductor per checkout: lock on `<jobs>/.work/.lock`.
+Stopping: SIGINT/SIGTERM (POSIX) only set a flag; workers finish their current step (the `then`
+of a `run` included), start no new `atta next`, and the main thread waits on per-worker Events
+(never `join`: CPython <= 3.12 loses a live thread when a signal lands in it), then writes the
+status. A second signal exits at once. On Windows Ctrl+C is caught around the wait the same way.
+`/atta run` is kept out (S5): `atta queue`/`atta start` refuse while this lock is held, except for
+the conductor's own children (`ATTA_CONDUCTOR` = its pid) or while paused with no pass in flight.
+There is no cost measuring and no cost cap (S6).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from . import machine, project, runner, timeouts
+from .lock import LOCK_NAME, LockTimeout, job_lock
+from .timeutil import to_iso, utcnow
+
+WORK_DIR = ".work"
+LOG_FILE = "work.log"
+STATUS_FILE = "status.json"
+HOLDER_FILE = "holder.json"
+PAUSE_FILE = "paused"
+MIN_INTERVAL_S = 10
+DEFAULT_INTERVAL_S = 60
+SPINE_TIMEOUT_S = 3600
+WAIT_PHRASE = "sigue esperando tu revisión"
+OK, REFUSED = 0, 2
+CONDUCTOR_ENV = "ATTA_CONDUCTOR"   # set by the conductor for its `atta` children: its own pid
+
+_PACKAGE_PARENT = str(Path(__file__).resolve().parents[2])
+
+
+# ---------------------------------------------------------------- processes
+
+class Proc:
+    def __init__(self, code, out="", err=""):
+        self.code, self.out, self.err = code, out, err
+
+
+def _run(argv, cwd, env=None, timeout=SPINE_TIMEOUT_S) -> Proc:
+    try:
+        done = subprocess.run(argv, cwd=str(cwd), stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                              env=env)
+    except subprocess.TimeoutExpired:
+        return Proc(None, "", f"{argv[0]} no terminó en {timeout:g} s.")
+    except OSError as exc:
+        return Proc(None, "", f"No se pudo ejecutar {argv[0]}: {exc}.")
+    return Proc(done.returncode, done.stdout or "", done.stderr or "")
+
+
+def run_spine(root, jobs_dir, rest, timeout=SPINE_TIMEOUT_S) -> Proc:
+    """`atta <rest>` as `python -m atta.spine.cli` (never PATH), cwd = root, stdin closed."""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (_PACKAGE_PARENT, env.get("PYTHONPATH")) if p)
+    env[CONDUCTOR_ENV] = str(os.getpid())  # S5: lets queue/start tell the conductor from /atta run
+    argv = [sys.executable, "-m", "atta.spine.cli", "--project", str(root),
+            "--jobs-dir", str(jobs_dir), *rest]
+    return _run(argv, root, env, timeout)
+
+
+# ---------------------------------------------------------------- status files
+
+def work_dir(jobs_root) -> Path:
+    return Path(jobs_root) / WORK_DIR
+
+
+def _write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".w.", suffix=".tmp", dir=path.parent)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(data, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def _read_json(path: Path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _lock_held(work: Path) -> bool:
+    """True when another open file holds the conductor lock (non-blocking attempt; the lock file
+    is never created here: no file, no conductor)."""
+    if not (work / LOCK_NAME).exists():
+        return False
+    try:
+        with job_lock(work, timeout=0):
+            return False
+    except LockTimeout:
+        return True
+    except OSError:
+        return False
+
+
+def active_conductor(jobs_root):
+    """The holder of a running conductor that `/atta run` must not race (S5), else None.
+
+    None when no process holds the lock, when the caller is the conductor's own child
+    (`ATTA_CONDUCTOR` = the holder's pid), or when the conductor is paused with no pass in flight.
+    """
+    work = work_dir(jobs_root)
+    if not _lock_held(work):
+        return None
+    holder = _read_json(work / HOLDER_FILE) or {}
+    if str(holder.get("pid")) == os.environ.get(CONDUCTOR_ENV):
+        return None
+    status = _read_json(work / STATUS_FILE) or {}
+    if (work / PAUSE_FILE).exists() and not status.get("pass_active"):
+        return None
+    return holder
+
+
+# ---------------------------------------------------------------- conductor
+
+class Conductor:
+    def __init__(self, root, jobs, cfg_loader=None, out=None):
+        self.root = Path(root)
+        self.jobs = jobs
+        self.dir = work_dir(jobs.root)
+        self._cfg_loader = cfg_loader or (lambda: project.load_config(self.root))
+        self._cfg = self._cfg_loader()
+        self.stop = threading.Event()
+        self.signalled = False              # set by the signal handler (no locks there)
+        self._held: dict[str, dict] = {}    # job id → {"slots": Semaphore, "held": bool}
+        self.stopped: dict[str, str] = {}   # job id → stage it was stopped in
+        self._log_lock = threading.Lock()
+        self.passes = 0
+
+    # -- logging
+    def log(self, job, action, outcome) -> None:
+        line = f"{to_iso(utcnow())} {job or '-'} {action} {outcome}".rstrip()
+        with self._log_lock:
+            print(line, flush=True)
+            try:
+                self.dir.mkdir(parents=True, exist_ok=True)
+                with open(self.dir / LOG_FILE, "a", encoding="utf-8", newline="\n") as fh:
+                    fh.write(line + "\n")
+            except OSError:
+                pass
+
+    def _warnings(self, job, text) -> None:
+        for line in (text or "").splitlines():
+            if line.startswith("Aviso:"):
+                self.log(job, "aviso", line)
+
+    # -- spine access
+    def spine(self, rest, timeout=SPINE_TIMEOUT_S) -> Proc:
+        return run_spine(self.root, self.jobs.root, rest, timeout)
+
+    def _exec(self, argv) -> Proc:
+        if argv and argv[0] == "atta":
+            return self.spine(list(argv[1:]))
+        return _run(list(argv), self.root)
+
+    def _stage(self, jid) -> str | None:
+        try:
+            return self.jobs.load(jid)["stage"]
+        except Exception:  # noqa: BLE001 - a vanished or broken job.json is just "unknown"
+            return None
+
+    def _limit(self, jid) -> float:
+        table = timeouts.limits(self._cfg)
+        return float(table.get(self._stage(jid), max(table.values())))
+
+    # -- one pass
+    def paused(self) -> bool:
+        return (self.dir / PAUSE_FILE).exists()
+
+    def _reload_cfg(self) -> None:
+        try:
+            self._cfg = self._cfg_loader()
+        except Exception as exc:  # noqa: BLE001 - keep the last good config
+            self.log(None, "config", f"no se pudo releer la configuración: {exc}")
+
+    def run_pass(self) -> dict:
+        """One pass; returns {job id: outcome text} (also written to status.json)."""
+        self._reload_cfg()
+        self.passes += 1
+        summary: dict[str, str] = {}
+        # The pass is active from its first command: a pause during the queue phase must keep
+        # refusing /atta run (S5).
+        self._mark_pass(True)
+        self._queue(summary)
+        if self.signalled or self.stop.is_set():
+            # A signal during the queue phase: start no worker (S5).
+            self.request_stop()
+            self._record(summary)
+            return summary
+        active = []
+        for jid in self.jobs.list_ids():
+            stage = self._stage(jid)
+            if stage is None or stage in machine.TERMINAL:
+                continue
+            if jid in self.stopped:
+                if self.stopped[jid] == stage:
+                    summary[jid] = "detenido (misma etapa): reinicia el conductor o mueve el job"
+                    continue
+                del self.stopped[jid]
+                self.log(jid, "reintento", f"la etapa cambió a {stage}")
+            active.append(jid)
+        slots = threading.Semaphore(max(int(self._cfg.get("concurrency") or 1), 1))
+        events = []
+        for jid in active:
+            done = threading.Event()
+            events.append(done)
+            threading.Thread(target=self._worker, args=(jid, slots, summary, done),
+                             daemon=True).start()
+        try:
+            self._wait_for(events)
+        finally:
+            self._record(summary)
+        return summary
+
+    def request_stop(self) -> None:
+        """Stop starting new work; what is running finishes (main thread only: it logs)."""
+        if not self.stop.is_set():
+            self.stop.set()
+            self.log(None, "detener", "espero a los agentes en curso (otra señal no los espera)")
+
+    def _wait_for(self, events) -> None:
+        """Wait on each worker's own Event, never on `join`: in CPython <= 3.12 a signal landing
+        in `Thread.join` marks a live thread as stopped. An interrupt only requests the stop;
+        a second one (stop already requested) leaves at once."""
+        while True:
+            try:
+                for done in events:
+                    while not done.wait(0.1):
+                        if self.signalled:
+                            self.request_stop()
+                if self.signalled:
+                    self.request_stop()
+                return
+            except KeyboardInterrupt:
+                if self.stop.is_set():
+                    raise
+                self.signalled = True
+                self.request_stop()
+
+    def _mark_pass(self, active) -> None:
+        status = _read_json(self.dir / STATUS_FILE) or {}
+        status.update(pass_active=active)
+        try:
+            _write_json(self.dir / STATUS_FILE, status)
+        except OSError:
+            pass
+
+    def _record(self, summary) -> None:
+        status = _read_json(self.dir / STATUS_FILE) or {}
+        status.update(last_pass_at=to_iso(utcnow()), passes=self.passes, summary=summary,
+                      pass_active=False)
+        try:
+            _write_json(self.dir / STATUS_FILE, status)
+        except OSError:
+            pass
+
+    def _queue(self, summary) -> None:
+        done = self.spine(["queue", "--json"])
+        self._warnings(None, done.err)
+        if done.code != 0:
+            self.log(None, "queue", f"falló (exit {done.code}): {done.err.strip()}")
+            return
+        try:
+            rows = json.loads(done.out)
+            assert isinstance(rows, list)
+        except (ValueError, AssertionError):
+            self.log(None, "queue", "respuesta ilegible de atta queue --json")
+            return
+        for row in rows:
+            if self.signalled or self.stop.is_set():
+                return
+            if not isinstance(row, dict):
+                continue
+            if row.get("action") == "new":
+                got = self.spine(["start", str(row.get("issue"))])
+                self._warnings(None, got.err)
+                self.log(None, f"start #{row.get('issue')}", "ok" if got.code == 0 else
+                         f"falló (exit {got.code}): {got.err.strip()}")
+            elif row.get("action") == "resume" and row.get("stage") == "needs-info":
+                got = self.spine(["refresh", str(row.get("job"))])
+                self._warnings(row.get("job"), got.err)
+                self.log(row.get("job"), "refresh", "ok" if got.code == 0 else
+                         f"falló (exit {got.code}): {got.err.strip()}; el job queda como está")
+
+    # -- one job
+    def _worker(self, jid, slots, summary, finished) -> None:
+        state = {"slots": slots, "held": False}
+        self._held[jid] = state
+        try:
+            if self._stage(jid) != "awaiting-merge" and not self._ensure_slot(jid):
+                summary[jid] = "interrumpido: el conductor se está deteniendo"
+                return
+            try:
+                kind, text = self.drive(jid)
+            except Exception as exc:  # noqa: BLE001 - one job never takes the conductor down
+                kind, text = "stopped", f"error inesperado: {type(exc).__name__}: {exc}"
+            if kind == "stopped":
+                self.stopped[jid] = self._stage(jid) or ""
+                self.log(jid, "detenido", text)
+            summary[jid] = f"{kind}: {text}" if text else kind
+        finally:
+            if state["held"]:
+                state["held"] = False
+                slots.release()
+            self._held.pop(jid, None)
+            finished.set()
+
+    def _ensure_slot(self, jid) -> bool:
+        """Hold one of the `concurrency` slots, blocking while none is free; False if the
+        conductor is stopping first. A job without a slot (it started in `awaiting-merge`) must
+        call this before any agent or non-merge command (S5, B2)."""
+        state = self._held.get(jid)
+        if state is None or state["held"]:
+            return True
+        while not state["slots"].acquire(timeout=0.1):
+            if self.stop.is_set():
+                return False
+        state["held"] = True
+        return True
+
+    def drive(self, jid) -> tuple[str, str]:
+        previous = None        # (agent, model, prompt) of the spawn that just finished
+        merge_asked = False
+        while True:
+            if self.stop.is_set():
+                return "interrumpido", "el conductor se está deteniendo"
+            got = self.spine(["next", jid])
+            self._warnings(jid, got.err)
+            if got.code != 0:
+                return "stopped", f"atta next salió {got.code}: {got.err.strip()}"
+            try:
+                action = json.loads(got.out)
+                kind = action["action"]
+            except (ValueError, KeyError, TypeError):
+                return "stopped", f"atta next no devolvió una acción: {got.out.strip()[:200]}"
+            if kind == "wait":
+                self.log(jid, "wait", action.get("reason", ""))
+                return "wait", str(action.get("reason", ""))
+            if kind == "done":
+                self.log(jid, "done", str(action.get("stage", "")))
+                return "done", str(action.get("stage", ""))
+            if kind in ("spawn", "spawn-group"):
+                try:
+                    spawns = ([action] if kind == "spawn" else list(action["agents"]))
+                    key = tuple((s["agent"], s["model"], s["prompt"]) for s in spawns)
+                except (KeyError, TypeError):
+                    return "stopped", "atta next devolvió un spawn incompleto"
+                if key == previous:
+                    names = ", ".join(a for a, _, _ in key)
+                    return "stopped", (f"atta next repite el mismo spawn ({names}, mismo modelo y "
+                                       "mismo prompt) justo después de que terminó: no escribió "
+                                       "su artefacto")
+                if not self._ensure_slot(jid):
+                    return "interrumpido", "el conductor se está deteniendo"
+                reason = self._spawn(jid, kind, key)
+                if reason == "timeout":
+                    previous = None
+                elif reason:
+                    return "stopped", reason
+                else:
+                    previous = key
+                continue
+            previous = None
+            if kind == "run":
+                try:
+                    commands = [list(action["argv"])] + [list(c) for c in action.get("then") or []]
+                except (KeyError, TypeError):
+                    return "stopped", "atta next devolvió un run incompleto"
+                if commands[0][:2] != ["atta", "merge"] and not self._ensure_slot(jid):
+                    return "interrumpido", "el conductor se está deteniendo"
+                for n, argv in enumerate(commands):
+                    if argv[:2] == ["atta", "merge"]:
+                        if merge_asked:
+                            return "wait", "atta merge ya se consultó en esta vuelta"
+                        merge_asked = True
+                    done = self._exec(argv)
+                    self._warnings(jid, done.err)
+                    shown = " ".join(argv)
+                    if done.code not in (0, 1):
+                        self.log(jid, f"run {shown}", f"exit {done.code}")
+                        return "stopped", (f"`{shown}` salió con código {done.code}: "
+                                           f"{done.err.strip() or done.out.strip()}")
+                    self.log(jid, f"run {shown}", f"exit {done.code}")
+                    if argv[:2] == ["atta", "merge"] and done.code == 0 and WAIT_PHRASE in done.out:
+                        return "wait", done.out.strip()
+                continue
+            return "stopped", f"acción desconocida de atta next: {kind}"
+
+    def _spawn(self, jid, kind, key) -> str | None:
+        """Run the agents; None = ask `atta next` again, "timeout" = the same, else a stop reason."""
+        limit = self._limit(jid)
+        names = ", ".join(a for a, _, _ in key)
+        self.log(jid, f"spawn {names}", f"modelo {', '.join(m for _, m, _ in key)}")
+        if kind == "spawn":
+            results = [runner.run_agent(self.root, *key[0], limit)]
+        else:
+            results = runner.run_group(self.root, list(key), limit)
+        for r in results:
+            self.log(jid, f"{r.agent}", r.status + (f" ({r.reason})" if r.reason else ""))
+        for r in results:
+            denial = r.detail if r.status == "guard-deny" else None
+            if r.status == "model-failed" and r.permission_denials:
+                try:
+                    denial = runner._guard_denial(self.root, r.agent, r.permission_denials)
+                except Exception as exc:  # noqa: BLE001
+                    return f"No se pudo consultar el guard sobre {r.agent}: {exc}"
+            if denial:
+                return f"el guard denegó a {r.agent}: {denial}"
+        for r in results:
+            if r.status == "error":
+                return f"{r.agent} falló: {r.detail}"
+        timed_out = False
+        for r in results:
+            if r.status == "ok" and r.agent == "atta-exploradora":
+                reason = self._save_intake(jid, r.reply)
+                if reason:
+                    return reason
+            elif r.status == "model-failed":
+                got = self.spine(["model-failed", jid, "--agent", r.agent, "--reason", r.reason])
+                self._warnings(jid, got.err)
+                if got.code != 0:
+                    return (f"atta model-failed {r.agent} salió con código {got.code}: "
+                            f"{got.err.strip()}")
+            elif r.status == "timeout":
+                timed_out = True
+        return "timeout" if timed_out else None
+
+    def _save_intake(self, jid, reply) -> str | None:
+        fd, name = tempfile.mkstemp(prefix=f"atta-reply-{jid}-", suffix=".txt")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(reply)
+            got = self.spine(["save-artifact", jid, "intake", "--from-reply", name])
+        finally:
+            try:
+                os.unlink(name)
+            except OSError:
+                pass
+        self._warnings(jid, got.err)
+        if got.code != 0:
+            return f"atta save-artifact salió con código {got.code}: {got.err.strip()}"
+        self.log(jid, "save-artifact", "intake guardado")
+        return None
+
+
+# ---------------------------------------------------------------- command
+
+def _holder_text(work) -> str:
+    h = _read_json(work / HOLDER_FILE) or {}
+    return (f"pid {h.get('pid', '?')}, host {h.get('host', '?')}, desde {h.get('since', '?')}")
+
+
+def _print_status(work) -> int:
+    status = _read_json(work / STATUS_FILE)
+    holder = _read_json(work / HOLDER_FILE)
+    # liveness from the lock (a crash leaves `running: true` behind, and pids get reused)
+    running = bool(status and status.get("running") and _lock_held(work))
+    paused = (work / PAUSE_FILE).exists()
+    print(f"Conductor: {'en marcha' if running else 'detenido'}"
+          f"{' (pid ' + str(status.get('pid')) + ')' if running else ''}")
+    print(f"Pausa: {'sí' if paused else 'no'}")
+    if status and status.get("last_pass_at"):
+        print(f"Última vuelta: {status['last_pass_at']} (vuelta {status.get('passes', '?')})")
+        summary = status.get("summary") or {}
+        if not summary:
+            print("Resumen: sin jobs activos.")
+        else:
+            print("Resumen:")
+            for jid, outcome in sorted(summary.items()):
+                print(f"  {jid}: {outcome}")
+    else:
+        print("Última vuelta: ninguna todavía.")
+    return OK
+
+
+def cmd_work(args, cfg, jobs) -> int:
+    work = work_dir(jobs.root)
+    if args.pause or args.resume:
+        work.mkdir(parents=True, exist_ok=True)
+        marker = work / PAUSE_FILE
+        if args.pause:
+            marker.write_text("", encoding="utf-8")
+            print("Conductor en pausa: no empieza vueltas nuevas hasta `atta work --resume`.")
+        else:
+            try:
+                marker.unlink()
+            except FileNotFoundError:
+                pass
+            print("Conductor reanudado.")
+        return OK
+    if args.status:
+        return _print_status(work)
+    if not math.isfinite(args.interval) or args.interval < MIN_INTERVAL_S:
+        print(f"El intervalo mínimo es de {MIN_INTERVAL_S} segundos.", file=sys.stderr)
+        return REFUSED
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        with job_lock(work, timeout=0):
+            return _serve(args, jobs, work)
+    except LockTimeout:
+        print(f"Ya hay un conductor trabajando en este checkout ({_holder_text(work)}). "
+              "Solo puede haber uno por checkout.", file=sys.stderr)
+        return REFUSED
+
+
+def _serve(args, jobs, work) -> int:
+    started = to_iso(utcnow())
+    _write_json(work / HOLDER_FILE, {"pid": os.getpid(), "host": socket.gethostname(),
+                                     "since": started})
+    prior = _read_json(work / STATUS_FILE) or {}
+    _write_json(work / STATUS_FILE, {**prior, "running": True, "pid": os.getpid(),
+                                     "started": started})
+    conductor = Conductor(args.root, jobs)
+    old = []
+    if threading.current_thread() is threading.main_thread():
+        def _signal(signum, frame):
+            # Only a flag: no locks, no logging here. The first signal asks for a graceful stop,
+            # a second one leaves at once (KeyboardInterrupt).
+            if conductor.signalled:
+                raise KeyboardInterrupt
+            conductor.signalled = True
+        for name in ("SIGINT", "SIGTERM"):  # Windows has no SIGTERM: Ctrl+C is caught around
+            sig = getattr(signal, name, None)  # the wait loops there as a KeyboardInterrupt
+            if sig is not None and (name == "SIGINT" or os.name != "nt"):
+                try:
+                    old.append((sig, signal.signal(sig, _signal)))
+                except (ValueError, OSError):
+                    pass
+    conductor.log(None, "work", f"conductor iniciado (pid {os.getpid()})")
+    was_paused = False
+    try:
+        while not conductor.stop.is_set() and not conductor.signalled:
+            if conductor.paused():
+                if not was_paused:
+                    conductor.log(None, "pausa", "en pausa: no hago vueltas (atta work --resume)")
+                was_paused = True
+            else:
+                was_paused = False
+                conductor.run_pass()
+            if args.once:
+                break
+            deadline = time.monotonic() + args.interval
+            while time.monotonic() < deadline and not conductor.signalled:
+                time.sleep(min(0.2, max(deadline - time.monotonic(), 0)))
+    except KeyboardInterrupt:  # a second signal (or Ctrl+C while idle on Windows)
+        pass
+    finally:
+        for sig, previous in old:
+            try:
+                signal.signal(sig, previous)
+            except (ValueError, OSError):
+                pass
+        final = _read_json(work / STATUS_FILE) or {}
+        final.update(running=False, pass_active=False)
+        try:
+            _write_json(work / STATUS_FILE, final)
+        except OSError:
+            pass
+    if conductor.signalled or conductor.stop.is_set():
+        conductor.log(None, "work", "conductor detenido")
+    return OK
+
+
+def register(subparsers) -> None:
+    w = subparsers.add_parser(
+        "work", help="Conductor autónomo: trabaja la cola y los jobs sin que llames a /atta run.",
+        description="Repite atta queue → start/refresh → next y ejecuta cada acción con las reglas "
+                    "de /atta run, sin LLM orquestador. Un conductor por checkout (lock en "
+                    "atta/jobs/.work/). Ctrl+C o SIGTERM lo detienen tras los agentes en "
+                    "curso (una segunda señal sale ya). "
+                    "Un job detenido no se reintenta hasta que cambie de etapa o reinicies el "
+                    "conductor. No mide ni limita el costo. Sale 0 ok, 2 si ya hay otro conductor "
+                    "o los argumentos no valen.")
+    w.add_argument("--once", action="store_true", help="hace una sola vuelta y termina")
+    w.add_argument("--interval", type=float, default=DEFAULT_INTERVAL_S, metavar="<segundos>",
+                   help=f"pausa entre vueltas (por defecto {DEFAULT_INTERVAL_S}, mínimo "
+                        f"{MIN_INTERVAL_S})")
+    mode = w.add_mutually_exclusive_group()
+    mode.add_argument("--pause", action="store_true", help="pausa el conductor (marca en disco)")
+    mode.add_argument("--resume", action="store_true", help="quita la pausa")
+    mode.add_argument("--status", action="store_true",
+                      help="muestra si corre, si está en pausa y el resumen de la última vuelta")
+    w.set_defaults(func=cmd_work)

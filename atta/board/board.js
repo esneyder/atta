@@ -165,6 +165,7 @@
         h("span", { class: "meta" }, "riesgo " + risk(j.risk))),
       h("h3", null, j.title),
       status(j.state, stateLabel(j)),
+      j.stall ? h("span", { class: "stall", title: j.stall.message }, "⚠ " + j.stall.message) : null,
       chips.length ? h("span", { class: "revs", "aria-label": "Ronda " + last.n }, chips.map(chip)) : null,
       h("span", { class: "foot" },
         h("span", null, roundText(j) + (j.tier ? " · " + j.tier : "")),
@@ -296,6 +297,7 @@
           : j.pr ? h("p", null, "Revisa el PR #" + j.pr + " y decide si vuelve a la Cortadora o se cierra.") : null,
         left === null ? null : h("p", { class: "meta" }, "Tu feedback no reinicia el tope: quedan " + left + " de " + c.max_total_rounds + " rondas totales.")));
     }
+    if (j.stall) body.appendChild(h("div", { class: "human-box stall-box" }, h("p", null, h("b", null, "⚠ " + j.stall.message))));
     body.appendChild(facts([
       ["Riesgo", risk(j.risk)],
       ["Etapa", j.stage, true],

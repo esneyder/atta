@@ -117,7 +117,8 @@ está hecho y falta validarlo en el sandbox. Sigue F5 (Pi como segundo runtime).
 | Pendientes de F4: `untested` sin falsos positivos por comentarios, espera por `BLOCKED-BY` aparte, criterios del spec tal cual, comando faltante como falla de configuración | ⏳ F4.x (falta el sandbox) |
 | Configuración interactiva (menús `/atta:*` en Claude Code) | ⏳ F2.y |
 | Ruteo de modelos por etapa e intento, Reina determinista en riesgo bajo | ⏳ F4 |
-| Pi como segundo runtime, benchmark, conductor sin LLM | ⏳ F5-F7 |
+| Conductor `atta work` (la fábrica corre sola, sin sesión de `/atta run`) y aviso «sin avance» | ✅ A1, A3 (sin correr aún en Windows ni con errores reales de cuota o red de `claude`) |
+| Pi como segundo runtime, benchmark | ⏳ F5-F6 |
 
 ---
 
@@ -659,6 +660,100 @@ atta models fallback T3 --clear        # sin cadena (el valor de fábrica)
   motivo y olvida esas fallas, así que el próximo `/atta run` vuelve a intentar con el modelo de
   siempre cuando vuelva la cuota o la red.
 
+### 5.5 La fábrica sola: `atta work`
+
+`atta work` es un conductor sin LLM orquestador: un proceso de la espina que reproduce en código
+lo que hace `/atta run` (sección 5.2). Repite `atta queue` → `atta start`/`atta refresh` →
+`atta next` y ejecuta cada acción, así que la fábrica no depende de que tengas una sesión de
+Claude Code abierta. `/atta run` sigue existiendo y funciona igual a mano.
+
+**Requisitos**
+
+- La CLI `claude` de Claude Code en el `PATH` y con la sesión iniciada.
+- Los agentes de `atta init` en `.claude/agents` del proyecto (`claude --agent` los toma de ahí).
+- `atta` resoluble desde el hook del guard (sección 14.2): `atta --help` debe funcionar en la
+  terminal desde la que corres el conductor.
+
+**Comandos** (corre desde la raíz del proyecto o usa `--project`):
+
+| Comando | Qué hace |
+|---|---|
+| `atta work` | Queda trabajando: una vuelta de cola y jobs, una pausa y otra vuelta, hasta que lo detengas |
+| `atta work --once` | Hace una sola vuelta y termina |
+| `atta work --interval <segundos>` | Pausa entre vueltas (por defecto 60, mínimo 10; menos de 10, `nan` o `inf` salen `2`: «El intervalo mínimo es de 10 segundos.») |
+| `atta work --pause` | Pone la marca de pausa: no empieza vueltas nuevas (la vuelta en curso termina) |
+| `atta work --resume` | Quita la pausa |
+| `atta work --status` | Muestra si el conductor corre, si está en pausa y el resumen de la última vuelta (por job) |
+
+Sale `0` ok y `2` si ya hay otro conductor en el checkout o los argumentos no valen.
+
+**Cómo lanza a los agentes.** Cada `spawn` y `spawn-group` de `atta next` se ejecuta con
+
+```text
+claude -p --agent <rol> --model <modelo> --output-format json --permission-mode acceptEdits --no-session-persistence "<prompt>"
+```
+
+en la raíz del proyecto, con el límite de tiempo de la etapa (`stage_timeouts_s`, sección 10). Los
+reviewers de un `spawn-group` corren en paralelo. Nunca usa `--bare`: saltaría los hooks y con ellos
+el guard. `acceptEdits` basta para que el agente no se detenga a pedir permisos, y el guard de
+Atta sigue siendo la frontera de lo que puede hacer (sección 14.2): un subagente headless se
+reconoce por su `agent_type` `atta-*`. La respuesta de la Exploradora se guarda con
+`atta save-artifact <job> intake --from-reply <archivo>`.
+
+**Qué detiene un job.** Las mismas reglas de `/atta run` (sección 5.2): `atta next` repite el mismo
+`spawn` justo después de que el agente terminó (no escribió su artefacto); un deny del guard; un
+agente que falla por otra causa (no cuota, rate limit ni red); un `atta save-artifact` o
+`atta model-failed` que sale `2`; un `run` que sale `2` u otra cosa distinta de `0` y `1`. Ante
+cuota, rate limit o red el conductor corre `atta model-failed` (una vez por agente) y `atta next`
+relanza con el siguiente modelo de la cadena (sección 5.4). Un job detenido **no se reintenta**
+hasta que cambie su etapa (alguien lo movió) o reinicies el conductor; `atta work --status` lo
+muestra como «detenido (misma etapa): reinicia el conductor o mueve el job».
+
+**Un conductor por checkout.** El conductor toma un lock en `atta/jobs/.work/.lock` mientras vive.
+Un segundo `atta work` sale `2`: «Ya hay un conductor trabajando en este checkout (pid …, host …,
+desde …). Solo puede haber uno por checkout.». Mientras corre, `atta queue` y `atta start` (y por
+tanto `/atta run`) salen `2` con «Hay un conductor `atta work` en marcha en este checkout (pid …,
+desde …): no corras /atta run a la vez. Páusalo con `atta work --pause` o detenlo.»; sin conductor,
+su salida no cambia.
+
+**Detenerlo.** Ctrl+C o SIGTERM: la primera señal espera a los agentes en curso y a los `then` del
+`run` que estaba corriendo, no lanza nada más, guarda el estado y suelta el lock. Una segunda señal
+sale de inmediato y puede dejar huérfano al agente que seguía corriendo. En Windows solo existe
+Ctrl+C.
+
+**Sin tope de costo.** El conductor no mide ni limita el gasto: cada persona revisa el costo y las
+cuotas de su cuenta (`atta summary` y `events.jsonl` siguen disponibles).
+
+**Archivos** (en `atta/jobs/.work/`): `work.log` (una línea por acción: hora ISO con milisegundos,
+job o `-`, acción y resultado; también sale por stdout), `status.json` (lo que lee `--status`),
+`holder.json` (pid, host y desde cuándo), `.lock` y `paused` (la marca de pausa).
+
+**«Sin avance».** Un job en una etapa con agente cuyo límite (`stage_timeouts_s`) ya pasó se marca,
+sin escribir nada, en `atta status` (línea `Aviso: <job>: …` bajo la tabla), en `atta queue` (el
+motivo de su fila `resume`; en `--json`, la clave `stalled`), en `atta doctor` (un ⚠ por job) y en
+el hormiguero (tarjeta y cajón del job). El mensaje:
+
+```text
+sin avance hace 2 h 5 min (límite 20 min 0 s): retómalo con /atta run o atta work
+```
+
+(el tiempo y el límite cambian; el texto, no). `needs-info`, `needs-human`, `awaiting-merge` y los
+terminales nunca se marcan.
+
+**Límites conocidos**
+
+- No se ha corrido en Windows ni contra errores reales de cuota, rate limit o red de `claude`: el
+  mapeo (429 → rate limit, 402 → cuota, 5xx → red) es un supuesto, y un `api_error` sin estado ni
+  texto reconocible detiene el job en vez de cambiar de modelo.
+- Con el conductor **en pausa y sin vuelta en curso**, `/atta run` pasa (el mensaje de arriba manda
+  a pausar, y pausar no suelta el lock). No reanudes el conductor mientras corre un `/atta run`.
+- El guard no impide que el Bash de un subagente toque `atta/jobs/.work/` (por ejemplo, `paused` o
+  `.lock`), igual que otros archivos de `atta/jobs/` fuera de los artefactos del job.
+- Rara vez (en un bucle cerrado, 239 de 40.000 intentos; 0 de 60 con la CLI real) dos sondas del lock
+  que coinciden dan un falso «hay un conductor».
+- Tras una señal en la fase de cola, `--status` muestra el resumen vacío hasta la próxima vuelta.
+
+
 ---
 
 ## 6. Recorrido a mano
@@ -814,7 +909,9 @@ checks por riesgo y riesgo solo corren con `--kind checks`. Sale `0` si pasa, `1
 
 Tabla de jobs (o de uno): `JOB`, `ISSUE`, `ETAPA`, `RONDAS` (usadas / tope), `COSTO` (`-` si no hay
 precio) y `TIEMPO`. Sin jobs: «No hay jobs.». Debajo avisa («Aviso: <job> empezó sobre una base en
-rojo …») de cada job en curso que empezó sobre una base en rojo (H3). Si algún job empezó con el
+rojo …») de cada job en curso que empezó sobre una base en rojo (H3) y, antes de esos avisos,
+«Aviso: <job>: sin avance hace … (límite …): retómalo con /atta run o atta work» de cada job sin
+avance (sección 5.5). Si algún job empezó con el
 resultado aún pendiente, `status` le guarda el registro en cuanto está en la caché.
 
 #### `status [job] --models`
@@ -856,7 +953,9 @@ new     #9     -                        -       sin job; hay cupo (1 de 3 corrie
 | `skip` | Su job ya terminó (`merged` o `rejected`) |
 
 Sin issues: «No hay issues abiertos con la label atta.». `--json` imprime una lista de filas con
-`issue`, `title`, `job`, `stage`, `action` y `reason`. Sale `0`; `2` si `gh` falla. Para los jobs en
+`issue`, `title`, `job`, `stage`, `action` y `reason` (más `stalled` con `elapsed_s` y `limit_s` en
+una fila `resume` sin avance, sección 5.5). Con un conductor `atta work` en marcha sale `2` (sección
+5.5). Sale `0`; `2` si `gh` falla. Para los jobs en
 `needs-info` lee además los comentarios del issue (`gh issue view`): cuenta solo los del autor que
 vienen después del último comentario de Atta (el del operador con el marcador).
 
@@ -1002,9 +1101,20 @@ Ejemplo recién creado el job:
 {"action": "spawn", "agent": "atta-exploradora", "model": "haiku", "prompt": "Job: 7-agregar-la-funcion-de. Job folder: …"}
 ```
 
+#### `work [--once] [--interval <segundos>] [--pause | --resume | --status]`
+
+El conductor autónomo (sección 5.5): repite `atta queue` → `atta start`/`atta refresh` →
+`atta next` y ejecuta cada acción sin LLM orquestador. Un conductor por checkout (lock en
+`atta/jobs/.work/`). `--once` hace una sola vuelta; `--interval` es la pausa entre vueltas (60 por
+defecto, mínimo 10); `--pause` y `--resume` ponen y quitan la marca de pausa; `--status` muestra si
+corre, si está en pausa y el resumen de la última vuelta. Sale `0` ok y `2` si ya hay otro conductor
+o los argumentos no valen. Como `model-failed`, solo lo corre quien opera Atta: el guard lo deniega
+dentro de un subagente («Solo quien opera Atta arranca o controla el conductor (atta work); un
+subagente no puede. Termina tu trabajo o informa en tu respuesta.»).
+
 #### `model-failed <job> --agent atta-<rol> --reason quota|rate-limit|network`
 
-Lo corre `/atta` (nunca un subagente: el guard lo deniega dentro de un subagente) cuando el Agent
+Lo corre `/atta` o el conductor (nunca un subagente: el guard lo deniega dentro de un subagente) cuando el Agent
 tool falla por cuota, rate limit o red; **nunca** por contexto. Bajo el lock del job verifica que
 el agente esté en `pending_agent` de la etapa actual, guarda el modelo que falló en `job.json`
 (`model_failures`) y agrega un evento `model_fallback`. La cadena es la del tier que el agente
@@ -1999,8 +2109,10 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
   un modo desconocido, desde un subagente o en un comando compuesto, sigue siendo `deny` (falla
   cerrado). `ask` nunca se da a un comando que no sea de configuración. En `claude -p` sin nadie
   que responda, un `ask` se deniega;
-- `atta model-failed` dentro de un subagente (el hook trae `agent_id`): solo lo corre el
-  orquestador `/atta`;
+- `atta model-failed` y `atta work` dentro de un subagente: solo los corre quien opera Atta (el
+  orquestador `/atta` o una persona). Es subagente un hook con `agent_id` o con `agent_type` que
+  empieza por `atta-` (así se ve un agente lanzado por el conductor con `claude -p --agent`, que no
+  manda `agent_id`);
 - `gh pr merge`, `gh repo delete|archive`, `gh release …`, `gh alias set|import`, `gh api` con
   `DELETE` o con escritura a endpoints de merge, refs, protección de ramas o releases, las mutaciones
   GraphQL de merge y refs, y `gh pr create|edit` con una base distinta de `develop`;
@@ -2212,7 +2324,8 @@ Corrige lo marcado con ✗ antes de correr /atta.
 | **F4** | Ruteo de modelos por etapa, riesgo e intento; revisor con modelo distinto al de la Cortadora; Reina determinista en riesgo bajo |
 | **F4.x** ⏳ | Pendientes de las corridas F4 y F3.x: `untested` ignora cambios de solo comentarios o docstrings, rutas absolutas de hallazgos relativas al proyecto, espera por `BLOCKED-BY` aparte (`blocked_s`), criterios de `spec.md` tal cual en `build.md`, tier del modelo usado en los eventos, comando faltante de un check como falla de configuración (y aviso en `atta doctor`), archivo de respuesta en la carpeta temporal del sistema. Falta la corrida en el sandbox |
 | **F5** | Pi como segundo runtime para etapas baratas |
-| **F6-F7** | Benchmark y conductor sin orquestador LLM |
+| **A1, A3** ✅ | Conductor autónomo `atta work` (sin orquestador LLM sobre Claude Code) y marca «sin avance» en `status`, `queue`, `doctor` y el hormiguero (`odd/tasks/a3-conductor.md`) |
+| **F6-F7** | Benchmark y conductor sin orquestador LLM sobre Pi |
 
 - Plan de construcción: [`docs/PLAN.md`](docs/PLAN.md)
 - Arquitectura y diseño: [`docs/design/arquitectura.md`](docs/design/arquitectura.md)

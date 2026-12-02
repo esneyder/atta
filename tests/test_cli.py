@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -15,6 +16,7 @@ import support  # noqa: F401
 from support import ATTA_DIR, REPO_ROOT, TempDirMixin, snapshot
 
 from atta.spine import cli, config, gate, router
+from atta.spine.timeutil import from_iso, to_iso
 
 ATTA_BIN = ATTA_DIR / "bin" / "atta.py"
 JID = "12-agregar-exportacion-a-csv"
@@ -526,3 +528,94 @@ class GateInProcessTest(TempDirMixin, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StatusStallTest(TempDirMixin, unittest.TestCase):
+    """A1 (S7): `atta status` marks a job without progress; read-only, nothing else changes."""
+
+    MESSAGE = ("sin avance hace 1 h 0 min (límite 10 min 0 s): "
+               "retómalo con /atta run o atta work")
+
+    def setUp(self):
+        super().setUp()
+        self.jobs = self.tmp / "jobs"
+        self.proj = self.tmp / "proj"
+        (self.proj / "atta").mkdir(parents=True)
+        self.set_config({})
+        self.main("create", "12", "--title", TITLE)
+        self.main("create", "13", "--title", "Otra tarea")
+
+    def set_config(self, data):
+        (self.proj / "atta" / "config.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def main(self, *args, now=None):
+        from support import at
+        out, err = io.StringIO(), io.StringIO()
+        clock = mock.patch.object(cli, "utcnow", return_value=now) if now else contextlib.nullcontext()
+        with clock, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["--project", str(self.proj), "--jobs-dir", str(self.jobs), *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def set_job(self, jid=JID, **fields):
+        path = self.jobs / jid / "job.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.update(fields)
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def started(self):
+        return from_iso(json.loads((self.jobs / JID / "job.json").read_text())["started"])
+
+    def test_stalled_job_gets_the_message_under_the_table(self):
+        start = self.started()
+        self.set_job(stage_since=to_iso(start))
+        code, out, err = self.main("status", JID, now=start + timedelta(seconds=3600))
+        lines = out.splitlines()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(lines[-1], f"Aviso: {JID}: sin avance hace 1 h 0 min "
+                                    "(límite 10 min 0 s): retómalo con /atta run o atta work")
+        self.assertEqual(len(lines), 3, out)  # header, row, warning
+
+    def test_exactly_at_the_limit_prints_nothing_extra(self):
+        start = self.started()
+        code, out, err = self.main("status", JID, now=start + timedelta(seconds=600))
+        self.assertEqual((code, err, len(out.splitlines())), (0, "", 2))
+        self.assertNotIn("sin avance", out)
+
+    def test_pending_agent_clock_and_custom_limit(self):
+        start = self.started()
+        self.set_config({"stage_timeouts_s": {"intake": 30}})
+        self.set_job(pending_agent={"stage": "intake", "agent": "atta-exploradora",
+                                    "model": "haiku", "at": to_iso(start + timedelta(seconds=100))})
+        _c, out, _e = self.main("status", JID, now=start + timedelta(seconds=130))
+        self.assertNotIn("sin avance", out)
+        _c, out, _e = self.main("status", JID, now=start + timedelta(seconds=131))
+        self.assertIn("sin avance hace 31 s (límite 30 s)", out)
+
+    def test_human_and_terminal_stages_never_print_the_message(self):
+        start = self.started()
+        for stage in ("needs-human", "merged"):
+            self.set_job(stage=stage)
+            _c, out, _e = self.main("status", JID, now=start + timedelta(days=30))
+            self.assertNotIn("sin avance", out, stage)
+
+    def test_status_writes_nothing_when_stalled(self):
+        start = self.started()
+        before = {p.name: p.read_bytes() for p in (self.jobs / JID).iterdir()}
+        self.main("status", now=start + timedelta(days=2))
+        self.assertEqual({p.name: p.read_bytes() for p in (self.jobs / JID).iterdir()}, before)
+
+    def test_output_is_unchanged_when_nothing_is_stalled(self):
+        start = self.started()
+        _c, out, err = self.main("status", now=start + timedelta(seconds=5))
+        rows = out.splitlines()
+        self.assertEqual(err, "")
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0].split(), ["JOB", "ISSUE", "ETAPA", "RONDAS", "COSTO", "TIEMPO"])
+        self.assertTrue(rows[1].endswith("5 s"), rows[1])
+        self.assertEqual(self.main("summary", now=start + timedelta(seconds=5))[1].count("sin avance"), 0)
+
+    def test_time_column_format_is_unchanged(self):
+        start = self.started()
+        for secs, text in ((59, "59 s"), (185, "3 min 5 s"), (7440, "2 h 4 min")):
+            _c, out, _e = self.main("status", JID, now=start + timedelta(seconds=secs))
+            self.assertTrue(out.splitlines()[1].endswith(text), (secs, out))

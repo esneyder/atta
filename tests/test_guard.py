@@ -1706,6 +1706,101 @@ class DriverOnlyCommandTests(GuardBase):
                                             command="atta models fallback T3 sonnet"))
 
 
+class ConductorCommandTests(GuardBase):
+    """A3 T3 (advisory A4): `atta work` starts or controls the conductor; a colony agent must
+    never do it (any form), the main session is unchanged."""
+
+    MESSAGE = ("Solo quien opera Atta arranca o controla el conductor (atta work); un subagente "
+               "no puede. Termina tu trabajo o informa en tu respuesta.")
+    FORMS = ("atta work", "atta work --once", "atta work --pause", "atta work --resume",
+             "atta work --status", "atta work --interval 30",
+             "atta --project /x work --once", "python -m atta.spine.cli work --pause",
+             "echo ok && atta.exe WORK --resume", "bash -c 'atta work --once'")
+
+    def test_subagent_is_denied_in_every_form(self):
+        for command in self.FORMS:
+            with self.subTest(command=command):
+                self.assertEqual(self.bash_reason(command, agent_id="a1b2"), self.MESSAGE)
+
+    def test_headless_atta_agent_is_denied(self):
+        for command in self.FORMS:
+            with self.subTest(command=command):
+                hook = self.shell_hook(command)
+                hook["agent_type"] = "atta-cortadora"
+                self.assertEqual(guard.decide(hook, root=self.root), ("deny", self.MESSAGE))
+
+    def test_main_session_is_unchanged(self):  # PRESERVE
+        for command in self.FORMS:
+            with self.subTest(command=command):
+                self.assertAllowed(self.bash_reason(command))
+                self.assertAllowed(self.bash_reason(command, agent_id=""))
+
+    def test_subagent_keeps_other_commands_and_model_failed_message(self):  # PRESERVE
+        self.assertAllowed(self.bash_reason(f"atta next {JID}", agent_id="a1b2"))
+        self.assertEqual(
+            self.bash_reason(f"atta model-failed {JID} --agent a --reason quota", agent_id="a1"),
+            DriverOnlyCommandTests.MESSAGE)
+
+
+class HeadlessAgentTests(GuardBase):
+    """A3 T2: `claude -p --agent atta-<rol>` sends `agent_type` and no `agent_id` (spike L4);
+    an Atta colony agent is a subagent, with the same answers an in-session subagent gets."""
+
+    def decide(self, command, agent_type=None, agent_id=None, mode="default", tool="Bash"):
+        hook = self.shell_hook(command, tool, mode=mode, agent_id=agent_id)
+        if agent_type is not None:
+            hook["agent_type"] = agent_type
+        return guard.decide(hook, root=self.root)
+
+    COMMANDS = (f"atta model-failed {JID} --agent atta-cortadora --reason quota",
+                "atta init", "atta settings set max_rounds 9", "atta profiles use calidad",
+                "echo x > atta/config.json", "atta models", f"atta next {JID}")
+
+    def test_headless_atta_agent_gets_the_in_session_subagent_answer(self):
+        for agent_type in ("atta-cortadora", "atta-exploradora", "atta-reina"):
+            for mode in ("default", "acceptEdits", "bypassPermissions", None):
+                for command in self.COMMANDS:
+                    with self.subTest(agent_type=agent_type, mode=mode, command=command):
+                        self.assertEqual(
+                            self.decide(command, agent_type=agent_type, mode=mode),
+                            self.decide(command, agent_id="a1b2", mode=mode))
+
+    def test_headless_atta_agent_cannot_run_model_failed(self):
+        got = self.decide(self.COMMANDS[0], agent_type="atta-cortadora")
+        self.assertEqual(got, ("deny", DriverOnlyCommandTests.MESSAGE))
+
+    def test_headless_atta_agent_config_command_is_denied_not_asked(self):
+        for command in ("atta init", "atta settings set max_rounds 9"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command, agent_type="atta-cortadora")[0], "deny")
+
+    def test_headless_atta_agent_keeps_the_other_allowed_commands(self):
+        for command in ("atta models", f"atta next {JID}"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_type="atta-cortadora"))
+
+    def test_headless_atta_agent_on_a_powershell_payload(self):
+        self.assertEqual(self.decide(self.COMMANDS[0], agent_type="atta-reina", tool="PowerShell"),
+                         ("deny", DriverOnlyCommandTests.MESSAGE))
+
+    def test_main_session_without_agent_type_is_unchanged(self):  # PRESERVE
+        self.assertIsNone(self.decide(self.COMMANDS[0]))
+        self.assertEqual(self.decide("atta init")[0], "ask")
+        self.assertEqual(self.decide("atta init", agent_id="")[0], "ask")
+
+    def test_other_agent_types_stay_the_main_session(self):  # PRESERVE
+        for agent_type in ("general-purpose", "Explore", "", "  ", "attaboy", "my-atta-x", 5,
+                           ["atta-x"], None):
+            with self.subTest(agent_type=agent_type):
+                self.assertIsNone(self.decide(self.COMMANDS[0], agent_type=agent_type))
+                self.assertEqual(self.decide("atta init", agent_type=agent_type)[0], "ask")
+
+    def test_in_session_subagent_with_agent_id_is_unchanged(self):  # PRESERVE
+        self.assertEqual(self.decide(self.COMMANDS[0], agent_type="general-purpose",
+                                     agent_id="a1"),
+                         ("deny", DriverOnlyCommandTests.MESSAGE))
+
+
 class SettingsTemplateTests(unittest.TestCase):
     def test_settings_wires_pretooluse_hook(self):
         data = json.loads(SETTINGS.read_text(encoding="utf-8"))
