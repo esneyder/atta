@@ -335,6 +335,12 @@ configuración va a `needs-human` sin gastar ronda y, cuando una persona la corr
 correr el Filtro en la misma ronda. Los checks con `when: "risk>=medium"` se saltean en riesgo bajo. La
 Vigía tiene tope: la tercera `REVISE` va a `needs-human`.
 
+### 8.1b Chequeo de la base antes de trabajar (H3)
+
+| Spec | Mecanismo | Cómo funciona hoy |
+|---|---|---|
+| H3 | Base sana antes de la Cortadora | `atta/spine/baseline.py` corre los checks del Filtro (`gate._run_check`) sobre el commit de `origin/<integración>` (referencia local, sin fetch) en un worktree temporal `--detach` dentro de `atta/jobs/.baseline/`, que se borra al terminar. El resultado se guarda por SHA (`<sha>.json`: dos jobs de la misma base corren una vez), una base en rojo se reintenta una vez, y un problema de configuración es `config`, no rojo ni caché. `gate.baseline`: `off`, `warn` (por defecto: proceso aparte, nunca espera; el aviso sale al estar en caché) o `enforce` (espera y no empieza jobs **nuevos** sobre una base en rojo; los en curso siguen; falla cerrado si otro proceso sigue corriendo el chequeo). Corre en `atta start` y `atta queue`, antes de crear el job; deja el evento `baseline` (en `.baseline/events.jsonl` y en el del job) y `base_sha`/`baseline` en `job.json`. Solo una persona cambia la clave. Límites: `.baseline/` sin poda, el guard no protege `atta baseline --refresh/--clear`, los checks con `when` corren siempre y ast-grep no corre sobre la base. P1 queda aparte |
+
 ### 8.2 Ajustes de F4.x (pendientes de las corridas F4 y F3.x)
 
 | Spec | Ajuste | Cómo funciona hoy |

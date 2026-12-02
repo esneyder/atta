@@ -74,6 +74,9 @@ DEFAULTS = {
     # K8/G5 (F3 T5): the Filtro compares the diff with the spec's FILES: and the findings of
     # the previous round; `enforce` turns those warnings into failures (see scope.py).
     "scope": {"enforce": False, "max_files": 12},
+    # H3: what Atta does when the checks already fail on the base (origin/<integration>)
+    # before a job starts: `off`, `warn` (default) or `enforce` (see baseline.py).
+    "gate": {"baseline": "warn"},
 }
 # Optional keys, never defaulted: `profile` (id of a packaged profile, F2.y T3; absent or null =
 # no profile = factory models; see profiles.py and `atta profiles`), `models` (per-runtime tier and role overrides, S12; see
@@ -88,6 +91,7 @@ DEFAULTS = {
 OPTIONAL_LABELS = {"needs_review": "atta:needs-review", "ratchet": "atta:ratchet"}
 
 MERGE_METHODS = ("merge", "squash", "rebase")
+BASELINE_MODES = ("off", "warn", "enforce")
 RISK_LEVELS = ("none", "low", "medium", "high")
 
 
@@ -104,7 +108,7 @@ def auto_merges(cfg: dict, risk: str | None) -> bool:
     rank = RISK_LEVELS.index(risk) if risk in RISK_LEVELS[1:] else len(RISK_LEVELS) - 1
     return threshold in RISK_LEVELS and rank <= RISK_LEVELS.index(threshold)
 # Object sections whose missing sub-keys take the defaults (a partial `labels` is completed).
-_SECTIONS = ("labels", "delivery", "scope")
+_SECTIONS = ("labels", "delivery", "scope", "gate")
 
 
 class ConfigError(ValueError):
@@ -195,6 +199,12 @@ def validate(cfg: dict) -> dict:
     max_files = scope.get("max_files")
     if isinstance(max_files, bool) or not isinstance(max_files, int) or max_files < 1:
         raise _err("scope.max_files debe ser un entero mayor que 0.")
+    gate = cfg["gate"]
+    if not isinstance(gate, dict):
+        raise _err("gate debe ser un objeto.")
+    if gate.get("baseline") not in BASELINE_MODES:
+        raise _err(f"gate.baseline «{gate.get('baseline')}» no es válido "
+                   f"(usa: {', '.join(BASELINE_MODES)}).")
     prices = cfg["prices_usd_per_mtok"]
     if not isinstance(prices, dict):
         raise _err("prices_usd_per_mtok debe ser un objeto.")

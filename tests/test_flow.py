@@ -17,7 +17,7 @@ from unittest import mock
 import support  # noqa: F401
 from test_github import FakeGhMixin
 
-from atta.spine import cli, config, flow, issue as issue_md, machine, store
+from atta.spine import baseline, cli, config, flow, issue as issue_md, machine, store
 from atta.spine.events import read_events
 from atta.spine.timeutil import from_iso
 
@@ -94,6 +94,19 @@ class FlowBase(FakeGhMixin, unittest.TestCase):
         patcher = mock.patch.object(flow, "git", side_effect=recording)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # H3: `warn` computes the base in a detached process; tests compute it inline instead
+        # (no stray processes) and the next call finds the cache. test_baseline.py has the
+        # tests of the real spawn.
+        self.spawned = []
+
+        def inline_spawn(root, cfg, sha, *, jobs_dir=None):
+            self.spawned.append(sha)
+            baseline.check(root, cfg, sha, jobs_dir=jobs_dir)
+
+        spawner = mock.patch.object(baseline, "spawn_background", side_effect=inline_spawn,
+                                    create=True)
+        spawner.start()
+        self.addCleanup(spawner.stop)
         self.addCleanup(self.cleanup_worktrees)
 
     def cleanup_worktrees(self):
@@ -474,7 +487,8 @@ class RefreshTests(FlowBase):
         self.assertEqual(out, f"issue.md de {JID} actualizado desde el issue #12.\n")
         self.assertIn("> CSV separado por ;", self.issue_path.read_text(encoding="utf-8"))
         self.assertEqual(self.job()["stage"], "intake")
-        self.assertEqual(len(read_events(self.store.job_dir(JID))), 0)
+        self.assertEqual([e for e in read_events(self.store.job_dir(JID))
+                          if e.get("event") != "baseline"], [])
         self.assertEqual(self.gh_by("issue", "edit"), [])
 
     def assert_refused(self, err_text):
