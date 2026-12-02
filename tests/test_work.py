@@ -1,0 +1,708 @@
+"""`atta work` (A3 T3, S1, S4, S5, S6, S8): the deterministic conductor.
+
+Two layers. `ScriptedTests` drive `atta work --once` through the public CLI with a scripted spine
+(`work.run_spine` patched: every spine command the conductor would run returns what the test says)
+and the real runner against tests/fakeclaude (`$ATTA_CLAUDE`), so each rule of the loop is
+exercised alone. `EndToEndTests` run the real spine as subprocesses (fakegh, real git) from a
+new issue through the Exploradora's intake to the next stage.
+"""
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import support  # noqa: F401
+from support import REPO_ROOT, TempDirMixin
+from test_flow import FlowBase, JID as FLOW_JID
+
+from atta.spine import cli, config, runner, store, work
+from atta.spine.lock import job_lock
+from atta.spine.next import CLOSE_MARK, OPEN_MARK
+
+FAKE = REPO_ROOT / "tests" / "fakeclaude" / "fakeclaude.py"
+JID = "12-agregar-exportacion-a-csv"
+JID2 = "13-otra-tarea"
+SPAWN = {"action": "spawn", "agent": "atta-cortadora", "model": "haiku", "prompt": "p1"}
+WAIT = {"action": "wait", "reason": "espera a una persona"}
+
+
+def ok_json(result="respuesta", **extra):
+    data = {"type": "result", "subtype": "success", "is_error": False,
+            "terminal_reason": "completed", "api_error_status": None, "result": result,
+            "total_cost_usd": 0.01, "permission_denials": []}
+    data.update(extra)
+    return data
+
+
+def failed_json(status, result="se acabó"):
+    return ok_json(result, is_error=True, terminal_reason="api_error", api_error_status=status)
+
+
+def nxt(action):
+    return work.Proc(0, json.dumps(action), "")
+
+
+class Script:
+    """Stands in for `work.run_spine`: per command name a list of Proc (or callables); the last
+    item repeats. Records every call (the argv after `atta`)."""
+
+    def __init__(self, **by_cmd):
+        self.by = {k: list(v) for k, v in by_cmd.items()}
+        self.by.setdefault("queue", [work.Proc(0, "[]", "")])
+        self.calls = []
+        self.lock = threading.Lock()
+
+    def __call__(self, root, jobs_dir, rest, timeout=0):
+        with self.lock:
+            self.calls.append(list(rest))
+            items = self.by.get(rest[0]) or [work.Proc(0, "", "")]
+            item = items.pop(0) if len(items) > 1 else items[0]
+        return item(rest) if callable(item) else item
+
+    def of(self, cmd):
+        return [c for c in self.calls if c[0] == cmd]
+
+
+class WorkBase(TempDirMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / "proj"
+        (self.root / "atta").mkdir(parents=True)
+        self.jobs_dir = self.tmp / "jobs"
+        self.plan = self.tmp / "plan.json"
+        self.cfg = config.with_defaults({})
+        self.store = store.JobStore(self.jobs_dir)
+        patcher = mock.patch.dict(os.environ, {"ATTA_CLAUDE": str(FAKE),
+                                               "FAKECLAUDE_PLAN": str(self.plan)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.set_plan()
+
+    def set_plan(self, default=None, **agents):
+        plan = {"agents": agents}
+        if default is not None:
+            plan["default"] = default
+        self.plan.write_text(json.dumps(plan), encoding="utf-8")
+
+    def claude_calls(self):
+        path = Path(str(self.plan) + ".calls")
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def write_config(self, **fields):
+        (self.root / "atta" / "config.json").write_text(json.dumps(fields), encoding="utf-8")
+
+    def make_job(self, issue=12, title="Agregar exportación a CSV", stage="intake"):
+        job = self.store.create(issue, title, None, self.cfg)
+        if stage != "intake":
+            job["stage"] = stage
+            self.store.save(job)
+        return job["id"]
+
+    def job_bytes(self, jid=JID):
+        return (self.store.job_dir(jid) / "job.json").read_bytes()
+
+    def cli(self, *argv, script=None):
+        """`atta work ...` through cli.main; returns (exit code, stdout, stderr)."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.ExitStack() as stack:
+            if script is not None:
+                stack.enter_context(mock.patch.object(work, "run_spine", script))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            code = cli.main(["--project", str(self.root), "--jobs-dir", str(self.jobs_dir),
+                             "work", *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def once(self, script):
+        code, out, err = self.cli("--once", script=script)
+        self.assertEqual((code, err), (0, ""), out)
+        return out
+
+    def log_text(self):
+        return (self.jobs_dir / ".work" / "work.log").read_text(encoding="utf-8")
+
+
+class ScriptedTests(WorkBase):
+    # ------------------------------------------------------------ queue
+    def test_queue_new_starts_and_resume_needs_info_refreshes(self):  # S1
+        rows = [{"action": "new", "issue": 7, "job": None, "stage": None, "reason": "x"},
+                {"action": "resume", "issue": 8, "job": "8-a", "stage": "needs-info", "reason": "x"},
+                {"action": "resume", "issue": 9, "job": "9-b", "stage": "build", "reason": "x"},
+                {"action": "wait", "issue": 10, "job": None, "stage": None, "reason": "x"},
+                {"action": "hold", "issue": 11, "job": None, "stage": None, "reason": "x"},
+                {"action": "skip", "issue": 12, "job": "12-c", "stage": "merged", "reason": "x"}]
+        script = Script(queue=[work.Proc(0, json.dumps(rows), "")])
+        self.once(script)
+        self.assertEqual(script.calls, [["queue", "--json"], ["start", "7"], ["refresh", "8-a"]])
+
+    def test_queue_warnings_are_logged_and_failures_leave_the_job(self):
+        rows = [{"action": "new", "issue": 7, "job": None, "stage": None, "reason": "x"},
+                {"action": "resume", "issue": 8, "job": "8-a", "stage": "needs-info", "reason": "x"}]
+        script = Script(queue=[work.Proc(0, json.dumps(rows), "Aviso: base en rojo\nruido\n")],
+                        start=[work.Proc(2, "", "El issue #7 espera: sin cupo.\n")],
+                        refresh=[work.Proc(2, "", "no se pudo\n")])
+        out = self.once(script)
+        self.assertIn("aviso Aviso: base en rojo", out)
+        self.assertNotIn("ruido", out)
+        self.assertIn("start #7 falló (exit 2): El issue #7 espera: sin cupo.", out)
+        self.assertIn("8-a refresh falló (exit 2): no se pudo; el job queda como está", out)
+        self.assertEqual(self.job_dirs(), [])
+
+    def job_dirs(self):
+        return self.store.list_ids()
+
+    def test_queue_failure_does_not_stop_the_active_jobs(self):
+        self.make_job()
+        script = Script(queue=[work.Proc(2, "", "gh no está\n")], next=[nxt(WAIT)])
+        out = self.once(script)
+        self.assertIn("queue falló (exit 2): gh no está", out)
+        self.assertEqual(script.of("next"), [["next", JID]])
+
+    # ------------------------------------------------------------ spawn
+    def test_spawn_runs_the_agent_then_asks_next_again(self):  # S1, S2
+        self.make_job()
+        self.set_plan(default={"json": ok_json()})
+        before = self.job_bytes()
+        script = Script(next=[nxt(SPAWN), nxt(WAIT)])
+        out = self.once(script)
+        (call,) = self.claude_calls()
+        self.assertEqual(call["argv"][call["argv"].index("--agent") + 1], "atta-cortadora")
+        self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "haiku")
+        self.assertEqual(call["argv"][-1], "p1")
+        self.assertEqual(Path(call["cwd"]).resolve(), self.root.resolve())
+        self.assertEqual(script.calls, [["queue", "--json"], ["next", JID], ["next", JID]])
+        self.assertIn(f"{JID} wait espera a una persona", out)
+        self.assertIn(f"{JID} spawn atta-cortadora modelo haiku", out)
+        self.assertEqual(self.job_bytes(), before)  # the conductor never writes job files
+
+    def test_spawn_group_runs_every_agent(self):
+        self.make_job(stage="review")
+        self.set_plan(default={"json": ok_json()})
+        group = {"action": "spawn-group", "agents": [
+            {"agent": "atta-jardinera-code", "model": "sonnet", "prompt": "a"},
+            {"agent": "atta-jardinera-ux", "model": "haiku", "prompt": "b"}]}
+        self.once(Script(next=[nxt(group), nxt(WAIT)]))
+        agents = sorted(c["argv"][c["argv"].index("--agent") + 1] for c in self.claude_calls())
+        self.assertEqual(agents, ["atta-jardinera-code", "atta-jardinera-ux"])
+
+    def test_timeout_limit_is_the_stage_limit_of_the_config(self):  # S4
+        self.write_config(stage_timeouts_s={"intake": 1})
+        self.make_job()
+        self.set_plan(default={"json": ok_json(), "delay": 4})
+        started = time.monotonic()
+        script = Script(next=[nxt(SPAWN), nxt(SPAWN), nxt(WAIT)])
+        out = self.once(script)
+        self.assertLess(time.monotonic() - started, 4)
+        # a timeout asks `atta next` again, and the same spawn it prints is not a "repeat"
+        self.assertEqual(len(script.of("next")), 3)
+        self.assertIn("atta-cortadora timeout", out)
+        self.assertNotIn("detenido", out)
+
+    def test_exploradora_reply_is_saved_through_save_artifact(self):  # S2
+        self.make_job()
+        reply = f"{OPEN_MARK}\nDECISION: ACCEPT\n{CLOSE_MARK}\n"
+        self.set_plan(default={"json": ok_json(reply)})
+        saved = {}
+
+        def save(rest):
+            saved["rest"] = rest
+            saved["text"] = Path(rest[4]).read_text(encoding="utf-8")
+            return work.Proc(0, "", "")
+
+        exploradora = {"action": "spawn", "agent": "atta-exploradora", "model": "haiku",
+                       "prompt": "explora"}
+        out = self.once(Script(next=[nxt(exploradora), nxt(WAIT)], **{"save-artifact": [save]}))
+        self.assertEqual(saved["rest"][:4], ["save-artifact", JID, "intake", "--from-reply"])
+        self.assertEqual(saved["text"], reply)
+        self.assertFalse(Path(saved["rest"][4]).exists())  # the temp file is cleaned up
+        self.assertIn(f"{JID} save-artifact intake guardado", out)
+
+    def test_save_artifact_exit_2_stops_the_job(self):
+        self.make_job()
+        self.set_plan(default={"json": ok_json("sin marcas")})
+        exploradora = {"action": "spawn", "agent": "atta-exploradora", "model": "haiku",
+                       "prompt": "explora"}
+        bad = work.Proc(2, "", "La respuesta no trae el artefacto.\n")
+        script = Script(next=[nxt(exploradora), nxt(WAIT)], **{"save-artifact": [bad]})
+        out = self.once(script)
+        self.assertEqual(len(script.of("next")), 1)
+        self.assertIn(f"{JID} detenido atta save-artifact salió con código 2: "
+                      "La respuesta no trae el artefacto.", out)
+
+    # ------------------------------------------------------------ model-failed
+    def test_model_failed_records_it_and_relaunches_with_the_next_model(self):  # S4
+        self.make_job(stage="build")
+        self.set_plan(default=[{"json": failed_json(429), "exit": 1}, {"json": ok_json()}])
+        second = dict(SPAWN, model="sonnet")
+        script = Script(next=[nxt(SPAWN), nxt(second), nxt(WAIT)])
+        self.once(script)
+        self.assertEqual(script.calls[1:], [
+            ["next", JID],
+            ["model-failed", JID, "--agent", "atta-cortadora", "--reason", "rate-limit"],
+            ["next", JID], ["next", JID]])
+        models = [c["argv"][c["argv"].index("--model") + 1] for c in self.claude_calls()]
+        self.assertEqual(models, ["haiku", "sonnet"])
+
+    def test_model_failed_exit_2_stops_the_job(self):
+        self.make_job(stage="build")
+        self.set_plan(default={"json": failed_json(402), "exit": 1})
+        script = Script(next=[nxt(SPAWN), nxt(WAIT)],
+                        **{"model-failed": [work.Proc(2, "", "la cadena se agotó\n")]})
+        out = self.once(script)
+        self.assertEqual(len(script.of("next")), 1)
+        self.assertIn(f"{JID} detenido atta model-failed atta-cortadora salió con código 2: "
+                      "la cadena se agotó", out)
+
+    def test_model_failed_with_a_guard_denial_is_a_guard_deny(self):  # S4, L8 advisory
+        self.make_job(stage="build")
+        denial = {"tool_name": "Bash", "tool_use_id": "t",
+                  "tool_input": {"command": f"atta model-failed {JID} --agent atta-cortadora "
+                                            "--reason quota"}}
+        self.set_plan(default={"json": failed_json(429, "x") | {"permission_denials": [denial]},
+                               "exit": 1})
+        script = Script(next=[nxt(SPAWN), nxt(WAIT)])
+        out = self.once(script)
+        self.assertEqual(script.of("model-failed"), [])
+        self.assertEqual(len(script.of("next")), 1)
+        self.assertIn(f"{JID} detenido el guard denegó a atta-cortadora: ", out)
+        self.assertIn("Solo el orquestador /atta registra la falla de modelo", out)
+
+    # ------------------------------------------------------------ guard-deny, error
+    def test_guard_deny_stops_the_job_with_the_guard_message(self):  # S4
+        self.make_job(stage="build")
+        denial = {"tool_name": "Bash", "tool_use_id": "t",
+                  "tool_input": {"command": "echo x > atta/config.json"}}
+        self.set_plan(default={"json": ok_json(permission_denials=[denial])})
+        before = self.job_bytes()
+        script = Script(next=[nxt(SPAWN), nxt(WAIT)])
+        out = self.once(script)
+        message = runner._guard_denial(self.root, "atta-cortadora", [denial])
+        self.assertTrue(message)
+        self.assertIn(f"{JID} detenido el guard denegó a atta-cortadora: {message}", out)
+        self.assertEqual(len(script.of("next")), 1)
+        self.assertEqual(self.job_bytes(), before)
+
+    def test_agent_error_stops_the_job(self):  # S4
+        self.make_job(stage="build")
+        self.set_plan(default={"json": ok_json("se rompió", is_error=True), "exit": 1})
+        script = Script(next=[nxt(SPAWN), nxt(WAIT)])
+        out = self.once(script)
+        self.assertEqual(len(script.of("next")), 1)
+        self.assertEqual(script.of("model-failed"), [])
+        self.assertIn(f"{JID} detenido atta-cortadora falló: se rompió", out)
+
+    # ------------------------------------------------------------ repeated spawn
+    def test_same_spawn_right_after_finishing_stops_the_job(self):  # S4
+        self.make_job(stage="build")
+        self.set_plan(default={"json": ok_json()})
+        script = Script(next=[nxt(SPAWN), nxt(SPAWN), nxt(WAIT)])
+        out = self.once(script)
+        self.assertEqual(len(self.claude_calls()), 1)
+        self.assertEqual(len(script.of("next")), 2)
+        self.assertIn(f"{JID} detenido atta next repite el mismo spawn (atta-cortadora, mismo "
+                      "modelo y mismo prompt) justo después de que terminó: no escribió su "
+                      "artefacto", out)
+
+    def test_same_agent_with_another_prompt_or_model_is_a_new_action(self):  # S4
+        self.make_job(stage="build")
+        self.set_plan(default={"json": ok_json()})
+        script = Script(next=[nxt(SPAWN), nxt(dict(SPAWN, prompt="p2")),
+                              nxt(dict(SPAWN, prompt="p2", model="sonnet")), nxt(WAIT)])
+        self.once(script)
+        self.assertEqual(len(self.claude_calls()), 3)
+
+    def test_same_spawn_after_a_run_is_not_a_repeat(self):
+        self.make_job(stage="build")
+        self.set_plan(default={"json": ok_json()})
+        run = {"action": "run", "argv": ["atta", "advance", JID, "gate"]}
+        script = Script(next=[nxt(SPAWN), nxt(run), nxt(SPAWN), nxt(WAIT)])
+        self.once(script)
+        self.assertEqual(len(self.claude_calls()), 2)
+
+    # ------------------------------------------------------------ run
+    def run_action(self, argv, *then):
+        return {"action": "run", "argv": argv, "then": [list(t) for t in then]}
+
+    def test_run_exit_0_runs_then_in_order_and_continues(self):
+        self.make_job()
+        run = self.run_action(["atta", "route", JID], ["atta", "comment", JID],
+                              ["atta", "advance", JID, "spec"])
+        script = Script(next=[nxt(run), nxt(WAIT)])
+        self.once(script)
+        self.assertEqual(script.calls[2:], [["route", JID], ["comment", JID],
+                                            ["advance", JID, "spec"], ["next", JID]])
+
+    def test_run_exit_1_is_a_verdict_and_continues(self):  # S4
+        self.make_job(stage="gate")
+        run = self.run_action(["atta", "gate", JID, "--worktree", "w", "--base", "b"],
+                              ["atta", "advance", JID, "build"])
+        script = Script(next=[nxt(run), nxt(WAIT)], gate=[work.Proc(1, "Filtro: rojo\n", "")])
+        out = self.once(script)
+        self.assertEqual(script.calls[2:], [["gate", JID, "--worktree", "w", "--base", "b"],
+                                            ["advance", JID, "build"], ["next", JID]])
+        self.assertIn("exit 1", out)
+
+    def test_run_exit_2_or_other_stops_and_skips_then(self):  # S4
+        for code in (2, 3):
+            with self.subTest(code=code):
+                self.tearDownJobs()
+                self.make_job(stage="gate")
+                run = self.run_action(["atta", "gate", JID], ["atta", "advance", JID, "build"])
+                script = Script(next=[nxt(run), nxt(WAIT)],
+                                gate=[work.Proc(code, "", "no se pudo\n")])
+                out = self.once(script)
+                self.assertEqual(script.calls[1:], [["next", JID], ["gate", JID]])
+                self.assertIn(f"{JID} detenido `atta gate {JID}` salió con código {code}: "
+                              "no se pudo", out)
+
+    def tearDownJobs(self):
+        import shutil
+        shutil.rmtree(self.jobs_dir, ignore_errors=True)
+
+    def test_run_warnings_are_logged(self):
+        self.make_job()
+        run = self.run_action(["atta", "route", JID])
+        script = Script(next=[nxt(run), nxt(WAIT)],
+                        route=[work.Proc(0, "", "Aviso: la base cambió\n")])
+        self.assertIn(f"{JID} aviso Aviso: la base cambió", self.once(script))
+
+    def test_atta_argv_runs_as_python_m_with_cwd_root_and_no_stdin(self):
+        done = mock.Mock(returncode=0, stdout="[]", stderr="")
+        with mock.patch.object(work.subprocess, "run", return_value=done) as run:
+            work.run_spine(self.root, self.jobs_dir, ["queue", "--json"], 5)
+        (argv,), kw = run.call_args
+        self.assertEqual(argv[:3], [sys.executable, "-m", "atta.spine.cli"])
+        self.assertEqual(argv[3:], ["--project", str(self.root), "--jobs-dir", str(self.jobs_dir),
+                                    "queue", "--json"])
+        self.assertEqual(kw["cwd"], str(self.root))
+        self.assertIs(kw["stdin"], subprocess.DEVNULL)
+        self.assertEqual(kw["timeout"], 5)
+        self.assertIn(str(REPO_ROOT), kw["env"]["PYTHONPATH"])
+
+    def test_non_atta_argv_runs_as_given(self):
+        self.make_job()
+        done = mock.Mock(returncode=0, stdout="", stderr="")
+        run = self.run_action(["git", "status"])
+        with mock.patch.object(work.subprocess, "run", return_value=done) as sub:
+            self.once(Script(next=[nxt(run), nxt(WAIT)]))
+        (argv,), kw = sub.call_args
+        self.assertEqual(argv, ["git", "status"])
+        self.assertEqual(Path(kw["cwd"]).resolve(), self.root.resolve())
+
+    # ------------------------------------------------------------ next output
+    def test_unreadable_next_and_failing_next_stop_the_job(self):
+        self.make_job()
+        out = self.once(Script(next=[work.Proc(0, "hola", "")]))
+        self.assertIn(f"{JID} detenido atta next no devolvió una acción: hola", out)
+        self.tearDownJobs()
+        self.make_job()
+        out = self.once(Script(next=[work.Proc(2, "", "job roto\n")]))
+        self.assertIn(f"{JID} detenido atta next salió 2: job roto", out)
+
+    def test_done_finishes_the_job(self):
+        self.make_job()
+        out = self.once(Script(next=[nxt({"action": "done", "stage": "merged"})]))
+        self.assertIn(f"{JID} done merged", out)
+
+    def test_merged_and_rejected_jobs_are_not_driven(self):
+        self.make_job(stage="merged")
+        self.make_job(13, "Otra tarea", stage="rejected")
+        script = Script()
+        self.once(script)
+        self.assertEqual(script.calls, [["queue", "--json"]])
+
+    # ------------------------------------------------------------ awaiting-merge
+    def test_awaiting_merge_is_asked_once_and_next_is_not_repeated(self):  # S4
+        self.make_job(stage="awaiting-merge")
+        merge = {"action": "run", "argv": ["atta", "merge", JID]}
+        script = Script(next=[nxt(merge)],
+                        merge=[work.Proc(0, "El PR #3 sigue esperando tu revisión.\n", "")])
+        out = self.once(script)
+        self.assertEqual(script.calls[1:], [["next", JID], ["merge", JID]])
+        self.assertIn(f"{JID} run atta merge {JID} exit 0", out)
+
+    def test_merge_is_never_run_twice_in_a_pass(self):  # S4
+        self.make_job(stage="awaiting-merge")
+        merge = {"action": "run", "argv": ["atta", "merge", JID]}
+        script = Script(next=[nxt(merge)], merge=[work.Proc(0, "El PR #3 cambió.\n", "")])
+        self.once(script)
+        self.assertEqual(len(script.of("merge")), 1)
+        self.assertEqual(len(script.of("next")), 2)
+
+    def test_awaiting_merge_job_needs_no_slot(self):
+        self.write_config(concurrency=1)
+        self.make_job(stage="build")
+        self.make_job(13, "Otra tarea", stage="awaiting-merge")
+        gate = threading.Event()
+        merge = {"action": "run", "argv": ["atta", "merge", JID2]}
+
+        def build_next(rest):
+            self.assertTrue(gate.wait(10), "awaiting-merge no corrió mientras build tenía el cupo")
+            return nxt(WAIT)
+
+        def merge_next(rest):
+            return nxt(merge)
+
+        def next_cmd(rest):
+            return build_next(rest) if rest[1] == JID else merge_next(rest)
+
+        def merged(rest):
+            gate.set()
+            return work.Proc(0, "El PR #3 sigue esperando tu revisión.\n", "")
+
+        self.once(Script(next=[next_cmd], merge=[merged]))
+
+    # ------------------------------------------------------------ concurrency
+    def test_at_most_concurrency_jobs_run_at_once(self):
+        for cap, expected in ((1, 1), (2, 2)):
+            with self.subTest(cap=cap):
+                self.tearDownJobs()
+                self.write_config(concurrency=cap)
+                for n in range(3):
+                    self.make_job(20 + n, f"Tarea {n}", stage="build")
+                state = {"now": 0, "max": 0}
+                guard = threading.Lock()
+                real = work.Conductor.drive
+
+                def counting(this, jid):
+                    with guard:
+                        state["now"] += 1
+                        state["max"] = max(state["max"], state["now"])
+                    time.sleep(0.3)
+                    try:
+                        return real(this, jid)
+                    finally:
+                        with guard:
+                            state["now"] -= 1
+
+                with mock.patch.object(work.Conductor, "drive", counting):
+                    self.once(Script(next=[nxt(WAIT)]))
+                self.assertEqual(state["max"], expected)
+
+    # ------------------------------------------------------------ stopped jobs
+    def test_stopped_job_is_skipped_until_its_stage_changes(self):
+        jid = self.make_job(stage="gate")
+        run = {"action": "run", "argv": ["atta", "gate", jid]}
+        script = Script(next=[nxt(run)], gate=[work.Proc(2, "", "roto\n")])
+        with mock.patch.object(work, "run_spine", script), \
+                contextlib.redirect_stdout(io.StringIO()):
+            conductor = work.Conductor(self.root, self.store)
+            first = conductor.run_pass()
+            second = conductor.run_pass()
+            self.assertEqual(len(script.of("next")), 1)
+            self.assertTrue(first[jid].startswith("stopped: "))
+            self.assertEqual(second[jid], "detenido (misma etapa): reinicia el conductor o "
+                                          "mueve el job")
+            job = self.store.load(jid)
+            job["stage"] = "build"
+            self.store.save(job)
+            conductor.run_pass()
+            self.assertEqual(len(script.of("next")), 2)
+            # a restart (a new conductor) retries it as well
+            work.Conductor(self.root, self.store).run_pass()
+        self.assertEqual(len(script.of("next")), 3)
+
+    # ------------------------------------------------------------ log, status, pause
+    def test_events_go_to_stdout_and_to_work_log(self):
+        self.make_job()
+        out = self.once(Script(next=[nxt(WAIT)]))
+        line = f"{JID} wait espera a una persona"
+        self.assertIn(line, out)
+        self.assertIn(line, self.log_text())
+        self.assertRegex(self.log_text().splitlines()[-1],
+                         rf"^\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{{3}}Z {JID} wait espera a una persona$")
+
+    def test_status_before_any_run(self):
+        self.assertEqual(self.cli("--status"), (0, "Conductor: detenido\nPausa: no\n"
+                                                "Última vuelta: ninguna todavía.\n", ""))
+
+    def test_status_after_a_pass_shows_the_summary_without_taking_the_lock(self):  # S5
+        self.make_job()
+        self.once(Script(next=[nxt(WAIT)]))
+        with job_lock(self.jobs_dir / ".work"):  # a running conductor holds this
+            code, out, err = self.cli("--status")
+        self.assertEqual((code, err), (0, ""))
+        lines = out.splitlines()
+        self.assertEqual(lines[:2], ["Conductor: detenido", "Pausa: no"])
+        self.assertRegex(lines[2], r"^Última vuelta: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z \(vuelta 1\)$")
+        self.assertEqual(lines[3:], ["Resumen:", f"  {JID}: wait: espera a una persona"])
+
+    def test_status_of_a_live_conductor(self):
+        self.make_job()
+        self.once(Script(next=[nxt(WAIT)]))
+        path = self.jobs_dir / ".work" / "status.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.update(running=True, pid=os.getpid())
+        path.write_text(json.dumps(data), encoding="utf-8")
+        code, out, _ = self.cli("--status")
+        self.assertEqual(out.splitlines()[0], f"Conductor: en marcha (pid {os.getpid()})")
+        data.update(pid=2 ** 22 + 12345)  # no such process: a crashed conductor is not running
+        path.write_text(json.dumps(data), encoding="utf-8")
+        if os.name != "nt":
+            self.assertEqual(self.cli("--status")[1].splitlines()[0], "Conductor: detenido")
+
+    def test_pause_skips_passes_until_resume(self):  # S5
+        self.make_job()
+        self.assertEqual(self.cli("--pause"), (0, "Conductor en pausa: no empieza vueltas nuevas "
+                                                 "hasta `atta work --resume`.\n", ""))
+        script = Script(next=[nxt(WAIT)])
+        out = self.once(script)
+        self.assertEqual(script.calls, [])
+        self.assertIn("pausa en pausa: no hago vueltas (atta work --resume)", out)
+        self.assertEqual(self.cli("--status")[1].splitlines()[1], "Pausa: sí")
+        self.assertEqual(self.cli("--resume"), (0, "Conductor reanudado.\n", ""))
+        self.assertEqual(self.cli("--resume"), (0, "Conductor reanudado.\n", ""))
+        self.once(script)
+        self.assertEqual(script.of("next"), [["next", JID]])
+        self.assertEqual(self.cli("--status")[1].splitlines()[1], "Pausa: no")
+
+    def test_pause_does_not_touch_jobs(self):
+        self.make_job()
+        before = self.job_bytes()
+        self.cli("--pause")
+        self.once(Script())
+        self.assertEqual(self.job_bytes(), before)
+
+    # ------------------------------------------------------------ lock and arguments
+    def test_second_conductor_is_refused_naming_the_holder(self):  # S5
+        work_dir = self.jobs_dir / ".work"
+        work_dir.mkdir(parents=True)
+        (work_dir / "holder.json").write_text(json.dumps(
+            {"pid": 4242, "host": "mi-equipo", "since": "2025-01-01T12:00:00Z"}), encoding="utf-8")
+        self.make_job()
+        before = self.job_bytes()
+        script = Script(next=[nxt(WAIT)])
+        with job_lock(work_dir):
+            code, out, err = self.cli("--once", script=script)
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err, "Ya hay un conductor trabajando en este checkout (pid 4242, host "
+                              "mi-equipo, desde 2025-01-01T12:00:00Z). Solo puede haber uno por "
+                              "checkout.\n")
+        self.assertEqual(script.calls, [])
+        self.assertEqual(self.job_bytes(), before)
+
+    def test_lock_is_released_when_the_conductor_ends(self):
+        self.once(Script())
+        self.once(Script())  # a second run works: the first one released the lock
+        status = json.loads((self.jobs_dir / ".work" / "status.json").read_text(encoding="utf-8"))
+        self.assertFalse(status["running"])
+
+    def test_holder_is_recorded_while_running(self):
+        seen = {}
+
+        def peek(rest):
+            seen.update(json.loads((self.jobs_dir / ".work" / "holder.json")
+                                   .read_text(encoding="utf-8")))
+            return work.Proc(0, "[]", "")
+
+        self.once(Script(queue=[peek]))
+        self.assertEqual(seen["pid"], os.getpid())
+        self.assertRegex(seen["since"], r"^\d{4}-\d\d-\d\dT")
+
+    def test_interval_below_the_minimum_is_refused(self):
+        self.assertEqual(self.cli("--interval", "5"),
+                         (2, "", "El intervalo mínimo es de 10 segundos.\n"))
+        self.assertFalse((self.jobs_dir / ".work" / "holder.json").exists())
+
+    def test_pause_and_status_are_exclusive(self):
+        self.assertEqual(self.cli("--pause", "--status")[0], 2)
+
+    def test_help_mentions_the_options(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            cli.build_parser().parse_args(["work", "--help"])
+        for text in ("--once", "--interval", "--pause", "--resume", "--status"):
+            self.assertIn(text, out.getvalue())
+
+    def test_no_cost_cap_and_no_cost_flags(self):  # S6
+        argv = runner.build_argv("atta-cortadora", "haiku", "p")
+        self.assertFalse([a for a in argv if "budget" in a or "cost" in a])
+        source = Path(work.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("cost_usd", source)
+        self.assertNotIn("budget", source)
+
+    def test_other_commands_still_parse(self):  # S8: the other commands are untouched
+        parser = cli.build_parser()
+        for argv in (["next", "x"], ["queue", "--json"], ["start", "7"], ["status"],
+                     ["model-failed", "x", "--agent", "a", "--reason", "quota"],
+                     ["save-artifact", "x", "intake", "--from-reply", "f"]):
+            self.assertEqual(parser.parse_args(argv).command, argv[0])
+
+
+class EndToEndTests(FlowBase):
+    """Real spine as subprocesses, fakegh and real git; the Exploradora is the fake claude."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "atta" / "config.json").write_text(
+            json.dumps({"gate": {"baseline": "off"}}), encoding="utf-8")
+        self.plan = self.tmp / "plan.json"
+        patcher = mock.patch.dict(os.environ, {"ATTA_CLAUDE": str(FAKE),
+                                               "FAKECLAUDE_PLAN": str(self.plan)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def work_once(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["--project", str(self.root), "--jobs-dir", str(self.jobs_dir),
+                             "work", "--once"])
+        return code, out.getvalue(), err.getvalue()
+
+    def claude_calls(self):
+        path = Path(str(self.plan) + ".calls")
+        return ([json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+                if path.exists() else [])
+
+    def test_new_issue_goes_through_intake_to_spec_in_one_pass(self):  # S1, S2
+        intake = ("DECISION: ACCEPT\nRISK: low\nSURFACES: none\n\n## Summary\n\nAgregar CSV.\n")
+        self.plan.write_text(json.dumps({"agents": {
+            "atta-exploradora": {"json": ok_json(f"Listo.\n{OPEN_MARK}\n{intake}{CLOSE_MARK}\n")},
+            "atta-guia": {"json": ok_json("no escribí nada")}}}), encoding="utf-8")
+        code, out, err = self.work_once()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.job(FLOW_JID)["stage"], "spec")
+        self.assertEqual((self.jobs_dir / FLOW_JID / "intake.md").read_text(encoding="utf-8"),
+                         intake)
+        agents = [c["argv"][c["argv"].index("--agent") + 1] for c in self.claude_calls()]
+        self.assertEqual(agents, ["atta-exploradora", "atta-guia"])
+        self.assertIn(f"{FLOW_JID} save-artifact intake guardado", out)
+        self.assertIn("start #12 ok", out)
+        # the Guía wrote no spec.md: the same spawn again stops the job (S4)
+        self.assertIn(f"{FLOW_JID} detenido atta next repite el mismo spawn (atta-guia, mismo "
+                      "modelo y mismo prompt) justo después de que terminó: no escribió su "
+                      "artefacto", out)
+        self.assertTrue((self.jobs_dir / ".work" / "work.log").exists())
+
+    def test_malformed_exploradora_reply_stops_without_writing_intake(self):  # S4
+        self.plan.write_text(json.dumps({"default": {"json": ok_json("sin marcas")}}),
+                             encoding="utf-8")
+        code, out, err = self.work_once()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.job(FLOW_JID)["stage"], "intake")
+        self.assertFalse((self.jobs_dir / FLOW_JID / "intake.md").exists())
+        self.assertIn(f"{FLOW_JID} detenido atta save-artifact salió con código 2: ", out)
+
+    def test_second_pass_in_the_same_process_does_not_start_twice(self):
+        self.plan.write_text(json.dumps({"default": {"json": ok_json("sin marcas")}}),
+                             encoding="utf-8")
+        self.work_once()
+        before = (self.jobs_dir / FLOW_JID / "job.json").read_bytes()
+        self.assertEqual(self.work_once()[0], 0)  # a new process: the job is retried, not duplicated
+        self.assertEqual(self.store.list_ids(), [FLOW_JID])
+        self.assertEqual(self.job(FLOW_JID)["stage"], "intake")
+        self.assertTrue(before)
+
+
+if __name__ == "__main__":
+    unittest.main()

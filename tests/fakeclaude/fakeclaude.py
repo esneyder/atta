@@ -6,6 +6,8 @@ have "stdout" (a string printed as is) or "json" (an object printed as JSON), "s
 (default 0) and "delay" (seconds to sleep before answering). The agent is the value after --agent.
 Every call is appended as one JSON line {"argv", "cwd", "stdin_is_tty"} to "$FAKECLAUDE_PLAN.calls"
 (one line per write, so parallel calls do not clobber each other).
+A response may also be a list: the n-th call to that agent (0-based) uses the n-th item, the last
+one repeats.
 """
 
 import json
@@ -28,10 +30,17 @@ def main(argv):
     with open(path, encoding="utf-8") as fh:
         plan = json.load(fh)
     record = {"argv": argv, "cwd": os.getcwd(), "stdin_is_tty": sys.stdin.isatty()}
+    agent = _opt(argv, "--agent")
+    before = 0
+    if os.path.exists(path + ".calls"):
+        with open(path + ".calls", encoding="utf-8") as fh:
+            before = sum(1 for line in fh if json.loads(line)["argv"][
+                json.loads(line)["argv"].index("--agent") + 1] == agent)
     with open(path + ".calls", "a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-    agent = _opt(argv, "--agent")
     response = plan.get("agents", {}).get(agent, plan.get("default"))
+    if isinstance(response, list):
+        response = response[min(before, len(response) - 1)]
     if response is None:
         sys.stderr.write(f"--agent '{agent}' not found. Available agents: none\n")
         return 1

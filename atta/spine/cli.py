@@ -312,7 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
     # F2 commands live in their own modules; imported here to keep startup cheap
     # for the F1 commands and to avoid import cycles.
     from . import (baseline, doctor, fallback, flow, guard, initcmd, memory, models, next as next_cmd,
-                   profiles, settings)
+                   profiles, settings, work)
     initcmd.register(sub)
     baseline.register(sub)
     doctor.register(sub)
@@ -324,6 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     profiles.register(sub)
     settings.register(sub)
     memory.register(sub)
+    work.register(sub)
     return p
 
 
