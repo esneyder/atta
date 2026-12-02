@@ -85,6 +85,24 @@ class InvocationTests(RunnerBase):
 
 
 class ClassificationTests(RunnerBase):
+    def test_guard_deny_with_worktree_root_uses_main_checkout_config(self):  # S4, L8 (B3)
+        import subprocess
+        git = ["git", "-c", "user.email=a@b", "-c", "user.name=t"]
+        subprocess.run([*git, "init", "-q", "-b", "main", str(self.root)], check=True)
+        subprocess.run([*git, "-C", str(self.root), "commit", "-q", "--allow-empty", "-m", "i"],
+                       check=True)
+        wt = self.root / ".worktrees" / "1-x"
+        subprocess.run([*git, "-C", str(self.root), "worktree", "add", "-q", str(wt), "-b",
+                        "atta/1-x"], check=True)
+        (self.root / "atta").mkdir()
+        (self.root / "atta" / "config.json").write_text(
+            json.dumps({"guard": {"deny_commands": ["frobnicate now"]}}), encoding="utf-8")
+        denial = {"tool_name": "Bash", "tool_use_id": "t",
+                  "tool_input": {"command": "frobnicate now"}}
+        res = runner.classify("atta-cortadora", 0,
+                              json.dumps(ok_json(permission_denials=[denial])), "", wt)
+        self.assertEqual(res.status, "guard-deny")
+
     def test_ok_keeps_the_reply_cost_and_denials(self):
         res = self.run_one({"json": ok_json("hola\nmundo", total_cost_usd=0.5,
                                             permission_denials=[DENIAL])})

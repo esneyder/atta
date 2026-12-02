@@ -28,7 +28,7 @@ status, only explicit wording in `result`/stderr counts: usage/quota limit or cr
 
 Guard denies: live `permission_denials` entries carry only `tool_name`, `tool_use_id` and
 `tool_input` (L7), never the hook's reason. So each denied entry is re-evaluated through the guard
-(`guard.decide`) with the payload the hook got (cwd = root, `agent_type` = the agent, mode
+(`guard.decide`, root resolved from cwd as the hook does) with the payload the hook got (cwd = root, `agent_type` = the agent, mode
 acceptEdits, no `agent_id`); a deny (or ask) is a guard deny and keeps the guard's message in
 `Result.detail`. A denial the guard allows is Claude's own and stays in
 `Result.permission_denials` with status `ok`. If the guard evaluation raises, the result is `error`.
@@ -162,7 +162,9 @@ def _guard_denial(root, agent: str, denials) -> str | None:
         hook = {"hook_event_name": "PreToolUse", "tool_name": entry.get("tool_name"),
                 "tool_input": entry.get("tool_input"), "cwd": str(root), "agent_type": agent,
                 "permission_mode": "acceptEdits"}
-        got = guard.decide(hook, root=root)
+        # No explicit root: the guard resolves it from cwd exactly as the live hook does
+        # (a job worktree climbs to the main checkout's config; $ATTA_PROJECT is honoured).
+        got = guard.decide(hook)
         if got:
             return got[1]
     return None
