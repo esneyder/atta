@@ -189,6 +189,11 @@ def cmd_status(args, cfg, jobs: store.JobStore) -> int:
     if getattr(args, "models", False):
         models = {j["id"]: _models_used(jobs.job_dir(j["id"])) for j in listed}
     print("\n".join(_table(listed, models)))
+    for j in listed:  # H3: a job that started on a red base says so (the Filtro may not be its fault)
+        base = j.get("baseline")
+        if isinstance(base, dict) and base.get("result") == "fail":
+            print(f"Aviso: {j['id']} empezó sobre una base en rojo ({str(base.get('sha'))[:7]}: "
+                  f"falla `{base.get('failed_check') or 'los checks'}`).")
     return OK
 
 
@@ -216,7 +221,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="atta",
         description="Atta, tu colonia de agentes: espina determinista y flujo con GitHub (init, "
-                    "doctor, queue, start, refresh, worktree, next, model-failed, publish, comment, "
+                    "doctor, baseline, queue, start, refresh, worktree, next, model-failed, publish, comment, "
                     "label, guard, models, profiles, settings, memory y merge seguro a develop).",
         epilog="Códigos de salida: 0 ok, 1 veredicto negativo, 2 rechazado o error de uso.",
     )
@@ -302,9 +307,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     # F2 commands live in their own modules; imported here to keep startup cheap
     # for the F1 commands and to avoid import cycles.
-    from . import (doctor, fallback, flow, guard, initcmd, memory, models, next as next_cmd,
+    from . import (baseline, doctor, fallback, flow, guard, initcmd, memory, models, next as next_cmd,
                    profiles, settings)
     initcmd.register(sub)
+    baseline.register(sub)
     doctor.register(sub)
     next_cmd.register(sub)
     fallback.register(sub)

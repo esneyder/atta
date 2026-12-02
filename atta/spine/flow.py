@@ -89,7 +89,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import branches, config, deps, gate, github, intake, issue, machine, memory, project, voice
+from . import baseline, branches, config, deps, gate, github, intake, issue, machine, memory, project, voice
 from .board import summary as artifact_summary
 from .github import GhError
 from .ids import InvalidId
@@ -382,6 +382,39 @@ def plan_queue(issues: list[dict], job_list: list[dict], cfg: dict,
     return rows
 
 
+def _check_base(args, cfg, jobs: JobStore):
+    """H3: (sha, result) of the base a new job would start from, from the cache or by running
+    the checks (baseline.py); None when `gate.baseline` is off or there is no base to check.
+    A failure of the check itself is a warning, never a reason to stop."""
+    try:
+        return baseline.ensure(args.root, cfg, jobs_dir=jobs.root)
+    except (gate.GateError, LockTimeout, OSError) as exc:
+        print(f"Aviso: no pude chequear la base: {exc}", file=sys.stderr)
+        return None
+
+
+def _hold_on_red_base(args, cfg, jobs: JobStore, rows: list[dict]) -> None:
+    """H3 (S4, S5): before offering new jobs, check the base. `warn` prints the warning on
+    stderr and goes on; `enforce` turns every `new` row into `hold` (jobs in progress keep
+    their rows: their own Filtro decides)."""
+    if not any(r["action"] == "new" for r in rows):
+        return
+    got = _check_base(args, cfg, jobs)
+    if got is None:
+        return
+    sha, result = got
+    if result["result"] == baseline.FAIL and baseline.mode_of(cfg) == "enforce":
+        reason = (f"{baseline.red_text(cfg, sha, result)}; con gate.baseline en enforce no "
+                  "empiezan jobs nuevos (corrige la base y corre atta baseline --refresh).")
+        for row in rows:
+            if row["action"] == "new":
+                row.update(action="hold", reason=reason)
+        return
+    line = baseline.warning(cfg, sha, result)
+    if line:
+        print(line, file=sys.stderr)
+
+
 def cmd_queue(args, cfg, jobs: JobStore) -> int:
     label = cfg["labels"]["queue"]
     operator_login: list[str] = []
@@ -395,6 +428,7 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
     issues = github.list_issues(label)
     closed = _issue_closed(i["number"] for i in issues)
     rows = plan_queue(issues, _all_jobs(jobs), cfg, answered, closed)
+    _hold_on_red_base(args, cfg, jobs, rows)
     if args.json:
         print(json.dumps(rows, ensure_ascii=False))
         return OK
@@ -438,9 +472,20 @@ def cmd_start(args, cfg, jobs: JobStore) -> int:
     comments = github.filter_comments(data.get("comments"), github.login_of(data.get("author")),
                                       github.operator())
     title = data.get("title") or ""
+    # H3: the base is checked before a NEW job exists (nothing is stored when `enforce` refuses).
+    base = _check_base(args, cfg, jobs)
+    if base is not None:
+        sha, result = base
+        if result["result"] == baseline.FAIL and baseline.mode_of(cfg) == "enforce":
+            raise FlowError(f"El issue #{number} espera: {baseline.refusal(cfg, sha, result)}")
+        line = baseline.warning(cfg, sha, result)
+        if line:
+            print(line, file=sys.stderr)
     job = jobs.create(number, title, data.get("url"), cfg)
     issue.write_issue_md(jobs.job_dir(job["id"]), number, title, data.get("body"), comments,
                          allowed_authors={c["author"] for c in comments})
+    if base is not None:
+        baseline.record_job(jobs, job["id"], *base)
     print(job["id"])
     return OK
 
@@ -1465,7 +1510,9 @@ def register(subparsers) -> None:
                                           "de la pregunta de la Exploradora. Un job con "
                                           "BLOCKED-BY sale wait hasta que su bloqueante se "
                                           "mergee o se cierre, y hold si el bloqueante fue "
-                                          "rechazado o hay un ciclo.")
+                                          "rechazado o hay un ciclo. Antes de ofrecer jobs nuevos chequea la "
+                                          "base (gate.baseline): en rojo avisa por stderr, y con "
+                                          "enforce los new salen hold.")
     q.add_argument("--json", action="store_true", help="salida JSON (una lista de filas)")
     q.set_defaults(func=_guarded(cmd_queue))
 
@@ -1473,7 +1520,8 @@ def register(subparsers) -> None:
                               description="Lee el issue con gh, crea el job e issue.md con los "
                                           "comentarios del autor y del operador, citados. "
                                           "Exige la label de la cola, rechaza las labels de "
-                                          "espera y respeta concurrency.")
+                                          "espera y respeta concurrency. Chequea la base antes (gate.baseline): "
+                                          "en rojo avisa, y con enforce no crea el job (sale 2).")
     s.add_argument("issue", type=int, help="número del issue")
     s.set_defaults(func=_guarded(cmd_start))
 

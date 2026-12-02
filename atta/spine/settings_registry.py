@@ -80,6 +80,11 @@ SETTINGS = (
     _entry("scope.max_files", "int",
            "Archivos cambiados a partir de los cuales el Filtro avisa que el diff es grande "
            "(nunca falla por esto)."),
+    _entry("gate.baseline", "enum",
+           "Qué hace Atta si los checks ya fallan en la base (origin/develop) antes de empezar un "
+           "job: off no chequea, warn avisa en atta queue, atta start y el job pero no frena, "
+           "enforce no empieza jobs nuevos sobre esa base (los que están en curso siguen).",
+           choices=config.BASELINE_MODES),
     _entry("guard.deny_commands", "list",
            "Comandos de despliegue que el guard bloquea (reemplaza la lista de fábrica).",
            default=list(DEFAULT_DENY_COMMANDS)),

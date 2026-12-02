@@ -1,0 +1,373 @@
+"""H3: is the base already red? Run the project's checks on the base commit before spending rounds.
+
+`check(root, cfg, sha)` runs the very same `atta/checks.json` checks as the Filtro (gate's own
+`_run_check`, shells and timeouts) on a clean, temporary, detached worktree of `sha`
+(`git worktree add --detach`), so the job's worktree is never touched. The worktree is removed at
+the end (`git worktree remove --force` + prune; if Windows keeps a file open the leftover is
+cleaned the next time that sha runs, under the same lock).
+
+The result is cached by sha in `<jobs>/.baseline/<sha>.json` (atta/jobs is gitignored): a second
+call with the same sha runs nothing. Two processes asking for the same sha serialize on
+`<jobs>/.baseline/<sha>/.lock` (lock.job_lock) and the second one reads the first one's result.
+A red base is retried once (flaky tests): a pass on the retry is a pass with `attempts: 2`.
+A configuration problem (no checks, missing command or shell, wrong branch) is not a red base:
+the result is `config`, it is never cached and the next call tries again.
+
+Result: {sha, result: pass|fail|config, failed_check, exit_code, timed_out, tail, duration_s,
+attempts, ts, problems (config only), cached (True when read from the cache)}.
+Every run appends an event `{"ts", "event": "baseline", "sha", "result", "duration_s",
+"attempts"}` to `<jobs>/.baseline/events.jsonl`; `atta start` also copies it to the job's
+events.jsonl and keeps `baseline` ({sha, result, failed_check}) in job.json.
+
+Config `gate.baseline`: `off` (nothing runs), `warn` (default: warn, never stop) or `enforce`
+(`atta queue` and `atta start` do not begin new jobs on a red base; jobs in progress go on).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import gate, project
+from .events import append_event
+from .lock import job_lock
+from .store import _replace
+from .timeutil import to_iso, utcnow
+
+MODES = ("off", "warn", "enforce")
+DEFAULT_MODE = "warn"
+BASELINE_DIR = ".baseline"
+EVENT = "baseline"
+LOCK_TIMEOUT_S = 3600.0  # another process may be running a long suite on the same sha
+FETCH_TIMEOUT_S = 120
+TAIL_CHARS = 4000
+PASS, FAIL, CONFIG = "pass", "fail", "config"
+ATTEMPTS = 2
+
+
+def mode_of(cfg: dict | None) -> str:
+    value = ((cfg or {}).get("gate") or {}).get("baseline", DEFAULT_MODE)
+    return value if value in MODES else DEFAULT_MODE
+
+
+def base_dir(root, jobs_dir=None) -> Path:
+    return Path(jobs_dir if jobs_dir is not None else project.jobs_dir(root)) / BASELINE_DIR
+
+
+# ---------------------------------------------------------------- the cache
+
+def _cache_path(base: Path, sha: str) -> Path:
+    return base / f"{sha}.json"
+
+
+def read_cache(base: Path, sha: str) -> dict | None:
+    try:
+        data = json.loads(_cache_path(base, sha).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("result") in (PASS, FAIL) else None
+
+
+def _write_cache(base: Path, sha: str, result: dict) -> None:
+    base.mkdir(parents=True, exist_ok=True)
+    tmp = base / f".{sha}.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+                   newline="\n")
+    _replace(str(tmp), _cache_path(base, sha))
+
+
+def clear(root, sha: str, *, jobs_dir=None) -> bool:
+    """Forget the cached result of `sha`; True when there was one."""
+    try:
+        _cache_path(base_dir(root, jobs_dir), sha).unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+# ---------------------------------------------------------------- git helpers
+
+def resolve_sha(root, cfg: dict, *, fetch: bool = False) -> str | None:
+    """The commit of `origin/<integration_branch>` (after a best-effort `git fetch origin`
+    with `fetch`), or None when it cannot be resolved."""
+    root = Path(root)
+    if fetch:
+        try:
+            subprocess.run(["git", "-C", str(root), "fetch", "-q", "origin"], capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=FETCH_TIMEOUT_S,
+                           env=gate._git_env())
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        proc = gate._git_run(root, "rev-parse", "--verify", "--quiet",
+                             f"origin/{cfg['integration_branch']}^{{commit}}")
+    except gate.GateError:
+        return None
+    sha = gate._sha(proc.stdout)
+    return sha if proc.returncode == 0 and sha else None
+
+
+def _remove_worktree(root: Path, path: Path) -> None:
+    try:
+        gate._git_run(root, "worktree", "remove", "--force", str(path))
+    except gate.GateError:
+        pass
+    for attempt in range(3):
+        if not path.exists():
+            break
+        shutil.rmtree(path, ignore_errors=True)
+        if path.exists() and attempt < 2:
+            time.sleep(0.3)  # Windows: a process may still hold a file open
+    try:
+        gate._git_run(root, "worktree", "prune")
+    except gate.GateError:
+        pass
+
+
+@contextmanager
+def _clean_worktree(root: Path, base: Path, sha: str):
+    """A detached worktree of `sha`, removed on exit (also when the checks raise)."""
+    path = base / f"wt-{sha[:12]}"
+    base.mkdir(parents=True, exist_ok=True)
+    if path.exists():  # an orphan of an earlier run (Windows kept a file open)
+        _remove_worktree(root, path)
+    gate._git_run(root, "worktree", "prune")
+    proc = gate._git_run(root, "worktree", "add", "--detach", str(path), sha)
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", "replace").strip()
+        raise gate.GateError(f"No pude crear el worktree temporal de {sha[:7]}: {err}")
+    try:
+        yield path
+    finally:
+        _remove_worktree(root, path)
+
+
+# ---------------------------------------------------------------- running
+
+def _tail(text: str) -> str:
+    tail = gate._tail(text)
+    return tail[-TAIL_CHARS:]
+
+
+def _attempt(spec: dict, worktree: Path) -> dict | None:
+    """Run every check in order on `worktree`; None when all pass, else the failure."""
+    for chk in spec["checks"]:
+        run = gate._run_check(chk, worktree)
+        if not run.ok:
+            return {"failed_check": run.name, "exit_code": run.exit_code,
+                    "timed_out": run.timed_out, "tail": _tail(run.output)}
+    return None
+
+
+def _event(sha: str, result: dict) -> dict:
+    return {"ts": result["ts"], "event": EVENT, "sha": sha, "result": result["result"],
+            "duration_s": result["duration_s"], "attempts": result["attempts"]}
+
+
+def _config_result(sha: str, problems: list[str]) -> dict:
+    return {"sha": sha, "result": CONFIG, "kind": gate.KIND_CONFIG, "problems": problems,
+            "failed_check": None, "tail": "", "duration_s": 0, "attempts": 0,
+            "ts": to_iso(utcnow())}
+
+
+def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) -> dict:
+    """The baseline result of `sha`: from the cache, or by running the project's checks on a
+    clean temporary worktree (see the module docstring). `refresh` forgets the cache first."""
+    root = Path(root)
+    base = base_dir(root, jobs_dir)
+    if refresh:
+        clear(root, sha, jobs_dir=jobs_dir)
+    cached = read_cache(base, sha)
+    if cached is not None:
+        return {**cached, "cached": True}
+    problems = gate.config_problems(root, cfg)
+    if problems:
+        result = _config_result(sha, problems)
+        append_event(_ensure(base), _event(sha, result))
+        return result
+    lock_dir = _ensure(base / sha)
+    with job_lock(lock_dir, timeout=LOCK_TIMEOUT_S):
+        cached = read_cache(base, sha)  # another process may have finished meanwhile
+        if cached is not None:
+            return {**cached, "cached": True}
+        try:
+            spec = gate.load_checks(root)
+            start = time.monotonic()
+            failure, attempts = None, 0
+            with _clean_worktree(root, base, sha) as worktree:
+                for attempts in range(1, ATTEMPTS + 1):
+                    failure = _attempt(spec, worktree)
+                    if failure is None:
+                        break
+        except gate.GateError as exc:
+            result = _config_result(sha, [str(exc)])
+            append_event(_ensure(base), _event(sha, result))
+            return result
+        result = {"sha": sha, "result": FAIL if failure else PASS,
+                  "failed_check": failure["failed_check"] if failure else None,
+                  "exit_code": failure["exit_code"] if failure else 0,
+                  "timed_out": failure["timed_out"] if failure else False,
+                  "tail": failure["tail"] if failure else "",
+                  "duration_s": round(time.monotonic() - start, 3), "attempts": attempts,
+                  "ts": to_iso(utcnow())}
+        _write_cache(base, sha, result)
+        append_event(base, _event(sha, result))
+        return result
+
+
+def _ensure(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def ensure(root, cfg: dict, *, jobs_dir=None, fetch: bool = True,
+           refresh: bool = False) -> tuple[str, dict] | None:
+    """(sha, result) of the current `origin/<integration>`, or None when `gate.baseline` is off
+    or the sha cannot be resolved (then there is nothing to check)."""
+    if mode_of(cfg) == "off":
+        return None
+    sha = resolve_sha(root, cfg, fetch=fetch)
+    if sha is None:
+        return None
+    return sha, check(root, cfg, sha, jobs_dir=jobs_dir, refresh=refresh)
+
+
+# ---------------------------------------------------------------- messages (Atta's voice)
+
+def _what_failed(result: dict) -> str:
+    name = result.get("failed_check") or "los checks"
+    if result.get("timed_out"):
+        return f"`{name}` superó el tiempo límite"
+    return f"falla `{name}`" + (f" (exit {result['exit_code']})"
+                                if result.get("exit_code") is not None else "")
+
+
+def _where(cfg: dict, sha: str) -> str:
+    return f"origin/{cfg['integration_branch']} ({sha[:7]})"
+
+
+def red_text(cfg: dict, sha: str, result: dict) -> str:
+    return f"la base {_where(cfg, sha)} está en rojo: {_what_failed(result)}"
+
+
+def warning(cfg: dict, sha: str, result: dict) -> str | None:
+    """The «Aviso:» line for a result in `warn` mode (also used by enforce for config), or None."""
+    if result["result"] == FAIL:
+        return (f"Aviso: {red_text(cfg, sha, result)}. El job sigue, pero sus rondas pueden "
+                "gastarse en un fallo que no es suyo.")
+    if result["result"] == CONFIG:
+        problem = (result.get("problems") or ["configuración incompleta"])[0]
+        return (f"Aviso: no pude chequear la base {_where(cfg, sha)}: {problem} "
+                "(esto no cuenta como base en rojo).")
+    return None
+
+
+def refusal(cfg: dict, sha: str, result: dict) -> str:
+    """Why `enforce` does not start a new job on a red base, and how to go on."""
+    return (f"{red_text(cfg, sha, result)}. Con gate.baseline en enforce Atta no empieza jobs "
+            f"nuevos sobre ella; los que ya están en curso siguen. Deja {cfg['integration_branch']} "
+            "en verde y corre `atta baseline --refresh` (o espera un commit nuevo).")
+
+
+def summary(sha: str, result: dict) -> dict:
+    return {"sha": sha, "result": result["result"], "failed_check": result.get("failed_check")}
+
+
+def record_job(jobs, jid: str, sha: str, result: dict) -> None:
+    """Event `baseline` in the job's events.jsonl and `baseline` in job.json."""
+    event = {**_event(sha, {**result, "ts": to_iso(utcnow())}), "job": jid}
+    event["cached"] = bool(result.get("cached"))
+    append_event(jobs.job_dir(jid), event)
+    with job_lock(jobs.job_dir(jid)):
+        job = jobs.load(jid)
+        job["baseline"] = summary(sha, result)
+        jobs.save(job)
+
+
+# ---------------------------------------------------------------- doctor and CLI
+
+def describe(root, cfg: dict, *, jobs_dir=None) -> tuple[str, str]:
+    """("ok"|"warn", text) for `atta doctor`: the mode and the cached result of the current
+    origin/<integration> sha. Never runs the checks and never touches the network."""
+    mode = mode_of(cfg)
+    if mode == "off":
+        return "ok", "gate.baseline: off (Atta no chequea la base antes de trabajar)"
+    where = f"origin/{cfg['integration_branch']}"
+    sha = resolve_sha(root, cfg)
+    cached = read_cache(base_dir(root, jobs_dir), sha) if sha else None
+    head = f"gate.baseline: {mode}"
+    if sha is None:
+        return "ok", f"{head} (sin {where} local: aún no hay base que chequear)"
+    if cached is None:
+        return "ok", f"{head} ({where} {sha[:7]} sin chequear; corre atta baseline)"
+    if cached["result"] == PASS:
+        return "ok", f"{head} ({where} {sha[:7]} en verde)"
+    return "warn", f"{head} ({where} {sha[:7]} en rojo: {_what_failed(cached)})"
+
+
+def _verdict_line(cfg: dict, sha: str, result: dict) -> str:
+    where = _where(cfg, sha)
+    if result["result"] == PASS:
+        extra = " (pasó al reintento: puede haber tests inestables)" if result["attempts"] > 1 \
+            else ""
+        return (f"La base {where} está en verde: los checks pasaron en {result['duration_s']:g} s"
+                f"{extra}.")
+    return f"La base {where} está en rojo: {_what_failed(result)} ({result['attempts']} intentos)."
+
+
+def cmd_baseline(args, cfg, jobs) -> int:
+    """`atta baseline [--refresh | --clear]`: the cached result for the current base."""
+    if mode_of(cfg) == "off":
+        print("gate.baseline está en off: Atta no chequea la base antes de trabajar.")
+        return 0
+    jobs_dir = jobs.root
+    sha = resolve_sha(args.root, cfg, fetch=args.refresh)
+    if sha is None:
+        print(f"No encontré origin/{cfg['integration_branch']}: no hay base que chequear.",
+              file=sys.stderr)
+        return 2
+    if args.clear:
+        gone = clear(args.root, sha, jobs_dir=jobs_dir)
+        print(f"Olvidé el resultado de la base {_where(cfg, sha)}: el próximo job la vuelve a "
+              "chequear." if gone else
+              f"La base {_where(cfg, sha)} no tenía resultado guardado.")
+        return 0
+    if args.refresh:
+        result = check(args.root, cfg, sha, jobs_dir=jobs_dir, refresh=True)
+    else:
+        result = read_cache(base_dir(args.root, jobs_dir), sha)
+        if result is None:
+            print(f"La base {_where(cfg, sha)} aún no se chequeó; "
+                  "corre `atta baseline --refresh`.")
+            return 0
+    if result["result"] == CONFIG:
+        print(warning(cfg, sha, result), file=sys.stderr)
+        return 2
+    print(_verdict_line(cfg, sha, result))
+    if result["result"] == FAIL and result.get("tail"):
+        print(result["tail"])
+    return 0 if result["result"] == PASS else 1
+
+
+def register(subparsers) -> None:
+    p = subparsers.add_parser(
+        "baseline", help="Resultado de los checks sobre la base (origin/develop).",
+        description="Muestra el resultado guardado de los checks sobre el commit de "
+                    "origin/<integración>, la base de los jobs nuevos. Con --refresh vuelve a "
+                    "correrlos (worktree temporal, un reintento si fallan) y guarda el "
+                    "resultado; con --clear lo olvida. La clave gate.baseline (off, warn o "
+                    "enforce) decide qué hace Atta con una base en rojo.",
+        epilog="Códigos de salida: 0 base en verde o sin chequear, 1 base en rojo, 2 no se pudo "
+               "chequear (configuración o sin origin).")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--refresh", action="store_true",
+                      help="vuelve a correr los checks sobre la base ahora")
+    mode.add_argument("--clear", action="store_true",
+                      help="olvida el resultado guardado de la base actual")
+    p.set_defaults(func=cmd_baseline)

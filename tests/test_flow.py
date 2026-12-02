@@ -474,7 +474,8 @@ class RefreshTests(FlowBase):
         self.assertEqual(out, f"issue.md de {JID} actualizado desde el issue #12.\n")
         self.assertIn("> CSV separado por ;", self.issue_path.read_text(encoding="utf-8"))
         self.assertEqual(self.job()["stage"], "intake")
-        self.assertEqual(len(read_events(self.store.job_dir(JID))), 0)
+        self.assertEqual([e for e in read_events(self.store.job_dir(JID))
+                          if e.get("event") != "baseline"], [])
         self.assertEqual(self.gh_by("issue", "edit"), [])
 
     def assert_refused(self, err_text):
