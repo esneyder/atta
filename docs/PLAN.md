@@ -263,7 +263,7 @@ Queda **documentado para revisar**.
 Prioridad sugerida: ~~H3~~ (hecho) + P1 (pendiente, hasta tener datos) → H1 → H2 y H4 → H5 en F6 → H6, H7, H8. Para F5, leer la sección *Harness
 Design Breakdowns* del curso sobre Pi antes de escribir `PiRunner`.
 
-### 6.7 Jobs abandonados (backlog A1-A2, a revisar)
+### 6.7 Jobs abandonados y conductor autónomo (backlog A1-A3, **prioridad siguiente**)
 
 Sale de la corrida de F4.x y H3 en el sandbox (dic-2026): los jobs #41 y #43 quedaron en `build` más de
 10 horas con la Cortadora lanzada (`pending_agent`) y sin respuesta guardada, mientras #42 y #44 se
@@ -275,6 +275,9 @@ ese `atta next`. Si la sesión termina con agentes en curso, nada avisa.
 |---|---|---|---|
 | A1 | Un job sin avance por encima del límite de su etapa no se ve sin correr `atta next` | `atta status`, `atta queue`, el tablero y `atta doctor` marcan «sin avance hace X (límite Y)» leyendo `stage_since`, `pending_agent` y `stage_timeouts_s`, sin escribir nada; el mensaje dice cómo retomarlo (`/atta run`) | Script |
 | A2 | `/atta run` puede terminar con agentes lanzados sin respuesta (por ejemplo, al avisar que hay PR esperando el merge) | El skill no cierra el recorrido mientras `atta next` informe un agente pendiente de esta sesión; al cerrar, lista los jobs que quedan en curso y cómo retomarlos | Prompt + script |
+| A3 | **Atta depende de que una persona tenga abierta una sesión y llame `/atta run`**: si la sesión termina, la fábrica se detiene. Decisión del usuario: «debemos implementar el proceso que se quede trabajando atta solo y no toque estar todo el cliente llamando atta run, eso no tiene sentido» | **Conductor autónomo** `atta work`: un proceso de la espina (sin LLM orquestador) que repite `atta queue` → `atta start` → `atta next` y ejecuta cada acción: lanza cada rol con Claude Code sin sesión interactiva (`claude -p --agent <rol> --model <modelo>` en el worktree del job, verificado en Claude Code 2.1.334), guarda el artefacto con `atta save-artifact`, avanza, aplica los límites por etapa y los reintentos, detecta merges humanos y toma issues nuevos de la cola cada N minutos. Adelanta la parte de F7 («conductor sin LLM») sobre Claude Code y baja el costo del orquestador (G8). `/atta run` queda para correrlo a mano | Script |
+
+**Prioridad:** A3 es lo siguiente a implementar, después de la corrida en curso de F4.x y H3 en el sandbox; A1 entra con A3 (el conductor y `atta status` comparten la detección de jobs sin avance); A2 deja de ser necesario si el conductor es el camino principal.
 
 ## 7. Decisiones
 
