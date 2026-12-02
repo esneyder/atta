@@ -326,7 +326,9 @@ def spawn_background(root, cfg: dict, sha: str, *, jobs_dir=None) -> None:
     package_root = str(Path(__file__).resolve().parents[2])
     boot = (f"import sys; sys.path.insert(0, {package_root!r}); "
             "from atta.spine import baseline; sys.exit(baseline.main())")
-    argv = [sys.executable, "-c", boot, "--root", str(root), "--sha", sha, "--base", str(base)]
+    # -I: the project root (the child's cwd) must not shadow the stdlib or atta; the checks still
+    # get the caller's environment, because the child passes os.environ through unchanged.
+    argv = [sys.executable, "-I", "-c", boot, "--root", str(root), "--sha", sha, "--base", str(base)]
     try:
         with open(base / f"{sha}.log", "ab") as log:
             subprocess.Popen(argv, cwd=str(root), stdin=subprocess.DEVNULL, stdout=log,
@@ -475,7 +477,10 @@ def backfill(jobs, *, jobs_dir=None) -> None:
             continue
         cached = read_cache(base, sha)
         if cached is not None:
-            record_job(jobs, jid, sha, {**cached, "cached": True})
+            try:
+                record_job(jobs, jid, sha, {**cached, "cached": True})
+            except (LockTimeout, OSError):
+                continue  # another process holds the job; the next queue/status records it
 
 
 # ---------------------------------------------------------------- doctor and CLI

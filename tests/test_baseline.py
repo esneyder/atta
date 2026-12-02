@@ -528,6 +528,14 @@ class JobStartedWhilePending(BaselineBase):
         self.assertEqual(self.job()["baseline"]["result"], "pass")
         self.assertNotIn("baseline", self.store.load(other["id"]))
 
+    def test_a_held_job_lock_skips_the_backfill_instead_of_failing(self):
+        self.run_cmd("start", "12", cfg=cfg_with("warn"))
+        self.set_plan(3, 3)
+        self.check()
+        with mock.patch.object(baseline, "record_job", side_effect=baseline.LockTimeout("x")):
+            baseline.backfill(self.store, jobs_dir=self.jobs_dir)
+        self.assertNotIn("baseline", self.job())
+
     def test_merged_and_rejected_jobs_are_not_backfilled(self):
         self.run_cmd("start", "12", cfg=cfg_with("warn"))
         self.set_job(stage="merged")
