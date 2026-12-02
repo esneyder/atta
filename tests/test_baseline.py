@@ -15,9 +15,10 @@ from unittest import mock
 import support  # noqa: F401
 from test_flow import FlowBase, JID, SHELL, PY, git, write
 
-from atta.spine import baseline, cli, config, doctor, gate
+from atta.spine import baseline, cli, config, doctor, gate, flow, lock
 from atta.spine.events import read_events
 
+REAL_SPAWN = baseline.spawn_background if hasattr(baseline, "spawn_background") else None
 MARK = "BOOM-DE-LA-BASE"
 
 
@@ -179,7 +180,12 @@ class RedBaseFlow(BaselineBase):
     def job_ids(self):
         return self.store.list_ids()
 
+    def prime(self):
+        """The result a background run would have left in the cache (red: two failures)."""
+        self.assertEqual(self.check()["result"], "fail")
+
     def test_warn_start_continues_with_a_warning_and_records_it_in_the_job(self):
+        self.prime()
         code, out, err = self.run_cmd("start", "12", cfg=cfg_with("warn"))
         self.assertEqual((code, out), (0, f"{JID}\n"))
         self.assertEqual(err, f"Aviso: {self.red}. El job sigue, pero sus rondas pueden "
@@ -188,15 +194,17 @@ class RedBaseFlow(BaselineBase):
         self.assertEqual(self.job()["baseline"],
                          {"sha": self.sha, "result": "fail", "failed_check": "tests"})
         (event,) = [e for e in read_events(self.store.job_dir(JID)) if e["event"] == "baseline"]
-        self.assertEqual((event["sha"], event["result"], event["attempts"], event["job"]),
-                         (self.sha, "fail", 2, JID))
+        self.assertEqual((event["sha"], event["result"], event["attempts"], event["job"],
+                          event["cached"]), (self.sha, "fail", 2, JID, True))
 
     def test_default_mode_is_warn(self):
+        self.prime()
         code, out, err = self.run_cmd("start", "12")  # self.cfg is with_defaults({})
         self.assertEqual((code, out), (0, f"{JID}\n"))
         self.assertTrue(err.startswith("Aviso: la base origin/develop"), err)
 
     def test_status_shows_a_line_for_a_job_on_a_red_base(self):
+        self.prime()
         self.run_cmd("start", "12", cfg=cfg_with("warn"))
         code, out, err = self.cli_status()
         self.assertEqual((code, err), (0, ""))
@@ -214,6 +222,7 @@ class RedBaseFlow(BaselineBase):
         return code, out.getvalue(), err.getvalue()
 
     def test_warn_queue_keeps_the_rows_and_warns_on_stderr(self):
+        self.prime()
         code, out, err = self.run_cmd("queue", "--json", cfg=cfg_with("warn"))
         rows = json.loads(out)
         self.assertEqual((code, [r["action"] for r in rows]), (0, ["new"]))
@@ -248,6 +257,7 @@ class RedBaseFlow(BaselineBase):
         self.assertEqual(self.runs(), [], "sin filas new no se chequea la base")
 
     def test_the_second_start_reuses_the_cached_result(self):
+        self.prime()
         self.run_cmd("start", "12", cfg=cfg_with("warn"))
         runs = len(self.runs())
         self.run_cmd("queue", cfg=cfg_with("warn"))
@@ -265,6 +275,7 @@ class RedBaseFlow(BaselineBase):
         self.run_cmd("start", "12", cfg=cfg_with("enforce"))
         self.set_plan()  # develop is green again
         self.push_to_develop("src/arreglo.py", "ok = True\n")
+        git(self.root, "fetch", "-q", "origin")  # queue and start use the local ref
         code, out, err = self.run_cmd("start", "12", cfg=cfg_with("enforce"))
         self.assertEqual((code, out, err), (0, f"{JID}\n", ""))
 
@@ -354,6 +365,266 @@ class CommandTests(BaselineBase):
         self.assertEqual(code, 0)
         for word in ("--refresh", "--clear", "gate.baseline"):
             self.assertIn(word, out.getvalue())
+
+
+# ---------------------------------------------------------------- L3: warn in the background
+
+class WarnBackgroundTests(BaselineBase):
+    """`warn` never waits for the checks: no cache → a detached process computes it."""
+
+    def setUp(self):
+        super().setUp()
+        self.spawn = mock.patch.object(baseline, "spawn_background", create=True)
+        self.spawn_mock = self.spawn.start()
+        self.addCleanup(self.spawn.stop)
+
+    def test_without_a_cache_start_returns_at_once_with_no_warning_and_spawns_once(self):
+        code, out, err = self.run_cmd("start", "12", cfg=cfg_with("warn"))
+        self.assertEqual((code, out, err), (0, f"{JID}\n", ""))
+        self.assertEqual(self.runs(), [], "ni un check dentro de queue/start")
+        self.spawn_mock.assert_called_once()
+        self.assertEqual(self.spawn_mock.call_args.args[2], self.sha)
+        self.assertNotIn("baseline", self.job())
+
+    def test_queue_in_warn_also_spawns_and_keeps_its_rows(self):
+        code, out, err = self.run_cmd("queue", "--json", cfg=cfg_with("warn"))
+        self.assertEqual((code, err, [r["action"] for r in json.loads(out)]),
+                         (0, "", ["new"]))
+        self.spawn_mock.assert_called_once()
+        self.assertEqual(self.runs(), [])
+
+    def test_ensure_says_pending_and_a_cached_red_warns_without_spawning(self):
+        got = baseline.ensure(self.root, cfg_with("warn"), jobs_dir=self.jobs_dir)
+        self.assertEqual((got[0], got[1]["result"]), (self.sha, "pending"))
+        self.set_plan(3, 3)
+        self.check()
+        self.spawn_mock.reset_mock()
+        code, out, err = self.run_cmd("queue", "--json", cfg=cfg_with("warn"))
+        self.assertTrue(err.startswith("Aviso: la base origin/develop"), err)
+        self.spawn_mock.assert_not_called()
+
+    def test_no_second_run_while_one_holds_the_lock(self):
+        lock_dir = self.jobs_dir / ".baseline" / self.sha
+        lock_dir.mkdir(parents=True)
+        with lock.job_lock(lock_dir):
+            got = baseline.ensure(self.root, cfg_with("warn"), jobs_dir=self.jobs_dir)
+        self.assertEqual(got[1]["result"], "pending")
+        self.spawn_mock.assert_not_called()
+
+    def test_a_fresh_marker_blocks_a_second_spawn_and_a_stale_one_does_not(self):
+        base = self.jobs_dir / ".baseline"
+        base.mkdir(parents=True)
+        marker = base / f"{self.sha}.running"
+        marker.write_text("1\n", encoding="utf-8")
+        baseline.ensure(self.root, cfg_with("warn"), jobs_dir=self.jobs_dir)
+        self.spawn_mock.assert_not_called()
+        import os
+        os.utime(marker, (1, 1))
+        baseline.ensure(self.root, cfg_with("warn"), jobs_dir=self.jobs_dir)
+        self.spawn_mock.assert_called_once()
+
+    def test_off_and_enforce_never_spawn(self):
+        self.assertIsNone(baseline.ensure(self.root, cfg_with("off"), jobs_dir=self.jobs_dir))
+        got = baseline.ensure(self.root, cfg_with("enforce"), jobs_dir=self.jobs_dir)
+        self.assertEqual(got[1]["result"], "pass")  # enforce waits inline
+        self.spawn_mock.assert_not_called()
+        self.assertEqual(len(self.runs()), 1)
+
+
+@unittest.skipIf(REAL_SPAWN is None, "sin spawn_background")
+class RealSpawnTests(BaselineBase):
+    def test_a_detached_process_computes_and_caches_the_base_and_leaves_a_log(self):
+        import time
+        cfg = cfg_with("warn")
+        got = baseline.ensure(self.root, cfg, jobs_dir=self.jobs_dir)
+        self.assertEqual(got[1]["result"], "pending")  # returned without the result
+        # (the FlowBase double inline-spawns; here we use the real one explicitly)
+        with mock.patch.object(baseline, "spawn_background", REAL_SPAWN):
+            self.check_cache_gone()
+            REAL_SPAWN(self.root, cfg, self.sha, jobs_dir=self.jobs_dir)
+        deadline = time.monotonic() + 60
+        marker = self.jobs_dir / ".baseline" / f"{self.sha}.running"
+        while time.monotonic() < deadline and (not self.cache_file().exists()
+                                               or marker.exists()):
+            time.sleep(0.1)
+        self.assertTrue(self.cache_file().exists())
+        self.assertFalse(marker.exists())
+        self.assertEqual(json.loads(self.cache_file().read_text())["result"], "pass")
+        log = self.jobs_dir / ".baseline" / f"{self.sha}.log"
+        self.assertTrue(log.is_file())
+        self.assertEqual(self.worktrees().__len__(), 1)
+
+    def check_cache_gone(self):
+        # the double of FlowBase already computed it inline: forget it for the real run
+        baseline.clear(self.root, self.sha, jobs_dir=self.jobs_dir)
+        self.counter.unlink(missing_ok=True)
+
+
+class EnforceWaitTests(BaselineBase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(baseline, "LOCK_TIMEOUT_S", 0.2)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.lock_dir = self.jobs_dir / ".baseline" / self.sha
+        self.lock_dir.mkdir(parents=True)
+        self.where = f"origin/develop ({self.sha[:7]})"
+
+    def test_enforce_start_fails_closed_when_the_check_is_still_running(self):
+        with lock.job_lock(self.lock_dir):
+            code, out, err = self.run_cmd("start", "12", cfg=cfg_with("enforce"))
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err, (
+            f"El issue #12 espera: el chequeo de la base {self.where} sigue corriendo en otro "
+            "proceso. Con gate.baseline en enforce Atta no empieza jobs nuevos hasta tener el "
+            "resultado; intenta de nuevo en unos minutos.\n"))
+        self.assertEqual(self.store.list_ids(), [])
+
+    def test_enforce_queue_holds_new_rows_when_the_check_is_still_running(self):
+        with lock.job_lock(self.lock_dir):
+            code, out, err = self.run_cmd("queue", "--json", cfg=cfg_with("enforce"))
+        (row,) = json.loads(out)
+        self.assertEqual((code, err, row["action"]), (0, "", "hold"))
+        self.assertEqual(row["reason"], (
+            f"el chequeo de la base {self.where} sigue corriendo en otro proceso; con "
+            "gate.baseline en enforce no empiezan jobs nuevos hasta tener el resultado."))
+
+
+class EnforceMixedQueue(BaselineBase):
+    def test_only_new_rows_are_held_and_the_job_in_progress_keeps_resume(self):
+        from test_flow import issue
+        st = self.state()
+        st["issues"] = {"12": issue(12, "Agregar exportación a CSV"),
+                        "13": issue(13, "Tarea en curso")}
+        self.write_state(st)
+        job = self.store.create(13, "Tarea en curso", None, self.cfg)
+        self.set_job(job["id"], stage="build")
+        self.set_plan(*[3] * 10)
+        code, out, err = self.run_cmd("queue", "--json", cfg=cfg_with("enforce"))
+        rows = {r["issue"]: r for r in json.loads(out)}
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((rows[12]["action"], rows[13]["action"], rows[13]["stage"]),
+                         ("hold", "resume", "build"))
+        self.assertEqual(rows[13]["reason"], "en curso en la etapa build.")
+        self.assertIn("está en rojo", rows[12]["reason"])
+
+
+class StatusTests(BaselineBase):
+    def test_the_red_base_line_is_only_for_jobs_not_yet_merged_or_rejected(self):
+        for number, stage in ((20, "build"), (21, "merged"), (22, "rejected")):
+            job = self.store.create(number, f"Tarea {number}", None, self.cfg)
+            self.set_job(job["id"], stage=stage,
+                         baseline={"sha": self.sha, "result": "fail", "failed_check": "tests"})
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(["--project", str(self.root), "--jobs-dir", str(self.jobs_dir), "status"])
+        avisos = [l for l in out.getvalue().splitlines() if l.startswith("Aviso:")]
+        self.assertEqual(len(avisos), 1, avisos)
+        self.assertIn("20-tarea-20", avisos[0])
+
+
+# ---------------------------------------------------------------- B1 and robustness
+
+class OrphanTests(BaselineBase):
+    def add_old_worktree(self):
+        old = self.sha
+        self.push_to_develop("src/nuevo.py", "x = 1\n")
+        git(self.root, "fetch", "-q", "origin")
+        self.sha = self.origin_sha("develop")
+        orphan = self.jobs_dir / ".baseline" / f"wt-{old[:12]}"
+        orphan.parent.mkdir(parents=True, exist_ok=True)
+        git(self.root, "worktree", "add", "--detach", str(orphan), old)
+        return old, orphan
+
+    def test_an_orphan_worktree_of_an_older_sha_is_cleaned(self):
+        old, orphan = self.add_old_worktree()
+        self.assertEqual(self.check()["result"], "pass")
+        self.assertFalse(orphan.exists())
+        self.assertEqual(len(self.worktrees()), 1, self.worktrees())
+
+    def test_an_orphan_whose_sha_lock_is_held_is_left_alone(self):
+        old, orphan = self.add_old_worktree()
+        lock_dir = self.jobs_dir / ".baseline" / old
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        with lock.job_lock(lock_dir):
+            self.assertEqual(self.check()["result"], "pass")
+        self.assertTrue(orphan.exists())
+
+    def test_the_worktree_is_removed_when_a_check_raises(self):
+        with mock.patch.object(gate, "_run_check", side_effect=RuntimeError("explotó")):
+            with self.assertRaises(RuntimeError):
+                self.check()
+        self.assertEqual(len(self.worktrees()), 1, self.worktrees())
+        self.assertFalse((self.jobs_dir / ".baseline" / f"wt-{self.sha[:12]}").exists())
+        self.assertFalse(self.cache_file().exists())
+
+    def test_a_launch_error_is_a_config_result_and_leaves_no_worktree(self):
+        with mock.patch.object(gate, "_run_check", side_effect=gate.GateError("sin shell")):
+            result = self.check()
+        self.assertEqual((result["result"], result["problems"]), ("config", ["sin shell"]))
+        self.assertEqual(len(self.worktrees()), 1, self.worktrees())
+
+    def test_a_timeout_is_red_after_two_attempts_and_leaves_no_worktree(self):
+        self.set_checks([{"name": "lento", "timeout_s": 1, "shell": SHELL,
+                          "run": f'{PY} -c "import time; time.sleep(30)"'}])
+        result = self.check()
+        self.assertEqual((result["result"], result["attempts"], result["failed_check"],
+                          result["timed_out"]), ("fail", 2, "lento", True))
+        self.assertEqual(len(self.worktrees()), 1, self.worktrees())
+        self.assertIn("superó el tiempo límite", baseline.red_text(self.cfg, self.sha, result))
+
+    def test_two_real_processes_on_the_same_sha_run_the_checks_once(self):
+        code = ("import sys, json\n"
+                "from atta.spine import baseline, config\n"
+                "r = baseline.check(sys.argv[1], config.with_defaults({}), sys.argv[2], "
+                "jobs_dir=sys.argv[3])\n"
+                "print(r['result'])\n")
+        env = {**__import__("os").environ, "SLOW": "1",
+               "PYTHONPATH": str(support.REPO_ROOT)}
+        procs = [subprocess.Popen([sys.executable, "-c", code, str(self.root), self.sha,
+                                   str(self.jobs_dir)], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, env=env)
+                 for _ in range(2)]
+        outs = [p.communicate(timeout=120) for p in procs]
+        self.assertEqual([(p.returncode, o[0].strip()) for p, o in zip(procs, outs)],
+                         [(0, "pass"), (0, "pass")], outs)
+        self.assertEqual(len(self.runs()), 1)
+
+
+class ConfigEventTests(BaselineBase):
+    def bad(self, command):
+        self.set_checks([{"name": "tests", "run": command, "shell": SHELL}])
+
+    def test_the_config_event_is_appended_once_per_sha_and_problem(self):
+        self.bad("comando-que-no-existe-h3")
+        for _ in range(3):
+            self.assertEqual(self.check()["result"], "config")
+        events = read_events(self.jobs_dir / ".baseline")
+        self.assertEqual([e["result"] for e in events], ["config"])
+        self.bad("otro-comando-que-no-existe-h3")
+        self.check()
+        self.assertEqual(len(read_events(self.jobs_dir / ".baseline")), 2)
+
+
+class FetchTests(BaselineBase):
+    def test_queue_and_start_use_the_local_origin_ref_without_fetching(self):
+        local = git(self.root, "rev-parse", "origin/develop")
+        self.push_to_develop("src/otro.py", "y = 2\n")  # origin moves, root has not fetched
+        self.assertNotEqual(self.origin_sha("develop"), local)
+        self.run_cmd("start", "12", cfg=cfg_with("enforce"))
+        (event,) = [e for e in read_events(self.store.job_dir(JID)) if e["event"] == "baseline"]
+        self.assertEqual(event["sha"], local)
+
+    def test_refresh_fetches_with_a_short_timeout_and_warns_when_the_fetch_fails(self):
+        self.assertEqual(baseline.FETCH_TIMEOUT_S, 30)
+        with mock.patch.object(baseline, "fetch_origin", return_value="sin red", create=True):
+            code, out, err = CommandTests.run_cmd(self, "baseline", "--refresh",
+                                                  cfg=cfg_with("warn"))
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "Aviso: no pude hacer fetch de origin (sin red); uso la "
+                              "referencia origin/develop que ya tenía.\n")
 
 
 class DoctorLineTests(BaselineBase):

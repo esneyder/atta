@@ -189,9 +189,9 @@ def cmd_status(args, cfg, jobs: store.JobStore) -> int:
     if getattr(args, "models", False):
         models = {j["id"]: _models_used(jobs.job_dir(j["id"])) for j in listed}
     print("\n".join(_table(listed, models)))
-    for j in listed:  # H3: a job that started on a red base says so (the Filtro may not be its fault)
+    for j in listed:  # H3: a job still running that started on a red base says so
         base = j.get("baseline")
-        if isinstance(base, dict) and base.get("result") == "fail":
+        if j["stage"] not in machine.TERMINAL and isinstance(base, dict) and base.get("result") == "fail":
             print(f"Aviso: {j['id']} empezó sobre una base en rojo ({str(base.get('sha'))[:7]}: "
                   f"falla `{base.get('failed_check') or 'los checks'}`).")
     return OK

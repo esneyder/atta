@@ -31,12 +31,12 @@ import shutil
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import gate, project
-from .events import append_event
-from .lock import job_lock
+from .events import append_event, read_events
+from .lock import LockTimeout, job_lock
 from .store import _replace
 from .timeutil import to_iso, utcnow
 
@@ -45,9 +45,11 @@ DEFAULT_MODE = "warn"
 BASELINE_DIR = ".baseline"
 EVENT = "baseline"
 LOCK_TIMEOUT_S = 3600.0  # another process may be running a long suite on the same sha
-FETCH_TIMEOUT_S = 120
+FETCH_TIMEOUT_S = 30
+MARKER_FRESH_S = 30  # a `.running` marker younger than this means a background run was just spawned
 TAIL_CHARS = 4000
 PASS, FAIL, CONFIG = "pass", "fail", "config"
+PENDING, BUSY = "pending", "busy"  # not results: the check is running elsewhere
 ATTEMPTS = 2
 
 
@@ -93,19 +95,28 @@ def clear(root, sha: str, *, jobs_dir=None) -> bool:
 
 # ---------------------------------------------------------------- git helpers
 
-def resolve_sha(root, cfg: dict, *, fetch: bool = False) -> str | None:
-    """The commit of `origin/<integration_branch>` (after a best-effort `git fetch origin`
-    with `fetch`), or None when it cannot be resolved."""
-    root = Path(root)
-    if fetch:
-        try:
-            subprocess.run(["git", "-C", str(root), "fetch", "-q", "origin"], capture_output=True,
-                           stdin=subprocess.DEVNULL, timeout=FETCH_TIMEOUT_S,
-                           env=gate._git_env())
-        except (OSError, subprocess.SubprocessError):
-            pass
+def fetch_origin(root) -> str | None:
+    """Best-effort `git fetch origin` (FETCH_TIMEOUT_S); None on success, else why it failed.
+    Only `atta baseline --refresh` fetches: queue and start never did, they use the local ref."""
     try:
-        proc = gate._git_run(root, "rev-parse", "--verify", "--quiet",
+        proc = subprocess.run(["git", "-C", str(root), "fetch", "-q", "origin"],
+                              capture_output=True, stdin=subprocess.DEVNULL,
+                              timeout=FETCH_TIMEOUT_S, env=gate._git_env())
+    except subprocess.TimeoutExpired:
+        return f"pasaron {FETCH_TIMEOUT_S} s"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc)
+    if proc.returncode != 0:
+        lines = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+        return lines[-1] if lines else "git fetch falló"
+    return None
+
+
+def resolve_sha(root, cfg: dict) -> str | None:
+    """The commit of the local ref `origin/<integration_branch>`, or None when it does not
+    exist. Never fetches."""
+    try:
+        proc = gate._git_run(Path(root), "rev-parse", "--verify", "--quiet",
                              f"origin/{cfg['integration_branch']}^{{commit}}")
     except gate.GateError:
         return None
@@ -128,6 +139,27 @@ def _remove_worktree(root: Path, path: Path) -> None:
         gate._git_run(root, "worktree", "prune")
     except gate.GateError:
         pass
+
+
+def sweep_orphans(root: Path, base: Path) -> None:
+    """B1: remove every `wt-*` worktree under `base` whose per-sha lock is not held (what a
+    killed run, or Windows keeping a file open, left behind), whatever its sha."""
+    try:
+        entries = sorted(p for p in base.iterdir() if p.is_dir())
+    except OSError:
+        return
+    for wt in (p for p in entries if p.name.startswith("wt-")):
+        suffix = wt.name[3:]
+        locks = [d for d in entries if not d.name.startswith("wt-") and d.name.startswith(suffix)]
+        try:
+            with ExitStack() as stack:
+                for d in locks:
+                    stack.enter_context(job_lock(d, timeout=0))
+                _remove_worktree(root, wt)
+        except LockTimeout:
+            continue  # a run on that sha is alive: not an orphan
+        except OSError:
+            continue
 
 
 @contextmanager
@@ -170,10 +202,19 @@ def _event(sha: str, result: dict) -> dict:
             "duration_s": result["duration_s"], "attempts": result["attempts"]}
 
 
-def _config_result(sha: str, problems: list[str]) -> dict:
-    return {"sha": sha, "result": CONFIG, "kind": gate.KIND_CONFIG, "problems": problems,
-            "failed_check": None, "tail": "", "duration_s": 0, "attempts": 0,
-            "ts": to_iso(utcnow())}
+def _config_result(base: Path, sha: str, problems: list[str]) -> dict:
+    """A `config` result (never cached). Its event is appended once per sha and problem."""
+    result = {"sha": sha, "result": CONFIG, "kind": gate.KIND_CONFIG, "problems": problems,
+              "failed_check": None, "tail": "", "duration_s": 0, "attempts": 0,
+              "ts": to_iso(utcnow())}
+    try:
+        seen = any(e.get("sha") == sha and e.get("result") == CONFIG
+                   and e.get("problem") == problems[0] for e in read_events(base))
+    except (OSError, ValueError):
+        seen = False
+    if not seen:
+        append_event(_ensure(base), {**_event(sha, result), "problem": problems[0]})
+    return result
 
 
 def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) -> dict:
@@ -188,9 +229,8 @@ def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) ->
         return {**cached, "cached": True}
     problems = gate.config_problems(root, cfg)
     if problems:
-        result = _config_result(sha, problems)
-        append_event(_ensure(base), _event(sha, result))
-        return result
+        return _config_result(base, sha, problems)
+    sweep_orphans(root, base)
     lock_dir = _ensure(base / sha)
     with job_lock(lock_dir, timeout=LOCK_TIMEOUT_S):
         cached = read_cache(base, sha)  # another process may have finished meanwhile
@@ -206,9 +246,7 @@ def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) ->
                     if failure is None:
                         break
         except gate.GateError as exc:
-            result = _config_result(sha, [str(exc)])
-            append_event(_ensure(base), _event(sha, result))
-            return result
+            return _config_result(base, sha, [str(exc)])
         result = {"sha": sha, "result": FAIL if failure else PASS,
                   "failed_check": failure["failed_check"] if failure else None,
                   "exit_code": failure["exit_code"] if failure else 0,
@@ -226,16 +264,98 @@ def _ensure(path: Path) -> Path:
     return path
 
 
-def ensure(root, cfg: dict, *, jobs_dir=None, fetch: bool = True,
-           refresh: bool = False) -> tuple[str, dict] | None:
-    """(sha, result) of the current `origin/<integration>`, or None when `gate.baseline` is off
-    or the sha cannot be resolved (then there is nothing to check)."""
-    if mode_of(cfg) == "off":
+def _running(base: Path, sha: str) -> bool:
+    """True when a run for `sha` is alive or was spawned a moment ago (no second one then)."""
+    try:
+        if time.time() - (base / f"{sha}.running").stat().st_mtime < MARKER_FRESH_S:
+            return True
+    except OSError:
+        pass
+    if (base / sha).is_dir():
+        try:
+            with job_lock(base / sha, timeout=0):
+                return False
+        except LockTimeout:
+            return True
+    return False
+
+
+def spawn_background(root, cfg: dict, sha: str, *, jobs_dir=None) -> None:
+    """Start `python -m atta.spine.baseline` detached (new session; on Windows a new process
+    group, detached and without a console) so queue and start never wait for the checks. Its
+    output goes to `<jobs>/.baseline/<sha>.log`; a `<sha>.running` marker covers the instant
+    before it takes the lock. If the spawn fails nothing is lost: the next call tries again."""
+    base = _ensure(base_dir(root, jobs_dir))
+    marker = base / f"{sha}.running"
+    marker.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    env = dict(os.environ)
+    package_root = str(Path(__file__).resolve().parents[2])
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [package_root, env.get("PYTHONPATH")]))
+    kwargs: dict = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP
+                                   | getattr(subprocess, "DETACHED_PROCESS", 0x00000008))
+    else:
+        kwargs["start_new_session"] = True
+    argv = [sys.executable, "-m", "atta.spine.baseline", "--root", str(root), "--sha", sha,
+            "--base", str(base)]
+    try:
+        with open(base / f"{sha}.log", "ab") as log:
+            subprocess.Popen(argv, cwd=str(root), env=env, stdin=subprocess.DEVNULL,
+                             stdout=log, stderr=subprocess.STDOUT, **kwargs)
+    except OSError:
+        marker.unlink(missing_ok=True)
+
+
+def ensure(root, cfg: dict, *, jobs_dir=None, refresh: bool = False) -> tuple[str, dict] | None:
+    """(sha, result) of the local `origin/<integration>`, or None when `gate.baseline` is off or
+    there is no such ref.
+
+    `warn` never waits: the cache, or `{"result": "pending"}` after starting a detached run
+    (unless one is already running). `enforce` (and `refresh`) wait for the checks and may
+    raise LockTimeout when another process keeps running them."""
+    mode = mode_of(cfg)
+    if mode == "off":
         return None
-    sha = resolve_sha(root, cfg, fetch=fetch)
+    sha = resolve_sha(root, cfg)
     if sha is None:
         return None
+    if mode == "warn" and not refresh:
+        base = base_dir(root, jobs_dir)
+        cached = read_cache(base, sha)
+        if cached is not None:
+            return sha, {**cached, "cached": True}
+        problems = gate.config_problems(Path(root), cfg)
+        if problems:  # cheap: nothing runs, so say it now
+            return sha, _config_result(base, sha, problems)
+        if not _running(base, sha):
+            spawn_background(root, cfg, sha, jobs_dir=jobs_dir)
+        return sha, {"sha": sha, "result": PENDING}
     return sha, check(root, cfg, sha, jobs_dir=jobs_dir, refresh=refresh)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry of the detached run: compute and cache the baseline of one sha."""
+    import argparse
+    import traceback
+    p = argparse.ArgumentParser(prog="python -m atta.spine.baseline")
+    p.add_argument("--root", required=True)
+    p.add_argument("--sha", required=True)
+    p.add_argument("--base", required=True)
+    args = p.parse_args(argv)
+    base = Path(args.base)
+    code = 0
+    try:
+        cfg = project.load_config(args.root)
+        result = check(args.root, cfg, args.sha, jobs_dir=base.parent)
+        print(f"{result['ts']} base {args.sha[:7]}: {result['result']}"
+              f" (intentos {result['attempts']}, {result['duration_s']} s)", flush=True)
+    except BaseException:  # the log is the only place to say it
+        traceback.print_exc()
+        code = 1
+    finally:
+        (base / f"{args.sha}.running").unlink(missing_ok=True)
+    return code
 
 
 # ---------------------------------------------------------------- messages (Atta's voice)
@@ -266,6 +386,15 @@ def warning(cfg: dict, sha: str, result: dict) -> str | None:
         return (f"Aviso: no pude chequear la base {_where(cfg, sha)}: {problem} "
                 "(esto no cuenta como base en rojo).")
     return None
+
+
+def busy_text(cfg: dict, sha: str) -> str:
+    return f"el chequeo de la base {_where(cfg, sha)} sigue corriendo en otro proceso"
+
+
+def busy_refusal(cfg: dict, sha: str) -> str:
+    return (f"{busy_text(cfg, sha)}. Con gate.baseline en enforce Atta no empieza jobs nuevos "
+            "hasta tener el resultado; intenta de nuevo en unos minutos.")
 
 
 def refusal(cfg: dict, sha: str, result: dict) -> str:
@@ -327,7 +456,12 @@ def cmd_baseline(args, cfg, jobs) -> int:
         print("gate.baseline está en off: Atta no chequea la base antes de trabajar.")
         return 0
     jobs_dir = jobs.root
-    sha = resolve_sha(args.root, cfg, fetch=args.refresh)
+    if args.refresh:
+        problem = fetch_origin(args.root)
+        if problem:
+            print(f"Aviso: no pude hacer fetch de origin ({problem}); uso la referencia "
+                  f"origin/{cfg['integration_branch']} que ya tenía.", file=sys.stderr)
+    sha = resolve_sha(args.root, cfg)
     if sha is None:
         print(f"No encontré origin/{cfg['integration_branch']}: no hay base que chequear.",
               file=sys.stderr)
@@ -371,3 +505,7 @@ def register(subparsers) -> None:
     mode.add_argument("--clear", action="store_true",
                       help="olvida el resultado guardado de la base actual")
     p.set_defaults(func=cmd_baseline)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

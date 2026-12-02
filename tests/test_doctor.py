@@ -87,7 +87,8 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
         return [c["argv"] for c in
                 json.loads(self.state.read_text(encoding="utf-8")).get("calls", [])]
 
-    def run_doctor(self, *, no_github=False, via_cli=False, stdout=None, env=None):
+    def run_doctor(self, *, no_github=False, via_cli=False, stdout=None, env=None,
+                   jobs_dir=None):
         out = stdout if stdout is not None else io.StringIO()
         environ = {"ATTA_GH": str(FAKEGH), "FAKEGH_STATE": str(self.state), **(env or {})}
         with mock.patch.dict(os.environ, environ), \
@@ -99,7 +100,8 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             os.environ.pop("ATTA_ASCII", None)
             if via_cli:
-                argv = ["--project", str(self.root), "doctor"] + (
+                argv = ["--project", str(self.root)] + (
+                    ["--jobs-dir", str(jobs_dir)] if jobs_dir else []) + ["doctor"] + (
                     ["--no-github"] if no_github else [])
                 code = cli.main(argv)
             else:
@@ -182,6 +184,19 @@ class HealthyTest(DoctorBase):
 
 
 class FailureTest(DoctorBase):
+    def test_doctor_reads_the_baseline_cache_from_the_given_jobs_dir(self):
+        sha = self.base_sha()
+        jobs = self.tmp / "otros-jobs"
+        cache = jobs / ".baseline" / f"{sha}.json"
+        cache.parent.mkdir(parents=True)
+        cache.write_text(json.dumps({"sha": sha, "result": "fail", "failed_check": "tests",
+                                     "exit_code": 3, "timed_out": False, "attempts": 2,
+                                     "duration_s": 1, "tail": "", "ts": "x"}), encoding="utf-8")
+        code, out = self.run_doctor(via_cli=True, jobs_dir=jobs)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"⚠ gate.baseline: warn (origin/develop {sha[:7]} en rojo: falla `tests` "
+                      "(exit 3))", out.splitlines())
+
     def test_red_base_in_the_cache_is_a_warning_and_nothing_runs(self):
         sha = self.base_sha()
         cache = self.root / "atta" / "jobs" / ".baseline" / f"{sha}.json"

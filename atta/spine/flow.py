@@ -388,7 +388,16 @@ def _check_base(args, cfg, jobs: JobStore):
     A failure of the check itself is a warning, never a reason to stop."""
     try:
         return baseline.ensure(args.root, cfg, jobs_dir=jobs.root)
-    except (gate.GateError, LockTimeout, OSError) as exc:
+    except LockTimeout:
+        # Only `enforce` (or a refresh) waits for the lock. Fail closed: no new job without
+        # the result, and say the check is still running.
+        sha = baseline.resolve_sha(args.root, cfg)
+        if baseline.mode_of(cfg) == "enforce" and sha:
+            return sha, {"sha": sha, "result": baseline.BUSY}
+        print("Aviso: no pude chequear la base: otro proceso sigue corriendo el chequeo.",
+              file=sys.stderr)
+        return None
+    except (gate.GateError, OSError) as exc:
         print(f"Aviso: no pude chequear la base: {exc}", file=sys.stderr)
         return None
 
@@ -403,6 +412,13 @@ def _hold_on_red_base(args, cfg, jobs: JobStore, rows: list[dict]) -> None:
     if got is None:
         return
     sha, result = got
+    if result["result"] == baseline.BUSY:
+        reason = (f"{baseline.busy_text(cfg, sha)}; con gate.baseline en enforce no empiezan "
+                  "jobs nuevos hasta tener el resultado.")
+        for row in rows:
+            if row["action"] == "new":
+                row.update(action="hold", reason=reason)
+        return
     if result["result"] == baseline.FAIL and baseline.mode_of(cfg) == "enforce":
         reason = (f"{baseline.red_text(cfg, sha, result)}; con gate.baseline en enforce no "
                   "empiezan jobs nuevos (corrige la base y corre atta baseline --refresh).")
@@ -476,6 +492,8 @@ def cmd_start(args, cfg, jobs: JobStore) -> int:
     base = _check_base(args, cfg, jobs)
     if base is not None:
         sha, result = base
+        if result["result"] == baseline.BUSY:
+            raise FlowError(f"El issue #{number} espera: {baseline.busy_refusal(cfg, sha)}")
         if result["result"] == baseline.FAIL and baseline.mode_of(cfg) == "enforce":
             raise FlowError(f"El issue #{number} espera: {baseline.refusal(cfg, sha, result)}")
         line = baseline.warning(cfg, sha, result)
@@ -484,7 +502,7 @@ def cmd_start(args, cfg, jobs: JobStore) -> int:
     job = jobs.create(number, title, data.get("url"), cfg)
     issue.write_issue_md(jobs.job_dir(job["id"]), number, title, data.get("body"), comments,
                          allowed_authors={c["author"] for c in comments})
-    if base is not None:
+    if base is not None and base[1]["result"] != baseline.PENDING:
         baseline.record_job(jobs, job["id"], *base)
     print(job["id"])
     return OK

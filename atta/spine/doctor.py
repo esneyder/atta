@@ -312,12 +312,12 @@ def _git(r: Report, root: Path, is_repo: bool, branch: str) -> None:
                "atta/checks.json de este checkout).")
 
 
-def _baseline(r: Report, root: Path, cfg: dict, is_repo: bool) -> None:
+def _baseline(r: Report, root: Path, cfg: dict, is_repo: bool, jobs_dir=None) -> None:
     """H3: announce `gate.baseline` (mode and cached result of the current origin/<integration>);
     never runs the checks and never touches the network."""
     if not is_repo:
         return
-    status, text = baseline.describe(root, cfg)
+    status, text = baseline.describe(root, cfg, jobs_dir=jobs_dir)
     if status == "ok":
         r.ok(text)
     else:
@@ -450,13 +450,13 @@ def _claude(r: Report, root: Path, cfg: dict) -> None:
         r.ok("archivos de Claude Code al día con esta versión de Atta")
 
 
-def collect(root: str | Path, *, no_github: bool = False) -> Report:
+def collect(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> Report:
     root = Path(root).resolve()
     r = Report()
     _tools(r)
     is_repo, cfg = _project(r, root)
     _git(r, root, is_repo, cfg["integration_branch"])
-    _baseline(r, root, cfg, is_repo)
+    _baseline(r, root, cfg, is_repo, jobs_dir)
     if no_github:
         r.skip("GitHub (gh y labels)", "--no-github")
     else:
@@ -465,17 +465,17 @@ def collect(root: str | Path, *, no_github: bool = False) -> Report:
     return r
 
 
-def run(root: str | Path, *, no_github: bool = False) -> int:
+def run(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> int:
     """Run every check on `root`, print the report and return 0 (no ✗) or 1."""
     root = Path(root).resolve()
-    report = collect(root, no_github=no_github)
+    report = collect(root, no_github=no_github, jobs_dir=jobs_dir)
     print(render(root, report, _marks(sys.stdout)))
     return FAILED if report.count("fail") else OK
 
 
 def cmd_doctor(args, cfg, jobs) -> int:
     """Entry point for cli.py; reads the config itself so an invalid one is a ✗, not exit 2."""
-    return run(args.root, no_github=args.no_github)
+    return run(args.root, no_github=args.no_github, jobs_dir=jobs.root)
 
 
 def register(subparsers) -> None:
