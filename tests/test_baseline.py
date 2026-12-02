@@ -558,7 +558,11 @@ class DetachedRunTests(BaselineBase):
     def spawn_and_wait(self):
         import time
         baseline.clear(self.root, self.sha, jobs_dir=self.jobs_dir)
-        REAL_SPAWN(self.root, self.cfg, self.sha, jobs_dir=self.jobs_dir)
+        proc = REAL_SPAWN(self.root, self.cfg, self.sha, jobs_dir=self.jobs_dir)
+        self.assertIsNotNone(proc)
+        # Windows: the child keeps its log open until it exits, so wait for the exit before the
+        # temp dir is removed (WinError 32 in tearDown otherwise).
+        self.addCleanup(proc.wait, 60)
         marker = self.jobs_dir / ".baseline" / f"{self.sha}.running"
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline and (not self.cache_file().exists()

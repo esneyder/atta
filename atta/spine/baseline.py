@@ -305,7 +305,7 @@ def _claim_marker(marker: Path) -> bool:
     return False
 
 
-def spawn_background(root, cfg: dict, sha: str, *, jobs_dir=None) -> None:
+def spawn_background(root, cfg: dict, sha: str, *, jobs_dir=None):
     """Start the baseline of `sha` in a detached process (new session; on Windows a new
     process group, detached and without a console) so queue and start never wait for the
     checks. Its output goes to `<jobs>/.baseline/<sha>.log`; a `<sha>.running` marker, created
@@ -331,10 +331,11 @@ def spawn_background(root, cfg: dict, sha: str, *, jobs_dir=None) -> None:
     argv = [sys.executable, "-I", "-c", boot, "--root", str(root), "--sha", sha, "--base", str(base)]
     try:
         with open(base / f"{sha}.log", "ab") as log:
-            subprocess.Popen(argv, cwd=str(root), stdin=subprocess.DEVNULL, stdout=log,
-                             stderr=subprocess.STDOUT, **kwargs)
+            return subprocess.Popen(argv, cwd=str(root), stdin=subprocess.DEVNULL, stdout=log,
+                                    stderr=subprocess.STDOUT, **kwargs)
     except OSError:
         marker.unlink(missing_ok=True)
+    return None  # nothing was started (another run holds the marker, or the spawn failed)
 
 
 def ensure(root, cfg: dict, *, jobs_dir=None, refresh: bool = False) -> tuple[str, dict] | None:
