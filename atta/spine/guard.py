@@ -98,7 +98,9 @@ Shell commands: denied
   - orchestrator-only Atta commands (F4 T4): `atta model-failed` (any detected form, see next
     section) when the hook payload carries a non-empty `agent_id`, which Claude Code sets only
     for tool calls inside a subagent. The /atta driver (main session, no `agent_id`) runs it; a
-    payload without `agent_id` is treated as the main session;
+    payload without `agent_id` is treated as the main session, unless its `agent_type` starts
+    with `atta-` (a headless `claude -p --agent atta-<rol>` run sends no `agent_id`): that is a
+    subagent too, with the same restrictions;
   - deploy commands: `guard.deny_commands` in config.json (a list of command prefixes; it
     REPLACES `DEFAULT_DENY_COMMANDS`). A rule matches when the command name is equal and the
     remaining words appear in order among the arguments (`kubectl apply` matches
@@ -126,7 +128,8 @@ Atta configuration commands (L29; F2.y S4, advisories S5)
   hold, else `deny`:
   - `permission_mode` is `default`, `acceptEdits` or `plan` (missing, non-string or any other
     value, including `bypassPermissions`, `dontAsk` and `auto`, fails closed);
-  - `agent_id` is absent or blank (a subagent, or a non-string `agent_id`, always gets `deny`);
+  - `agent_id` is absent or blank and `agent_type` is not an `atta-*` agent (a subagent, a
+    headless Atta agent, or a non-string `agent_id`, always gets `deny`);
   - the command is ONE plain Atta invocation: its first word is a bare launcher (`atta`,
     `atta.exe`, `atta.cmd`, or a bare `python`/`python3`/`py` running `-m atta.spine.cli`; no
     path, no `VAR=value` prefix) and it has no `;`, `&`, `|`, `<`, `>`, parentheses, braces,
@@ -305,6 +308,9 @@ _ATTA_MUTATING = {"init": None, "settings": {"set", "reset"},
                   "models": {"set", "unset", "reset", "fallback"},
                   "profiles": {"use", "clear"}}
 _ATTA_SUB_VALUED = {"models": ("--runtime",)}
+# `agent_type` prefix of the colony agents (atta/templates/claude/agents/atta-*.md).
+ATTA_AGENT_PREFIX = "atta-"
+
 # Orchestrator actions only the /atta driver runs; denied inside a subagent (F4 T4).
 _ATTA_DRIVER_ONLY = {"model-failed"}
 _PY_VALUED = {"-X", "-W"}
@@ -461,13 +467,19 @@ def _evaluate(hook, root, explicit, environ) -> None:
     if not isinstance(command, str) or not command.strip():
         raise Deny(f"Entrada del hook inválida: falta el comando de {tool}.")
     agent_id = hook.get("agent_id")
+    # A headless `claude -p --agent atta-<rol>` run sends `agent_type` and no `agent_id` (A3 T2,
+    # spike L4): an Atta colony agent is a subagent, never the main session.
+    agent_type = hook.get("agent_type")
+    headless_atta = isinstance(agent_type, str) and agent_type.strip().lower().startswith(
+        ATTA_AGENT_PREFIX)
     ctx = _Ctx(root, cfg, rules, base, environ,
-               subagent=isinstance(agent_id, str) and bool(agent_id.strip()))
+               subagent=headless_atta or (isinstance(agent_id, str) and bool(agent_id.strip())))
     ctx.command = _shown_command(command)
     ctx.cwd_known = cwd is not None
     # S4: `ask` only for a person at an interactive prompt: main session (agent_id absent or
     # blank; any other value fails closed) running a single plain Atta invocation.
-    main = agent_id is None or (isinstance(agent_id, str) and not agent_id.strip())
+    main = not headless_atta and (agent_id is None or (isinstance(agent_id, str)
+                                                       and not agent_id.strip()))
     mode = hook.get("permission_mode")
     plain = main and _is_plain_atta(command.strip(), tool == "PowerShell")
     ctx.ask_ok = plain and isinstance(mode, str) and mode in ASK_MODES
