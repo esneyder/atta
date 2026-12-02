@@ -1,6 +1,6 @@
 # Fábrica automática: del plan en gentle-ai al tablero y a la colonia
 
-Estado: **propuesta**, sin implementar. Complementa a [arquitectura.md](arquitectura.md).
+Estado: **motor hecho (A3, P3)**: el conductor `atta work` ya corre (rama `feat/a3-conductor`, `odd/tasks/a3-conductor.md`). Siguen como propuesta, sin implementar: P1 (skill de tickets), P2 (disparador por tablero), P5 (varios checkouts y servicio por sistema operativo) y P4. Complementa a [arquitectura.md](arquitectura.md).
 
 ## 1. Objetivo
 
@@ -12,7 +12,7 @@ Hoy la fábrica arranca a mano: alguien pone la label `atta` en un issue, abre C
 2. gentle-ai **crea el ticket** como issue de GitHub, ya con el formato que la Exploradora espera,
    y lo agrega al tablero del proyecto.
 3. **Mueves la tarjeta** a «Ready» y la **asignas a Atta**.
-4. Un vigilante local **detecta** la tarjeta en menos de un minuto y **lanza la fábrica** sin que
+4. El conductor local (`atta work`) **detecta** la tarjeta en menos de un minuto y **trabaja** sin que
    abras nada.
 5. Atta **mueve la tarjeta** por el tablero a medida que el job avanza.
 
@@ -38,7 +38,9 @@ Decisiones ya tomadas para la v1:
   - *hosting de código*: `create_pr`, `view_pr`, `merge_state`, `ready_pr`, `merge_pr`.
 - **Bucle manual.** `/atta run` en Claude Code ejecuta lo que pide `atta next` y termina cuando
   todos los jobs esperan o terminan. Los agentes se lanzan con la herramienta de agentes de Claude
-  Code: sin una sesión de Claude Code no hay fábrica.
+  Code: sin una sesión de Claude Code abierta, `/atta run` no corre.
+- **Conductor `atta work`** (A3, hecho). `atta/spine/work.py` y `atta/spine/runner.py`: un proceso
+  de la espina, sin LLM orquestador, que repite el mismo bucle sin sesión interactiva (P3).
 - **Frontera de confianza actual** (arquitectura.md): la label `atta` más el issue citado. Quien
   puede poner la label decide qué entra.
 
@@ -191,39 +193,41 @@ Implementación: funciones nuevas en `github.py` sobre `gh project item-list` y
 `gh project item-edit`. Requiere que `gh` tenga el scope `project`
 (`gh auth refresh -s project`); `atta doctor` debe comprobarlo cuando `source` es `project`.
 
-### P3. Vigilante local: `atta watch`
+### P3. Conductor local: `atta work` (hecho, A3)
 
-Proceso de larga duración en tu máquina:
+Proceso de larga duración en tu máquina, sin LLM orquestador. Cada vuelta:
 
 ```text
-cada intervalo (30-60 s):
-  si existe el interruptor de apagado → no hace nada
-  si hay una corrida en curso (lock) → no hace nada
-  atta queue --json
-  si hay filas new o resume → lanza el runner y espera a que termine
+si hay marca de pausa → no empieza vueltas nuevas
+atta queue --json → atta start (filas new) / atta refresh (needs-info respondido)
+por cada job activo: atta next → ejecutar la acción → atta next …, hasta wait, done o job detenido
+pausa de --interval segundos (60 por defecto, mínimo 10) y otra vuelta
 ```
 
-- **Runner**: Claude Code sin interfaz, `claude -p "/atta run"`, en la raíz del proyecto. El
-  vigilante no decide nada del pipeline: solo dispara el mismo bucle que hoy corres a mano.
-- **Lock**: una sola corrida por repositorio a la vez (archivo en `atta/jobs/`, como los locks
-  existentes de la espina).
-- **Interruptor**: un archivo (por ejemplo `atta/jobs/.paused`) o `atta watch --pause`; el
-  vigilante lo consulta en cada vuelta.
-- **Sin preguntas**: la fábrica trabaja sola. El runner corre el bucle completo sin detenerse a
-  pedir permisos: los permisos que necesita la colonia quedan preconfigurados para Claude Code sin
-  interfaz, y el guard de Atta sigue siendo la frontera de lo que los agentes pueden hacer. Si aun
-  así el runner se queda esperando, un tiempo máximo por corrida lo detiene y queda escrito en el
-  registro; la próxima vuelta retoma desde la espina.
-- **Sin tope de costo**: Atta no mide ni limita el gasto del vigilante. Cada persona controla el
+- **Runner**: Claude Code sin interfaz, uno por agente, no un `claude -p "/atta run"` que haga todo:
+  `claude -p --agent <rol> --model <modelo> --output-format json --permission-mode acceptEdits
+  --no-session-persistence`, en la raíz del proyecto y con el límite de la etapa
+  (`stage_timeouts_s`). Un `spawn-group` lanza sus reviewers en paralelo. Nunca `--bare`: saltaría el
+  guard. El conductor aplica las reglas de `/atta run` (`odd/tasks/a3-conductor.md` S4): no decide
+  nada del pipeline, lo decide `atta next`.
+- **Lock**: un conductor por checkout (`atta/jobs/.work/.lock`); `atta queue` y `atta start`, y por
+  tanto `/atta run`, se niegan mientras corre. Un segundo `atta work` sale `2`.
+- **Interruptor**: `atta work --pause` y `--resume` (archivo `atta/jobs/.work/paused`); se consulta
+  en cada vuelta. `atta work --status` muestra si corre, si está en pausa y el resumen de la última
+  vuelta.
+- **Sin preguntas**: la fábrica trabaja sola. Los permisos quedaron resueltos: `acceptEdits` evita que
+  el agente se detenga a pedir permisos, y el guard de Atta sigue siendo la frontera de lo que los
+  agentes pueden hacer (un agente headless con `agent_type` `atta-*` cuenta como subagente). Un
+  agente que se cuelga lo detiene el límite de su etapa y `atta next` decide el reintento.
+- **Sin tope de costo**: Atta no mide ni limita el gasto del conductor. Cada persona controla el
   costo y las cuotas de su cuenta por su lado; la telemetría existente (`events.jsonl`,
   `atta summary`) sigue disponible para consultarlo.
-- **Registro**: cada vuelta con trabajo deja una línea con hora, filas consideradas, salida y
-  duración del runner.
-- **Actualización del checkout**: `git fetch` antes de cada corrida, para que los jobs nuevos partan
-  del `develop` remoto actual.
-- **Latido**: cada pocos minutos, el vigilante registra que sigue vivo (sección 3, P5).
-- **Arranque**: en primer plano (`atta watch`) para la v1; como servicio del sistema en la
+- **Registro**: `atta/jobs/.work/work.log`, una línea por acción con hora, job, acción y resultado.
+- **Parada**: la primera señal (Ctrl+C o SIGTERM) espera a los agentes en curso; la segunda sale ya.
+- **Arranque**: en primer plano (`atta work`) para la v1; como servicio del sistema en la
   sección 3, P5.
+- **Pendiente** de la propuesta original: `git fetch` antes de cada vuelta y el latido de varios
+  checkouts (P5); hoy el conductor trabaja un checkout y no hace `fetch` propio.
 
 ### P5. Despliegue en varias máquinas
 
@@ -250,7 +254,7 @@ Descartado para la v1:
 #### Muchos repositorios en una máquina
 
 Un servicio por repositorio no escala: con diez repositorios serían diez servicios que instalar,
-actualizar y vigilar. En su lugar, **un solo `atta watch` por máquina** recorre una lista de
+actualizar y vigilar. En su lugar, **un solo supervisor por máquina** (`atta watch`, por construir) recorre una lista de
 checkouts:
 
 ```json
@@ -265,10 +269,11 @@ checkouts:
 
 - El archivo vive fuera de los repositorios (por ejemplo `~/.config/atta/watch.json`, o la ruta
   equivalente en Windows): describe la máquina, no un proyecto.
-- En cada vuelta, el vigilante consulta la cola de cada checkout con su propia configuración
-  (`atta/config.json` de ese repositorio) y lanza el runner en el checkout que tenga trabajo.
+- En cada vuelta, el supervisor consulta la cola de cada checkout con su propia configuración
+  (`atta/config.json` de ese repositorio) y deja trabajando al conductor `atta work` de cada checkout
+  que tenga trabajo (hoy `atta work` atiende un solo checkout).
 - Los límites son los de cada repositorio: su `concurrency` y la cuenta de modelos que use (la
-  misma o distinta por repositorio). El vigilante no agrega un tope de máquina.
+  misma o distinta por repositorio). El supervisor no agrega un tope de máquina.
 - Un checkout que falla (ruta inexistente, `gh` sin acceso, configuración inválida) se salta con
   un aviso en el registro; no detiene a los demás.
 
@@ -279,8 +284,8 @@ Máquina
 ├── un checkout por repositorio que atiende, cada uno con Atta configurada
 ├── watch.json   → lista de checkouts e intervalo de consulta
 ├── gh autenticado como el usuario de Atta, con scope project
-├── Claude Code autenticado (para `claude -p "/atta run"`)
-├── atta watch   → un solo servicio: arranca con el sistema y se reinicia si cae
+├── Claude Code autenticado (para los `claude -p --agent` del conductor)
+├── atta watch   → (por construir) un solo servicio: arranca con el sistema y se reinicia si cae
 └── atta-board   → el hormiguero, uno por checkout (ver «Qué revisas y dónde»)
 ```
 
@@ -289,8 +294,9 @@ fábrica (P2).
 
 #### Servicio del sistema en los tres sistemas operativos
 
-Atta ya es multiplataforma (solo librería estándar). El vigilante también debe serlo: nada en su
-bucle depende de señales POSIX (el interruptor es un archivo, el lock es el de la espina).
+Atta ya es multiplataforma (solo librería estándar). El supervisor también debe serlo: nada en su
+bucle debe depender de señales POSIX (el interruptor es un archivo, el lock es el de la espina; el
+conductor ya usa SIGTERM solo en POSIX y Ctrl+C en Windows).
 
 | Sistema | Servicio | Para que no se detenga |
 |---|---|---|
@@ -307,7 +313,7 @@ servicio es un cambio en el entorno que hace la persona.
 
 #### Latido y máquinas caídas
 
-- El vigilante escribe un latido local (hora de la última vuelta y de la última corrida por
+- El supervisor escribe un latido local (hora de la última vuelta y de la última corrida por
   checkout). `atta watch --status` lo muestra: si está vivo, pausado o qué checkout falló.
 - Si una máquina se apaga a mitad de un job, al volver lo reanuda: el estado vive en la espina
   (`resume`). Ninguna otra máquina toma sus jobs.
@@ -335,7 +341,7 @@ directamente y la tarjeta es un reflejo que puede atrasarse.
 
 - Cuotas y costo son responsabilidad de cada repositorio y de la cuenta que use; Atta no los
   limita (P3).
-- Actualizar Atta es un paso explícito por máquina: `atta watch --pause`, actualizar, reanudar.
+- Actualizar Atta es un paso explícito por máquina: `atta work --pause` (en cada checkout), actualizar, reanudar.
 
 ### P4. Linear (fuera de la v1)
 
@@ -345,7 +351,7 @@ autorización. Se diseña aparte.
 
 ## 4. Autorización
 
-Con el vigilante, mover una tarjeta dispara código y gasto de modelos sin nadie mirando. La regla de
+Con el conductor, mover una tarjeta dispara código y gasto de modelos sin nadie mirando. La regla de
 la v1:
 
 > Una tarjeta entra a la fábrica solo si está en la columna `queue` («Ready») **y** asignada al
@@ -364,16 +370,16 @@ la v1:
 |---|---|
 | Disparo no autorizado de trabajo y gasto | Regla de columna + asignación a tu usuario; interruptor |
 | Te asignas una tarjeta en «Ready» para trabajarla tú y la fábrica la toma | Documentado en la sección 4: en un tablero vigilado, «Ready» + asignada a ti es el encargo |
-| Dos fábricas sobre el mismo repositorio | En una máquina: lock del vigilante (`/atta run` manual también lo respeta). Entre máquinas: regla de operación (cada repositorio en una sola máquina), sin detección en la v1 |
-| Una máquina se cae a mitad de un job | El estado vive en la espina y se reanuda al volver; `atta watch --status` muestra el latido local |
-| Un checkout roto detiene la máquina | El vigilante lo salta con aviso y sigue con los demás |
+| Dos fábricas sobre el mismo repositorio | En una máquina: lock del conductor en `atta/jobs/.work/` (`atta queue` y `atta start`, y con ellos `/atta run`, se niegan mientras corre; con el conductor en pausa y sin vuelta en curso `/atta run` pasa: no reanudarlo a la vez). Entre máquinas: regla de operación (cada repositorio en una sola máquina), sin detección en la v1 |
+| Una máquina se cae a mitad de un job | El estado vive en la espina y se reanuda al volver; `atta work --status` muestra el último estado y el latido de varios checkouts llegará con P5 |
+| Un checkout roto detiene la máquina | El supervisor de P5 (por construir) lo salta con aviso y sigue con los demás |
 | La máquina entra en reposo o cierra la sesión | Servicio de usuario por sistema operativo y configuración de energía (sec. 3, P5) |
-| Runner sin interfaz bloqueado por permisos de herramientas | Requisito de P3: permisos preconfigurados y probados en macOS, Linux y Windows; tiempo máximo por corrida como red de seguridad |
+| Runner sin interfaz bloqueado por permisos de herramientas | **Resuelto en A3**: `--permission-mode acceptEdits` más los hooks del guard; el límite de cada etapa detiene a un agente colgado. Sin medir: un deny del hook en vivo bajo `acceptEdits`, errores reales de cuota o red, y Windows |
 | Cambio de contrato para quien usa labels | `source: "label"` por defecto; tests que fijan el comportamiento actual de `atta queue` |
 | `gh` sin scope `project` | `atta doctor` lo detecta y da el comando exacto |
 | Un workflow del proyecto mueve tarjetas a «Ready» por su cuenta | Revisión obligatoria de workflows antes de activar `source: "project"` (sección 3, P2) |
 | Columnas renombradas en el tablero | `atta doctor` compara `columns` con las opciones reales del campo `Status` y nombra las que faltan |
-| Costo de consultar el tablero cada pocos segundos | Intervalo mínimo de 30 s; una sola consulta por vuelta |
+| Costo de consultar el tablero cada pocos segundos | Una sola consulta por vuelta; el intervalo del conductor es de 60 s por defecto y 10 s como mínimo |
 | La máquina se apaga a mitad de un job | El estado vive en la espina: la próxima vuelta reanuda con `resume` |
 
 ## 6. Orden de entrega
@@ -382,16 +388,16 @@ la v1:
 |---|---|---|---|
 | A | P1: skill de tickets en gentle-ai | Bajo | — |
 | B | P2: `trigger.source = project` en `atta queue` y sincronización de columnas | Medio (toca la cola) | — |
-| C | P3: `atta watch` con lock, interruptor, runner sin preguntas y tiempo máximo por corrida | Alto (ejecución sin supervisión) | B |
-| C2 | P5: `watch.json` con varios checkouts, servicio por sistema operativo y latido local; primero una máquina, luego las demás | Alto (entorno y ejecución sin supervisión) | C |
+| C | P3: conductor `atta work` con lock, pausa, runner sin preguntas (`acceptEdits` + guard) y límite por etapa. **Hecho (A3)**; falta correrlo en el sandbox, en Windows y con errores reales de `claude` | Alto (ejecución sin supervisión) | — |
+| C2 | P5: `watch.json` con varios checkouts (supervisor `atta watch`), servicio por sistema operativo y latido local; primero una máquina, luego las demás | Alto (entorno y ejecución sin supervisión) | C |
 | D | P4: interfaz de tracker y adaptador de Linear | Medio | B |
 
-A y B son independientes. C no empieza hasta que B esté probada con `/atta run` manual. C2 empieza
+A y B son independientes. C ya está hecha y funciona con la cola por label; B (el disparador por tablero) se suma después. Quedan por hacer A (P1), B (P2) y C2 (P5), y D. C2 empieza
 con una sola máquina en primer plano; cuando trabaje una semana sin intervención, pasa a servicio,
 y solo después se suma la segunda máquina.
 
 ## 7. Preguntas abiertas
 
 Ninguna. Decididas: tablero personal `esneyder/2` con la plantilla «Iterative development» y sus
-columnas confirmadas; asignado = tu propio usuario de `gh`; sin tope de costo; el runner corre completo sin
-preguntas (requisito de la fase C); cuotas y cuentas de modelos las maneja cada repositorio.
+columnas confirmadas; asignado = tu propio usuario de `gh`; sin tope de costo; el conductor corre completo sin
+preguntas (resuelto en la fase C, A3); cuotas y cuentas de modelos las maneja cada repositorio.

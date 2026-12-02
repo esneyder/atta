@@ -12,8 +12,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import (baseline, branches, config, events, gate, intake, issue, machine, project, router, store,
-               term, voice)
+from . import (baseline, branches, config, events, gate, intake, issue, machine, project, router, stall,
+               store, term, voice)
 from .ids import InvalidId
 from .lock import LockTimeout, job_lock
 from .timeutil import from_iso, utcnow
@@ -136,12 +136,7 @@ def cmd_check_push(args, cfg, jobs) -> int:
 
 def _elapsed(job: dict, now) -> str:
     end = from_iso(job["ended"]) if job.get("ended") else now
-    secs = max(int((end - from_iso(job["started"])).total_seconds()), 0)
-    if secs < 60:
-        return f"{secs} s"
-    if secs < 3600:
-        return f"{secs // 60} min {secs % 60} s"
-    return f"{secs // 3600} h {secs % 3600 // 60} min"
+    return stall.format_seconds((end - from_iso(job["started"])).total_seconds())
 
 
 def _cost(value) -> str:
@@ -193,6 +188,11 @@ def cmd_status(args, cfg, jobs: store.JobStore) -> int:
     if getattr(args, "models", False):
         models = {j["id"]: _models_used(jobs.job_dir(j["id"])) for j in listed}
     print("\n".join(_table(listed, models)))
+    now = utcnow()
+    for j in listed:  # A1: a running stage past its limit says how to pick it up (read-only)
+        found = stall.check(j, cfg, now)
+        if found:
+            print(f"Aviso: {j['id']}: {stall.message(found)}")
     for j in listed:  # H3: a job still running that started on a red base says so
         base = j.get("baseline")
         if j["stage"] not in machine.TERMINAL and isinstance(base, dict) and base.get("result") == "fail":
@@ -312,7 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
     # F2 commands live in their own modules; imported here to keep startup cheap
     # for the F1 commands and to avoid import cycles.
     from . import (baseline, doctor, fallback, flow, guard, initcmd, memory, models, next as next_cmd,
-                   profiles, settings)
+                   profiles, settings, work)
     initcmd.register(sub)
     baseline.register(sub)
     doctor.register(sub)
@@ -324,6 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     profiles.register(sub)
     settings.register(sub)
     memory.register(sub)
+    work.register(sub)
     return p
 
 

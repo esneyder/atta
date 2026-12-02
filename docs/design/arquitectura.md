@@ -79,8 +79,8 @@ Reglas del contrato:
                               │
           ┌───────────────────▼────────────────────┐
           │  orquestación                           │
-          │  hoy: comando /atta en el runtime       │
-          │  después: conductor determinista        │
+          │  a mano: /atta run en el runtime        │
+          │  solo: conductor `atta work` (sin LLM)  │
           │  loop: cola → avanzar → lanzar → esperar│
           └──┬──────────────┬───────────────┬───────┘
              │              │               │
@@ -110,6 +110,7 @@ Reglas del contrato:
 | **Router** (`atta/spine/router.py`, `models.py`) | Plan de reviewers por riesgo y superficies; modelo y tier de cada rol | Determinista |
 | **Cultivadora** (`atta/spine/memory.py`) | Lecciones de `atta/memory/lessons.md` y las relevantes para cada prompt | Determinista |
 | **CLI** (`atta`, `atta/spine/cli.py`) | Punto de entrada: `atta init`, `atta doctor`, `atta queue`, `atta next`, `atta gate`, `atta status`, `atta memory`, entre otros | Determinista |
+| **Conductor** (`atta/spine/work.py`, `runner.py`) | `atta work`: repite cola → `atta next` → ejecutar la acción con las mismas reglas que `/atta run`, sin LLM orquestador. Lanza cada rol con `claude -p --agent <rol> --model <m> --output-format json --permission-mode acceptEdits --no-session-persistence` (nunca `--bare`, que saltaría el guard) y clasifica el resultado (ok, fallo de modelo, deny del guard, otro). Lock por checkout en `atta/jobs/.work/`, pausa, sin tope de costo; mientras corre, `atta queue` y `atta start` se niegan, así que `/atta run` no corre a la vez | Determinista |
 | **Adaptador de runtime** | Lanza un agente, espera, recoge el artefacto y el uso | Código por runtime |
 | **Agentes** | Los roles de la sección 3, uno por archivo de definición | LLM |
 | **Dashboard** («el hormiguero») | `atta-board` o `python atta/bin/board.py`: sirve los jobs en JSON y una vista con `brand/tokens.css` | Determinista |
@@ -271,6 +272,10 @@ Filtro oficial siempre es el de la espina.
   configuración (`atta settings set|reset`, `atta models set|unset|reset|fallback`,
   `atta profiles use|clear`, `atta init`); en una sesión interactiva pide aprobar el comando exacto
   (`ask`), solo en la escritura que el CLI acepta (§8.3, S5).
+- **Agentes headless y el guard:** un agente lanzado por el conductor con `claude -p --agent` no manda
+  `agent_id` en el hook, así que el guard lo reconoce por `agent_type`: el que empieza por `atta-`
+  es subagente, con sus mismas restricciones (comandos de configuración en `deny`, sin `ask`).
+  `atta work` y `atta model-failed` son solo de quien opera Atta: se deniegan a cualquier subagente.
 - **Solo la espina hace push y merge.**
 - **Credenciales** de proveedores fuera de los worktrees; los agentes no las ven.
 - **Política de proveedores por repo:** qué código puede salir del equipo (forzar T0/local o solo
