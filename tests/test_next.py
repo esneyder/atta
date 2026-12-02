@@ -521,6 +521,135 @@ class BuildContractTest(NextBase):
         self.assertEqual(self.call_next(), self.run_action("publish", JID))
 
 
+class BuildMissingArtifactTest(NextBase):
+    """The Cortadora finished (or is assumed to have) and round-N/build.md is still not fresh:
+    one more spawn naming the file, then needs-human; never a loop and never a round spent."""
+
+    call_next = BuildContractTest.call_next
+    counters = BuildContractTest.counters
+
+    def setUp(self):
+        super().setUp()
+        self.routed(risk="low")
+        self.with_worktree()
+        self.job["stage"] = "build"
+        self.jobs.save(self.job)
+        self.build = self.dir / "round-1" / "build.md"
+
+    def next_with_stderr(self):
+        parser = argparse.ArgumentParser(prog="atta")
+        nxt.register(parser.add_subparsers(dest="command"))
+        args = parser.parse_args(["next", JID])
+        args.root = self.root
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            args.func(args, self.cfg, self.jobs)
+        self.job = self.jobs.load(JID)
+        return json.loads(out.getvalue()), err.getvalue()
+
+    def test_first_spawn_is_unchanged_and_records_no_retry(self):
+        action = self.call_next()
+        self.assertSpawn(action, "atta-cortadora", "sonnet", "Round: 1.", self.build,
+                         f"write {self.build} and nothing else outside it.")
+        for text in ("Write tool", "again", "no longer counts"):
+            self.assertNotIn(text, action["prompt"])
+        self.assertNotIn("build_missing_retry", self.job)
+        self.assertEqual(self.job["pending_agent"]["agent"], "atta-cortadora")
+
+    def test_after_the_cortadora_ran_without_build_md_it_is_spawned_once_more(self):
+        first = self.call_next()
+        before = self.counters()
+        action = self.call_next()
+        self.assertSpawn(action, "atta-cortadora", "sonnet", "Round: 1.",
+                         f"The Cortadora already ran in this round but {self.build} was not "
+                         "written.",
+                         f"Write {self.build} with the Write tool, at exactly that path",
+                         "never from the terminal",
+                         "Keep the code and commits already in the worktree",
+                         "unless work is missing")
+        self.assertNotEqual(action["prompt"], first["prompt"])
+        self.assertEqual(self.job["build_missing_retry"], {"round": 1, "since": PAST})
+        self.assertEqual(self.counters(), before)
+        self.assertNotIn("build_missing_retry", action)
+
+    def test_second_miss_goes_to_needs_human_with_a_spanish_reason(self):
+        self.call_next()
+        self.call_next()
+        before = self.counters()
+        action = self.call_next()
+        note = self.dir / "build-missing.md"
+        self.assertEqual(action, self.run_action(
+            "label", JID, "add", self.cfg["labels"]["needs_human"],
+            then=[["atta", "comment", JID, "--role", "cortadora", "--file", str(note)],
+                  ["atta", "advance", JID, "needs-human"]]))
+        text = note.read_text(encoding="utf-8")
+        self.assertIn("La Cortadora terminó dos veces sin escribir round-1/build.md", text)
+        self.assertIn("revisa el worktree y su transcripción", text)
+        self.assertEqual(self.counters(), before)  # stage still build, no round spent
+        self.assertEqual(self.job["total_rounds"], 0)
+        # Asking again does not loop: it keeps escalating.
+        self.assertEqual(self.call_next(), action)
+
+    def test_a_late_build_md_after_the_retry_goes_on(self):
+        self.call_next()
+        self.call_next()
+        self.write("round-1/build.md", BUILD_OK)
+        self.assertEqual(self.call_next(), self.run_action("publish", JID))
+
+    def test_retry_of_an_earlier_stage_entry_does_not_count(self):
+        self.call_next()
+        self.jobs.save(dict(self.jobs.load(JID),
+                            build_missing_retry={"round": 1, "since": "2019-01-01T00:00:00Z"}))
+        self.assertIn("already ran", self.call_next()["prompt"])
+
+    def test_sync_conflict_return_asks_to_rewrite_build_md(self):
+        # S3: the build.md of the approved pass is older than stage_since.
+        self.write("round-1/build.md", BUILD_OK)
+        self.write("feedback-1.md", "# Conflicto al sincronizar con origin/develop\n")
+        self.job["stage_since"] = FUTURE
+        self.jobs.save(self.job)
+        action = self.call_next()
+        self.assertSpawn(action, "atta-cortadora", "sonnet", "Round: 1.",
+                         f"Your previous {self.build} no longer counts: the job came back to "
+                         f"build. Write {self.build} again for this pass with the Write tool "
+                         "(never from the terminal).")
+        self.assertNotIn("already ran", action["prompt"])
+        self.assertNotIn("build_missing_retry", self.job)
+
+    def test_a_model_failure_is_a_fallback_not_a_missing_report(self):
+        self.call_next()
+        self.jobs.save(dict(self.jobs.load(JID), model_failures={
+            "stage": "build", "since": PAST, "agents": {"atta-cortadora": ["sonnet"]}}))
+        action = self.call_next()
+        # The failed model is the cheapest of the chain here: the fallback wait, no retry.
+        self.assertEqual(action["action"], "wait")
+        self.assertIn("La cadena de fallback", action["reason"])
+        self.assertNotIn("build_missing_retry", self.job)
+
+    def test_fresh_build_md_flow_is_unchanged(self):
+        self.write("round-1/build.md", BUILD_OK)
+        self.assertEqual(self.call_next(), self.run_action("publish", JID))
+        self.assertNotIn("build_missing_retry", self.job)
+
+    def test_contract_retry_is_unchanged(self):
+        self.write("round-1/build.md", "STATUS: DONE\n")
+        action = self.call_next()
+        self.assertIn("breaks the build.md contract: ", action["prompt"])
+        self.assertNotIn("Write tool", action["prompt"])
+        self.assertNotIn("build_missing_retry", self.job)
+        self.assertEqual(self.job["build_retry"]["round"], 1)
+
+    def test_stage_timeout_still_relaunches_the_cortadora(self):
+        self.call_next()
+        pending = dict(self.job["pending_agent"], at="2020-01-02T00:00:00Z")
+        self.jobs.save(dict(self.job, pending_agent=pending))
+        action, err = self.next_with_stderr()
+        self.assertIn("superó el límite de la etapa build", err)
+        self.assertIn("lo reintento", err)
+        self.assertEqual(action["agent"], "atta-cortadora")
+        self.assertNotIn("already ran", action["prompt"])  # no pending → still the first spawn
+
+
 class GateTest(NextBase):
     def setUp(self):
         super().setUp()

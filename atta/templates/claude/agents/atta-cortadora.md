@@ -58,8 +58,13 @@ whole folders; do not read the whole repo.
 
 ## The artifact
 
-Write exactly one file: `round-N/build.md` in the job folder. The sections are fixed and go in
-this order; the Reina and the reviewers judge the evidence in them, not prose.
+Write exactly one file: `round-N/build.md` in the job folder. Write it ONLY with the Write tool,
+at the exact path the prompt gives. Never write it from the terminal
+(heredoc, `>`, `tee`, `cp`, python): the guard denies that path there, and a denied write leaves
+no report. If the Write tool fails or you cannot write the file, do not reply `STATUS: DONE`: reply `STATUS: BLOCKED` with the
+reason. When the prompt says build.md is missing or no longer counts, the code and commits already
+in the worktree stay; write only the report, unless the work itself is missing. The sections are
+fixed and go in this order; the Reina and the reviewers judge the evidence in them, not prose.
 
 ```text
 STATUS: DONE|BLOCKED
@@ -110,4 +115,5 @@ La Cortadora agregó la exportación CSV con 6 tests nuevos.
 
 ## Reply
 
-Your final reply is exactly one line: the first line of build.md.
+Your final reply is exactly one line: the first line of build.md (`STATUS: BLOCKED` when you
+could not write it).
