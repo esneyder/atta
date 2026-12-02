@@ -37,7 +37,8 @@ _FILES_LINE = re.compile(r"^\s*(?:[-*]\s*)?\**FILES:\**\s*(.*)$")
 _ROUND = re.compile(r"round-([1-9][0-9]*)\Z")
 # `path:line` as the reviewers cite it (`src/orders/import.py:42`, `` `a/b.py:7` ``), also
 # absolute (`/…/proj/.worktrees/7-x/calc.py:12`, `C:\…\calc.py:12`).
-_FINDING = re.compile(r"(?<![\w./\\-])((?:[A-Za-z]:[/\\]|[/\\])?(?:[\w.-]+[/\\])*[\w-][\w.-]*)"
+# `~` belongs to a segment: Windows 8.3 short names (`C:\Users\RUNNER~1\...`) carry it.
+_FINDING = re.compile(r"(?<![\w./\\~-])((?:[A-Za-z]:[/\\]|[/\\])?(?:[\w.~-]+[/\\])*[\w-][\w.-]*)"
                       r":[0-9]+")
 
 

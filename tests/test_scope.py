@@ -50,6 +50,15 @@ class ParseFilesTests(unittest.TestCase):
         self.assertEqual(scope.finding_paths([text], root="C:\\Users\\u\\proj"),
                          ["src/w.py"])
 
+    def test_windows_short_names_with_a_tilde_are_part_of_the_path(self):
+        # Windows 8.3 short names (C:\\Users\\RUNNER~1\\...) are how CI's temp dir looks.
+        root = "C:/Users/RUNNER~1/AppData/Local/Temp/tmpab/proj"
+        for cited in (f"{root}/.worktrees/7-x/src/app.py:1",
+                      root.replace("/", "\\") + "\\.worktrees\\7-x\\src\\app.py:1"):
+            with self.subTest(cited=cited):
+                self.assertEqual(scope.finding_paths([f"- [minor] {cited} — x"], root=root),
+                                 ["src/app.py"])
+
     def test_absolute_finding_paths_without_root_are_ignored(self):
         self.assertEqual(scope.finding_paths(["- [minor] /srv/proj/a.py:1 — x\n"]), [])
 
