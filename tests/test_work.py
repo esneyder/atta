@@ -134,6 +134,34 @@ class WorkBase(TempDirMixin, unittest.TestCase):
 
 class ScriptedTests(WorkBase):
     # ------------------------------------------------------------ queue
+    def test_pass_is_marked_active_during_the_queue_phase(self):  # S5, L12 blocker 1
+        seen = {}
+
+        def queue(rest):
+            status = self.jobs_dir / ".work" / "status.json"
+            seen["status"] = json.loads(status.read_text(encoding="utf-8"))
+            return work.Proc(0, "[]", "")
+
+        self.once(Script(queue=[queue]))
+        self.assertTrue(seen["status"].get("pass_active"))
+
+    def test_a_signal_during_the_queue_starts_no_worker(self):  # S5, L12 blocker 2
+        self.make_job()
+        holder = {}
+        rows = [{"action": "new", "issue": 7, "job": None, "stage": None, "reason": "x"}]
+
+        def queue(rest):
+            holder["c"].signalled = True  # what the SIGTERM handler does
+            return work.Proc(0, json.dumps(rows), "")
+
+        script = Script(queue=[queue], next=[nxt(SPAWN)])
+        with mock.patch.object(work, "run_spine", script), \
+                contextlib.redirect_stdout(io.StringIO()):
+            holder["c"] = work.Conductor(self.root, self.store)
+            holder["c"].run_pass()
+        self.assertEqual((script.of("start"), script.of("next")), ([], []))
+        self.assertEqual(self.claude_calls(), [])
+
     def test_queue_new_starts_and_resume_needs_info_refreshes(self):  # S1
         rows = [{"action": "new", "issue": 7, "job": None, "stage": None, "reason": "x"},
                 {"action": "resume", "issue": 8, "job": "8-a", "stage": "needs-info", "reason": "x"},

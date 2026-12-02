@@ -225,7 +225,15 @@ class Conductor:
         self._reload_cfg()
         self.passes += 1
         summary: dict[str, str] = {}
+        # The pass is active from its first command: a pause during the queue phase must keep
+        # refusing /atta run (S5).
+        self._mark_pass(True)
         self._queue(summary)
+        if self.signalled or self.stop.is_set():
+            # A signal during the queue phase: start no worker (S5).
+            self.request_stop()
+            self._record(summary)
+            return summary
         active = []
         for jid in self.jobs.list_ids():
             stage = self._stage(jid)
@@ -239,7 +247,6 @@ class Conductor:
                 self.log(jid, "reintento", f"la etapa cambió a {stage}")
             active.append(jid)
         slots = threading.Semaphore(max(int(self._cfg.get("concurrency") or 1), 1))
-        self._mark_pass(True)
         events = []
         for jid in active:
             done = threading.Event()
@@ -307,6 +314,8 @@ class Conductor:
             self.log(None, "queue", "respuesta ilegible de atta queue --json")
             return
         for row in rows:
+            if self.signalled or self.stop.is_set():
+                return
             if not isinstance(row, dict):
                 continue
             if row.get("action") == "new":
