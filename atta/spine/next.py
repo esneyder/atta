@@ -578,7 +578,14 @@ def _spent(c: _Ctx, spawn: dict) -> dict:
 def _with_fallbacks(c: _Ctx, action: dict) -> dict:
     if action["action"] == "spawn":
         moved = _failover(c, action)
-        return moved if moved is not None else _spent(c, action)
+        if moved is None:
+            return _spent(c, action)
+        if isinstance(moved.get("timeout_spawn"), dict):
+            # A timed-out first launch is relaunched on the model it ran on, never on a model
+            # that already failed (the retry prompt is the one that gets swapped).
+            timeout = _failover(c, moved["timeout_spawn"])
+            moved = dict(moved, timeout_spawn=timeout if timeout is not None else moved)
+        return moved
     if action["action"] == "spawn-group":
         agents = []
         for spawn in action["agents"]:
@@ -744,7 +751,7 @@ def _cortadora_launched(c: _Ctx) -> bool:
     `pending_agent` of the build stage, written at or after `stage_since`). A Cortadora that
     failed on a model by quota, rate limit or network never finished: that is a fallback, not
     a missing report; once she ran on a model that did not fail, a missing build.md counts."""
-    failed = set(fallback.failed_models(c.job, "atta-cortadora") or ())
+    failed = list(fallback.failed_models(c.job, "atta-cortadora") or ())
     pending = c.job.get("pending_agent")
     for entry in pending if isinstance(pending, list) else [pending]:
         if (isinstance(entry, dict) and entry.get("stage") == "build"

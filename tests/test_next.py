@@ -648,6 +648,30 @@ class BuildMissingArtifactTest(NextBase):
         self.assertEqual(last["then"][-1], ["atta", "advance", JID, "needs-human"])
         self.assertEqual(self.job["total_rounds"], 0)
 
+    def test_stage_timeout_on_a_fallback_model_relaunches_that_model(self):
+        # The Cortadora failed on sonnet (quota), her fallback run (haiku) went over the build
+        # limit: the timeout retry is the same haiku spawn, never sonnet again.
+        self.cfg["models"] = {"claude-code": {"fallbacks": {"T2": ["haiku"]}}}
+        self.call_next()
+        self.jobs.save(dict(self.jobs.load(JID), model_failures={
+            "stage": "build", "since": PAST, "agents": {"atta-cortadora": ["sonnet"]}}))
+        self.assertEqual(self.call_next()["model"], "haiku")
+        pending = dict(self.job["pending_agent"], at="2020-01-02T00:00:00Z")
+        self.jobs.save(dict(self.job, pending_agent=pending))
+        action, err = self.next_with_stderr()
+        self.assertIn("lo reintento", err)
+        self.assertEqual((action["action"], action["agent"], action["model"]),
+                         ("spawn", "atta-cortadora", "haiku"))
+        self.assertNotIn("already ran", action["prompt"])
+        self.assertEqual(self.job["pending_agent"]["model"], "haiku")
+        self.assertNotIn("build_missing_retry", self.job)
+
+    def test_a_pending_entry_with_a_malformed_model_does_not_crash(self):
+        self.call_next()
+        pending = dict(self.job["pending_agent"], model=["sonnet"])
+        self.jobs.save(dict(self.job, pending_agent=pending))
+        self.assertEqual(self.call_next()["action"], "spawn")
+
     def test_fresh_build_md_flow_is_unchanged(self):
         self.write("round-1/build.md", BUILD_OK)
         self.assertEqual(self.call_next(), self.run_action("publish", JID))
