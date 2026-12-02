@@ -489,6 +489,111 @@ class ScriptedTests(WorkBase):
                     self.once(Script(next=[nxt(WAIT)]))
                 self.assertEqual(state["max"], expected)
 
+    def test_awaiting_merge_back_to_build_respects_concurrency(self):  # S5, B2
+        self.write_config(concurrency=1)
+        self.make_job(stage="build")
+        self.make_job(13, "Otra tarea", stage="awaiting-merge")
+        merge = {"action": "run", "argv": ["atta", "merge", JID2]}
+        spawn_b = dict(SPAWN, prompt="pB")
+        by_job = {JID: [nxt(SPAWN), nxt(WAIT)], JID2: [nxt(merge), nxt(spawn_b), nxt(WAIT)]}
+        lock = threading.Lock()
+        state = {"now": 0, "max": 0}
+
+        def next_cmd(rest):
+            with lock:
+                items = by_job[rest[1]]
+                return items.pop(0) if len(items) > 1 else items[0]
+
+        def fake_agent(root, agent, model, prompt, timeout_s):
+            with lock:
+                state["now"] += 1
+                state["max"] = max(state["max"], state["now"])
+            time.sleep(0.6)
+            with lock:
+                state["now"] -= 1
+            return runner.Result(agent, "ok")
+
+        # the merge exits 0 without the wait phrase (conflict: back to build)
+        script = Script(next=[next_cmd], merge=[work.Proc(0, "conflicto, vuelve a build\n", "")])
+        with mock.patch.object(runner, "run_agent", fake_agent):
+            self.once(script)
+        self.assertEqual(state["max"], 1)
+        self.assertEqual(len(script.of("next")), 5)  # both jobs ran to their wait
+
+    def test_worker_exception_stops_only_that_job(self):
+        self.write_config(concurrency=1)
+        self.make_job()
+        self.make_job(13, "Otra tarea")
+        real = work.Conductor.drive
+
+        def drive(this, jid):
+            if jid == JID:
+                raise RuntimeError("se rompió")
+            return real(this, jid)
+
+        script = Script(next=[nxt(WAIT)])
+        with mock.patch.object(work, "run_spine", script), \
+                mock.patch.object(work.Conductor, "drive", drive), \
+                contextlib.redirect_stdout(io.StringIO()):
+            conductor = work.Conductor(self.root, self.store)
+            summary = conductor.run_pass()  # concurrency 1: the slot of the broken job is freed
+        self.assertEqual(summary[JID], "stopped: error inesperado: RuntimeError: se rompió")
+        self.assertEqual(summary[JID2], "wait: espera a una persona")
+        self.assertEqual(list(conductor.stopped), [JID])
+        self.assertEqual(script.of("next"), [["next", JID2]])
+
+    # ------------------------------------------------------------ stopping
+    def test_stop_lets_the_run_finish_its_then_and_starts_no_new_next(self):  # B1
+        self.make_job(stage="gate")
+        script_holder = {}
+        run = self.run_action(["atta", "route", JID], ["atta", "comment", JID],
+                              ["atta", "advance", JID, "spec"])
+
+        def route(rest):
+            script_holder["conductor"].stop.set()  # the stop arrives while the run executes
+            return work.Proc(0, "", "")
+
+        script = Script(next=[nxt(run), nxt(WAIT)], route=[route])
+        with mock.patch.object(work, "run_spine", script), \
+                contextlib.redirect_stdout(io.StringIO()):
+            conductor = script_holder["conductor"] = work.Conductor(self.root, self.store)
+            summary = conductor.run_pass()
+        self.assertEqual([c[0] for c in script.calls],
+                         ["queue", "next", "route", "comment", "advance"])
+        self.assertEqual(summary[JID], "interrumpido: el conductor se está deteniendo")
+
+    def test_a_signal_while_waiting_does_not_cut_the_wait(self):  # B1
+        import _thread
+        import signal
+        conductor = work.Conductor(self.root, self.store)
+        finished = threading.Event()
+        started = time.monotonic()
+        threading.Timer(0.2, _thread.interrupt_main).start()
+        threading.Timer(0.8, finished.set).start()
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                conductor._wait_for([finished])
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        self.assertGreaterEqual(time.monotonic() - started, 0.75)
+        self.assertTrue(conductor.stop.is_set())
+        self.assertTrue(finished.is_set())
+
+    def test_a_second_signal_leaves_at_once(self):  # B1 (documented)
+        import _thread
+        import signal
+        conductor = work.Conductor(self.root, self.store)
+        never = threading.Event()
+        threading.Timer(0.2, _thread.interrupt_main).start()
+        threading.Timer(0.5, _thread.interrupt_main).start()
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+                conductor._wait_for([never])
+        finally:
+            signal.signal(signal.SIGINT, previous)
+
     # ------------------------------------------------------------ stopped jobs
     def test_stopped_job_is_skipped_until_its_stage_changes(self):
         jid = self.make_job(stage="gate")
@@ -544,12 +649,21 @@ class ScriptedTests(WorkBase):
         data = json.loads(path.read_text(encoding="utf-8"))
         data.update(running=True, pid=os.getpid())
         path.write_text(json.dumps(data), encoding="utf-8")
-        code, out, _ = self.cli("--status")
+        with job_lock(self.jobs_dir / ".work"):  # a live conductor holds the lock (A3)
+            code, out, _ = self.cli("--status")
         self.assertEqual(out.splitlines()[0], f"Conductor: en marcha (pid {os.getpid()})")
-        data.update(pid=2 ** 22 + 12345)  # no such process: a crashed conductor is not running
+
+    def test_status_after_a_crash_is_stopped_even_if_the_pid_lives(self):  # A3
+        self.make_job()
+        self.once(Script(next=[nxt(WAIT)]))
+        path = self.jobs_dir / ".work" / "status.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.update(running=True, pid=os.getpid())  # left by a crash; the pid was reused
         path.write_text(json.dumps(data), encoding="utf-8")
-        if os.name != "nt":
-            self.assertEqual(self.cli("--status")[1].splitlines()[0], "Conductor: detenido")
+        self.assertEqual(self.cli("--status")[1].splitlines()[0], "Conductor: detenido")
+        data.update(pid=2 ** 22 + 12345)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.cli("--status")[1].splitlines()[0], "Conductor: detenido")
 
     def test_pause_skips_passes_until_resume(self):  # S5
         self.make_job()
@@ -614,6 +728,13 @@ class ScriptedTests(WorkBase):
                          (2, "", "El intervalo mínimo es de 10 segundos.\n"))
         self.assertFalse((self.jobs_dir / ".work" / "holder.json").exists())
 
+    def test_non_finite_interval_is_refused(self):  # A1
+        for value in ("nan", "inf", "-inf", "-5", "9.9"):
+            with self.subTest(value=value):
+                self.assertEqual(self.cli(f"--interval={value}"),
+                                 (2, "", "El intervalo mínimo es de 10 segundos.\n"))
+        self.assertFalse((self.jobs_dir / ".work" / "holder.json").exists())
+
     def test_pause_and_status_are_exclusive(self):
         self.assertEqual(self.cli("--pause", "--status")[0], 2)
 
@@ -663,6 +784,51 @@ class EndToEndTests(FlowBase):
         path = Path(str(self.plan) + ".calls")
         return ([json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
                 if path.exists() else [])
+
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
+    def stop_while_an_agent_runs(self, sig):
+        intake = "DECISION: ACCEPT\nRISK: low\nSURFACES: none\n\n## Summary\n\nAgregar CSV.\n"
+        self.plan.write_text(json.dumps({"agents": {"atta-exploradora": {
+            "delay": 3, "json": ok_json(f"Listo.\n{OPEN_MARK}\n{intake}{CLOSE_MARK}\n")}}}),
+            encoding="utf-8")
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+            p for p in (str(REPO_ROOT), os.environ.get("PYTHONPATH")) if p))
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "atta.spine.cli", "--project", str(self.root), "--jobs-dir",
+             str(self.jobs_dir), "work", "--interval", "10"], env=env, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        try:
+            calls = Path(str(self.plan) + ".calls")
+            deadline = time.monotonic() + 30
+            while not calls.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(calls.exists(), "the agent never started")
+            time.sleep(0.5)
+            sent = time.monotonic()
+            proc.send_signal(sig)
+            out, err = proc.communicate(timeout=60)
+            waited = time.monotonic() - sent
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+        self.assertEqual(proc.returncode, 0, out + err)
+        self.assertGreaterEqual(waited, 1.4, out)  # it waited for the 3 s agent
+        self.assertIn(f"{FLOW_JID} atta-exploradora ok", out)
+        self.assertIn(f"{FLOW_JID} save-artifact intake guardado", out)
+        self.assertLess(out.index("atta-exploradora ok"), out.index("conductor detenido"))
+        self.assertTrue((self.jobs_dir / FLOW_JID / "intake.md").exists())
+        status = json.loads((self.jobs_dir / ".work" / "status.json").read_text(encoding="utf-8"))
+        self.assertIn(FLOW_JID, status["summary"])
+        self.assertFalse(status["running"])
+
+    def test_sigterm_waits_for_the_running_agent(self):  # B1, S5
+        import signal
+        self.stop_while_an_agent_runs(signal.SIGTERM)
+
+    def test_sigint_waits_for_the_running_agent(self):  # B1, S5
+        import signal
+        self.stop_while_an_agent_runs(signal.SIGINT)
 
     def test_new_issue_goes_through_intake_to_spec_in_one_pass(self):  # S1, S2
         intake = ("DECISION: ACCEPT\nRISK: low\nSURFACES: none\n\n## Summary\n\nAgregar CSV.\n")

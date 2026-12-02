@@ -431,7 +431,18 @@ def _hold_on_red_base(args, cfg, jobs: JobStore, rows: list[dict]) -> None:
         print(line, file=sys.stderr)
 
 
+def _refuse_beside_conductor(jobs: JobStore) -> None:
+    """S5: `/atta run` (queue, start) must not race a running `atta work` on this checkout."""
+    from . import work  # lazy: work pulls in the runner, which the flow commands do not need
+    holder = work.active_conductor(jobs.root)
+    if holder is not None:
+        raise FlowError(f"Hay un conductor `atta work` en marcha en este checkout (pid "
+                        f"{holder.get('pid', '?')}, desde {holder.get('since', '?')}): no corras "
+                        "/atta run a la vez. Páusalo con `atta work --pause` o detenlo.")
+
+
 def cmd_queue(args, cfg, jobs: JobStore) -> int:
+    _refuse_beside_conductor(jobs)
     label = cfg["labels"]["queue"]
     operator_login: list[str] = []
 
@@ -465,6 +476,7 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
 # ---------------------------------------------------------------- start / worktree / publish
 
 def cmd_start(args, cfg, jobs: JobStore) -> int:
+    _refuse_beside_conductor(jobs)
     number = args.issue
     job_list = _all_jobs(jobs)
     existing = _job_for_issue(job_list, number)

@@ -19,6 +19,7 @@ from test_github import FakeGhMixin
 
 from atta.spine import baseline, cli, config, flow, issue as issue_md, machine, store
 from atta.spine.events import read_events
+from atta.spine.lock import job_lock
 from atta.spine.timeutil import from_iso
 
 GIT_ID = ["-c", "user.name=Atta Test", "-c", "user.email=atta@example.invalid",
@@ -2646,6 +2647,68 @@ class RemoteBranchDeletionTests(FlowBase):
         with self.assertRaises(flow.branches.BranchRefused):
             flow.delete_remote_branch(self.root, JID, BRANCH, cfg)
         self.assertEqual(self.git_calls, [])
+
+
+class ConductorExclusionTests(FlowBase):
+    """A3 T3 (S5): `atta queue` and `atta start` (what `/atta run` runs first) refuse while an
+    `atta work` conductor holds the checkout's lock; the conductor's own children pass; with no
+    conductor nothing changes (S8)."""
+
+    HOLDER = {"pid": 4242, "host": "mi-equipo", "since": "2025-01-01T12:00:00Z"}
+    MESSAGE = ("Hay un conductor `atta work` en marcha en este checkout (pid 4242, desde "
+               "2025-01-01T12:00:00Z): no corras /atta run a la vez. Páusalo con `atta work "
+               "--pause` o detenlo.\n")
+
+    def conductor(self, **status):
+        work = self.jobs_dir / ".work"
+        work.mkdir(parents=True, exist_ok=True)
+        (work / "holder.json").write_text(json.dumps(self.HOLDER), encoding="utf-8")
+        if status:
+            (work / "status.json").write_text(json.dumps(status), encoding="utf-8")
+        return job_lock(work, timeout=0)
+
+    def test_queue_and_start_are_refused_while_a_conductor_runs(self):
+        for argv in (("queue",), ("queue", "--json"), ("start", "12")):
+            with self.subTest(argv=argv), self.conductor():
+                before = os.listdir(self.jobs_dir)
+                self.assertEqual(self.run_cmd(*argv), (2, "", self.MESSAGE))
+                self.assertEqual(os.listdir(self.jobs_dir), before)
+                self.assertEqual(self.store.list_ids(), [])
+
+    def test_the_conductors_own_children_pass(self):
+        with self.conductor(), mock.patch.dict(os.environ, {"ATTA_CONDUCTOR": "4242"}):
+            self.assertTrue(self.ok("queue").startswith("ACCIÓN"))
+            self.assertEqual(self.ok("start", "12"), f"{JID}\n")
+
+    def test_another_conductors_variable_does_not_pass(self):
+        with self.conductor(), mock.patch.dict(os.environ, {"ATTA_CONDUCTOR": "1"}):
+            self.assertEqual(self.run_cmd("queue"), (2, "", self.MESSAGE))
+
+    def test_a_paused_conductor_between_passes_lets_run_through(self):
+        with self.conductor(running=True, pass_active=False):
+            (self.jobs_dir / ".work" / "paused").write_text("", encoding="utf-8")
+            self.assertTrue(self.ok("queue").startswith("ACCIÓN"))
+
+    def test_a_paused_conductor_with_a_pass_in_flight_still_refuses(self):
+        with self.conductor(running=True, pass_active=True):
+            (self.jobs_dir / ".work" / "paused").write_text("", encoding="utf-8")
+            self.assertEqual(self.run_cmd("queue"), (2, "", self.MESSAGE))
+
+    def test_queue_without_a_conductor_is_unchanged(self):  # S8
+        self.assertTrue(self.ok("queue").startswith("ACCIÓN"))
+        self.assertFalse((self.jobs_dir / ".work").exists())
+        # a leftover lock file from a conductor that ended is not a conductor
+        work = self.jobs_dir / ".work"
+        work.mkdir(parents=True)
+        (work / "holder.json").write_text(json.dumps(self.HOLDER), encoding="utf-8")
+        with job_lock(work, timeout=0):
+            pass
+        self.assertTrue(self.ok("queue").startswith("ACCIÓN"))
+
+    def test_start_without_a_conductor_is_unchanged(self):  # S8
+        self.assertEqual(self.ok("start", "12"), f"{JID}\n")
+        self.assertFalse((self.jobs_dir / ".work").exists())
+        self.assertEqual(self.run_cmd("start", "12")[2], f"El issue #12 ya tiene el job {JID}.\n")
 
 
 class CliDescriptionTests(unittest.TestCase):

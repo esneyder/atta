@@ -33,12 +33,19 @@ Rules per job (`drive`), the same as the skill (S4):
 A stopped job is skipped for the rest of this process's life and retried only when its stage
 changes (a person moved it) or after a restart of the conductor. Pause: marker file; status: a
 small JSON written each pass. One conductor per checkout: lock on `<jobs>/.work/.lock`.
+Stopping: SIGINT/SIGTERM (POSIX) only set a flag; workers finish their current step (the `then`
+of a `run` included), start no new `atta next`, and the main thread waits on per-worker Events
+(never `join`: CPython <= 3.12 loses a live thread when a signal lands in it), then writes the
+status. A second signal exits at once. On Windows Ctrl+C is caught around the wait the same way.
+`/atta run` is kept out (S5): `atta queue`/`atta start` refuse while this lock is held, except for
+the conductor's own children (`ATTA_CONDUCTOR` = its pid) or while paused with no pass in flight.
 There is no cost measuring and no cost cap (S6).
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import signal
 import socket
@@ -50,7 +57,7 @@ import time
 from pathlib import Path
 
 from . import machine, project, runner, timeouts
-from .lock import LockTimeout, job_lock
+from .lock import LOCK_NAME, LockTimeout, job_lock
 from .timeutil import to_iso, utcnow
 
 WORK_DIR = ".work"
@@ -63,6 +70,7 @@ DEFAULT_INTERVAL_S = 60
 SPINE_TIMEOUT_S = 3600
 WAIT_PHRASE = "sigue esperando tu revisión"
 OK, REFUSED = 0, 2
+CONDUCTOR_ENV = "ATTA_CONDUCTOR"   # set by the conductor for its `atta` children: its own pid
 
 _PACKAGE_PARENT = str(Path(__file__).resolve().parents[2])
 
@@ -90,6 +98,7 @@ def run_spine(root, jobs_dir, rest, timeout=SPINE_TIMEOUT_S) -> Proc:
     """`atta <rest>` as `python -m atta.spine.cli` (never PATH), cwd = root, stdin closed."""
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (_PACKAGE_PARENT, env.get("PYTHONPATH")) if p)
+    env[CONDUCTOR_ENV] = str(os.getpid())  # S5: lets queue/start tell the conductor from /atta run
     argv = [sys.executable, "-m", "atta.spine.cli", "--project", str(root),
             "--jobs-dir", str(jobs_dir), *rest]
     return _run(argv, root, env, timeout)
@@ -117,18 +126,36 @@ def _read_json(path: Path):
     return data if isinstance(data, dict) else None
 
 
-def _pid_alive(pid) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
+def _lock_held(work: Path) -> bool:
+    """True when another open file holds the conductor lock (non-blocking attempt; the lock file
+    is never created here: no file, no conductor)."""
+    if not (work / LOCK_NAME).exists():
         return False
-    if os.name == "nt":  # os.kill would terminate the process there: trust the flag
-        return True
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
+        with job_lock(work, timeout=0):
+            return False
+    except LockTimeout:
         return True
-    return True
+    except OSError:
+        return False
+
+
+def active_conductor(jobs_root):
+    """The holder of a running conductor that `/atta run` must not race (S5), else None.
+
+    None when no process holds the lock, when the caller is the conductor's own child
+    (`ATTA_CONDUCTOR` = the holder's pid), or when the conductor is paused with no pass in flight.
+    """
+    work = work_dir(jobs_root)
+    if not _lock_held(work):
+        return None
+    holder = _read_json(work / HOLDER_FILE) or {}
+    if str(holder.get("pid")) == os.environ.get(CONDUCTOR_ENV):
+        return None
+    status = _read_json(work / STATUS_FILE) or {}
+    if (work / PAUSE_FILE).exists() and not status.get("pass_active"):
+        return None
+    return holder
 
 
 # ---------------------------------------------------------------- conductor
@@ -141,6 +168,8 @@ class Conductor:
         self._cfg_loader = cfg_loader or (lambda: project.load_config(self.root))
         self._cfg = self._cfg_loader()
         self.stop = threading.Event()
+        self.signalled = False              # set by the signal handler (no locks there)
+        self._held: dict[str, dict] = {}    # job id → {"slots": Semaphore, "held": bool}
         self.stopped: dict[str, str] = {}   # job id → stage it was stopped in
         self._log_lock = threading.Lock()
         self.passes = 0
@@ -210,28 +239,56 @@ class Conductor:
                 self.log(jid, "reintento", f"la etapa cambió a {stage}")
             active.append(jid)
         slots = threading.Semaphore(max(int(self._cfg.get("concurrency") or 1), 1))
-        threads = []
+        self._mark_pass(True)
+        events = []
         for jid in active:
-            t = threading.Thread(target=self._worker, args=(jid, slots, summary), daemon=True)
-            threads.append(t)
-            t.start()
+            done = threading.Event()
+            events.append(done)
+            threading.Thread(target=self._worker, args=(jid, slots, summary, done),
+                             daemon=True).start()
         try:
-            for t in threads:
-                while t.is_alive():
-                    t.join(0.2)
-        except KeyboardInterrupt:
-            self.stop.set()
-            self.log(None, "detener", "espero a los agentes en curso (otra vez Ctrl+C no los espera)")
-            for t in threads:
-                t.join()
+            self._wait_for(events)
+        finally:
             self._record(summary)
-            raise
-        self._record(summary)
         return summary
+
+    def request_stop(self) -> None:
+        """Stop starting new work; what is running finishes (main thread only: it logs)."""
+        if not self.stop.is_set():
+            self.stop.set()
+            self.log(None, "detener", "espero a los agentes en curso (otra señal no los espera)")
+
+    def _wait_for(self, events) -> None:
+        """Wait on each worker's own Event, never on `join`: in CPython <= 3.12 a signal landing
+        in `Thread.join` marks a live thread as stopped. An interrupt only requests the stop;
+        a second one (stop already requested) leaves at once."""
+        while True:
+            try:
+                for done in events:
+                    while not done.wait(0.1):
+                        if self.signalled:
+                            self.request_stop()
+                if self.signalled:
+                    self.request_stop()
+                return
+            except KeyboardInterrupt:
+                if self.stop.is_set():
+                    raise
+                self.signalled = True
+                self.request_stop()
+
+    def _mark_pass(self, active) -> None:
+        status = _read_json(self.dir / STATUS_FILE) or {}
+        status.update(pass_active=active)
+        try:
+            _write_json(self.dir / STATUS_FILE, status)
+        except OSError:
+            pass
 
     def _record(self, summary) -> None:
         status = _read_json(self.dir / STATUS_FILE) or {}
-        status.update(last_pass_at=to_iso(utcnow()), passes=self.passes, summary=summary)
+        status.update(last_pass_at=to_iso(utcnow()), passes=self.passes, summary=summary,
+                      pass_active=False)
         try:
             _write_json(self.dir / STATUS_FILE, status)
         except OSError:
@@ -264,11 +321,13 @@ class Conductor:
                          f"falló (exit {got.code}): {got.err.strip()}; el job queda como está")
 
     # -- one job
-    def _worker(self, jid, slots, summary) -> None:
-        needs_slot = self._stage(jid) != "awaiting-merge"
-        if needs_slot:
-            slots.acquire()
+    def _worker(self, jid, slots, summary, finished) -> None:
+        state = {"slots": slots, "held": False}
+        self._held[jid] = state
         try:
+            if self._stage(jid) != "awaiting-merge" and not self._ensure_slot(jid):
+                summary[jid] = "interrumpido: el conductor se está deteniendo"
+                return
             try:
                 kind, text = self.drive(jid)
             except Exception as exc:  # noqa: BLE001 - one job never takes the conductor down
@@ -278,8 +337,24 @@ class Conductor:
                 self.log(jid, "detenido", text)
             summary[jid] = f"{kind}: {text}" if text else kind
         finally:
-            if needs_slot:
+            if state["held"]:
+                state["held"] = False
                 slots.release()
+            self._held.pop(jid, None)
+            finished.set()
+
+    def _ensure_slot(self, jid) -> bool:
+        """Hold one of the `concurrency` slots, blocking while none is free; False if the
+        conductor is stopping first. A job without a slot (it started in `awaiting-merge`) must
+        call this before any agent or non-merge command (S5, B2)."""
+        state = self._held.get(jid)
+        if state is None or state["held"]:
+            return True
+        while not state["slots"].acquire(timeout=0.1):
+            if self.stop.is_set():
+                return False
+        state["held"] = True
+        return True
 
     def drive(self, jid) -> tuple[str, str]:
         previous = None        # (agent, model, prompt) of the spawn that just finished
@@ -313,6 +388,8 @@ class Conductor:
                     return "stopped", (f"atta next repite el mismo spawn ({names}, mismo modelo y "
                                        "mismo prompt) justo después de que terminó: no escribió "
                                        "su artefacto")
+                if not self._ensure_slot(jid):
+                    return "interrumpido", "el conductor se está deteniendo"
                 reason = self._spawn(jid, kind, key)
                 if reason == "timeout":
                     previous = None
@@ -327,6 +404,8 @@ class Conductor:
                     commands = [list(action["argv"])] + [list(c) for c in action.get("then") or []]
                 except (KeyError, TypeError):
                     return "stopped", "atta next devolvió un run incompleto"
+                if commands[0][:2] != ["atta", "merge"] and not self._ensure_slot(jid):
+                    return "interrumpido", "el conductor se está deteniendo"
                 for n, argv in enumerate(commands):
                     if argv[:2] == ["atta", "merge"]:
                         if merge_asked:
@@ -412,7 +491,8 @@ def _holder_text(work) -> str:
 def _print_status(work) -> int:
     status = _read_json(work / STATUS_FILE)
     holder = _read_json(work / HOLDER_FILE)
-    running = bool(status and status.get("running") and _pid_alive(status.get("pid")))
+    # liveness from the lock (a crash leaves `running: true` behind, and pids get reused)
+    running = bool(status and status.get("running") and _lock_held(work))
     paused = (work / PAUSE_FILE).exists()
     print(f"Conductor: {'en marcha' if running else 'detenido'}"
           f"{' (pid ' + str(status.get('pid')) + ')' if running else ''}")
@@ -448,7 +528,7 @@ def cmd_work(args, cfg, jobs) -> int:
         return OK
     if args.status:
         return _print_status(work)
-    if args.interval < MIN_INTERVAL_S:
+    if not math.isfinite(args.interval) or args.interval < MIN_INTERVAL_S:
         print(f"El intervalo mínimo es de {MIN_INTERVAL_S} segundos.", file=sys.stderr)
         return REFUSED
     work.mkdir(parents=True, exist_ok=True)
@@ -469,15 +549,25 @@ def _serve(args, jobs, work) -> int:
     _write_json(work / STATUS_FILE, {**prior, "running": True, "pid": os.getpid(),
                                      "started": started})
     conductor = Conductor(args.root, jobs)
-    old = None
-    if os.name != "nt" and threading.current_thread() is threading.main_thread():
-        def _term(signum, frame):
-            raise KeyboardInterrupt
-        old = signal.signal(signal.SIGTERM, _term)
+    old = []
+    if threading.current_thread() is threading.main_thread():
+        def _signal(signum, frame):
+            # Only a flag: no locks, no logging here. The first signal asks for a graceful stop,
+            # a second one leaves at once (KeyboardInterrupt).
+            if conductor.signalled:
+                raise KeyboardInterrupt
+            conductor.signalled = True
+        for name in ("SIGINT", "SIGTERM"):  # Windows has no SIGTERM: Ctrl+C is caught around
+            sig = getattr(signal, name, None)  # the wait loops there as a KeyboardInterrupt
+            if sig is not None and (name == "SIGINT" or os.name != "nt"):
+                try:
+                    old.append((sig, signal.signal(sig, _signal)))
+                except (ValueError, OSError):
+                    pass
     conductor.log(None, "work", f"conductor iniciado (pid {os.getpid()})")
     was_paused = False
     try:
-        while True:
+        while not conductor.stop.is_set() and not conductor.signalled:
             if conductor.paused():
                 if not was_paused:
                     conductor.log(None, "pausa", "en pausa: no hago vueltas (atta work --resume)")
@@ -486,22 +576,27 @@ def _serve(args, jobs, work) -> int:
                 was_paused = False
                 conductor.run_pass()
             if args.once:
-                return OK
+                break
             deadline = time.monotonic() + args.interval
-            while time.monotonic() < deadline:
-                time.sleep(min(1.0, max(deadline - time.monotonic(), 0)))
-    except KeyboardInterrupt:
-        conductor.log(None, "work", "conductor detenido")
-        return OK
+            while time.monotonic() < deadline and not conductor.signalled:
+                time.sleep(min(0.2, max(deadline - time.monotonic(), 0)))
+    except KeyboardInterrupt:  # a second signal (or Ctrl+C while idle on Windows)
+        pass
     finally:
-        if old is not None:
-            signal.signal(signal.SIGTERM, old)
+        for sig, previous in old:
+            try:
+                signal.signal(sig, previous)
+            except (ValueError, OSError):
+                pass
         final = _read_json(work / STATUS_FILE) or {}
-        final.update(running=False)
+        final.update(running=False, pass_active=False)
         try:
             _write_json(work / STATUS_FILE, final)
         except OSError:
             pass
+    if conductor.signalled or conductor.stop.is_set():
+        conductor.log(None, "work", "conductor detenido")
+    return OK
 
 
 def register(subparsers) -> None:
@@ -509,7 +604,8 @@ def register(subparsers) -> None:
         "work", help="Conductor autónomo: trabaja la cola y los jobs sin que llames a /atta run.",
         description="Repite atta queue → start/refresh → next y ejecuta cada acción con las reglas "
                     "de /atta run, sin LLM orquestador. Un conductor por checkout (lock en "
-                    "atta/jobs/.work/). Ctrl+C o SIGTERM lo detienen tras los agentes en curso. "
+                    "atta/jobs/.work/). Ctrl+C o SIGTERM lo detienen tras los agentes en "
+                    "curso (una segunda señal sale ya). "
                     "Un job detenido no se reintenta hasta que cambie de etapa o reinicies el "
                     "conductor. No mide ni limita el costo. Sale 0 ok, 2 si ya hay otro conductor "
                     "o los argumentos no valen.")
