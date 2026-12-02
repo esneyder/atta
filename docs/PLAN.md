@@ -263,6 +263,19 @@ Queda **documentado para revisar**.
 Prioridad sugerida: ~~H3~~ (hecho) + P1 (pendiente, hasta tener datos) → H1 → H2 y H4 → H5 en F6 → H6, H7, H8. Para F5, leer la sección *Harness
 Design Breakdowns* del curso sobre Pi antes de escribir `PiRunner`.
 
+### 6.7 Jobs abandonados (backlog A1-A2, a revisar)
+
+Sale de la corrida de F4.x y H3 en el sandbox (dic-2026): los jobs #41 y #43 quedaron en `build` más de
+10 horas con la Cortadora lanzada (`pending_agent`) y sin respuesta guardada, mientras #42 y #44 se
+mergearon en 5-6 minutos. La espina no tiene un proceso propio: un job solo avanza mientras una sesión de
+`/atta run` llama a `atta next`, y el límite por etapa (`stage_timeouts_s`, F4 T5) solo se detecta en
+ese `atta next`. Si la sesión termina con agentes en curso, nada avisa.
+
+| # | Hueco | Propuesta | Tipo |
+|---|---|---|---|
+| A1 | Un job sin avance por encima del límite de su etapa no se ve sin correr `atta next` | `atta status`, `atta queue`, el tablero y `atta doctor` marcan «sin avance hace X (límite Y)» leyendo `stage_since`, `pending_agent` y `stage_timeouts_s`, sin escribir nada; el mensaje dice cómo retomarlo (`/atta run`) | Script |
+| A2 | `/atta run` puede terminar con agentes lanzados sin respuesta (por ejemplo, al avisar que hay PR esperando el merge) | El skill no cierra el recorrido mientras `atta next` informe un agente pendiente de esta sesión; al cerrar, lista los jobs que quedan en curso y cómo retomarlos | Prompt + script |
+
 ## 7. Decisiones
 
 **Tomadas**
