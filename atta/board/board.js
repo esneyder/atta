@@ -396,12 +396,18 @@
     const keepArts = !fresh && artsFor === j.id + "|" + j.stage_since + "|" + j.round ? $("arts") : null;
     const scroll = drawer.querySelector(".d-body") ? drawer.querySelector(".d-body").scrollTop : 0;
     const hadFocus = drawer.contains(document.activeElement) && document.activeElement.id === "d-close";
+    // Moving the kept list out of the old drawer resets the scroll of every element inside it:
+    // remember where each open artifact was scrolled (and what had focus) to put it back.
+    const preScroll = keepArts ? Array.from(keepArts.querySelectorAll("pre"), (p) => [p, p.scrollTop, p.scrollLeft]) : [];
+    const artFocus = keepArts && keepArts.contains(document.activeElement) ? document.activeElement : null;
     const close = h("button", { class: "d-close", id: "d-close", type: "button", "aria-label": "Cerrar detalle" }, "✕");
     close.addEventListener("click", closeDrawer);
     const { head, body, arts } = drawerContent(j);
     if (keepArts) arts.replaceWith(keepArts);
     drawer.replaceChildren(close, head, body);
+    preScroll.forEach(([p, top, left]) => { p.scrollTop = top; p.scrollLeft = left; });
     if (!fresh) body.scrollTop = scroll;
+    if (artFocus) artFocus.focus({ preventScroll: true });
     drawer.hidden = false;
     document.body.classList.add("drawer-open");
     document.documentElement.style.setProperty("--hdr", document.querySelector("header.top").offsetHeight + "px");
