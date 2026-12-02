@@ -22,7 +22,7 @@ Rama: `feat/a3-conductor` (desde `main` en 9f34fca; `develop` recreada en 9f34fc
 | T2 | S2, S3, S4 | Runner: lanzar un spawn o un spawn-group con `claude -p --agent --output-format json --permission-mode acceptEdits --no-session-persistence`, clasificar el resultado por `is_error`/`terminal_reason`/`api_error_status`/`permission_denials` (ok, fallo de modelo, deny del guard, otro), `claude` falso para los tests, y que el guard trate un payload con `agent_type` `atta-*` como subagente (L4: sin `agent_id` hoy lo ve como sesión principal). Risk: item 2 | hecho; verify PASS tras 2 correcciones (L7, L8, L9) | 62336c5, 02a9c0b, fc6ad62, c14d335 |
 | T3 | S1, S4, S5, S6, S8 | `atta work`: bucle de cola y jobs, reglas de S4, intervalo, lock por checkout, pausa | hecho; verify PASS tras 2 correcciones (L11-L13) | e2803a6, d13bc86, fa8920c, 7f4c26d |
 | T4 | S7 | A1: «sin avance» en status, queue, tablero y doctor | hecho (L14) | 1213629 |
-| T5 | S1-S8 | README, PLAN (A1-A3), arquitectura y `fabrica-automatica.md` (A3 como motor; P3 pasa a ser `atta work`) | hecho (L15) | |
+| T5 | S1-S8 | README, PLAN (A1-A3), arquitectura y `fabrica-automatica.md` (A3 como motor; P3 pasa a ser `atta work`) | hecho (L15) | 12c3977 |
 
 ## Log
 
