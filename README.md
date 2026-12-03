@@ -726,7 +726,9 @@ muestra como «detenido (misma etapa): reinicia el conductor o mueve el job».
 
 **Un deny del guard ya no detiene el job (U7).** Es un aviso: el conductor registra en `work.log`
 `<job> <agente> aviso del guard: <mensaje>` (literal; también en `status.json` → `guard`, los últimos
-5 por job), trata la corrida como `ok` y vuelve a pedir `atta next`. Decide el artefacto: si el
+5 por job), trata la corrida como `ok` y vuelve a pedir `atta next`. La excepción es una corrida
+que falló (`is_error` o salida distinta de 0, sin ser falla de modelo): sigue siendo un error, el
+conductor avisa del deny y detiene el job con el motivo real. Decide el artefacto: si el
 agente se adaptó y lo escribió, el job sigue; si no escribió nada, `atta next` repite el mismo
 `spawn` y la regla de spawn repetido detiene el job. Si el agente falló por cuota, rate limit o red
 y además hubo un deny del guard, el conductor igual corre `atta model-failed` y avisa.

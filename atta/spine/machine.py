@@ -154,7 +154,8 @@ def check(job: dict, to: str) -> None:
     if frm == "needs-human" and to == "gate" and not gate_retryable(job):
         raise Refused(
             f"El job {job['id']} no vuelve de needs-human a gate: el Filtro solo se retoma "
-            "cuando lo detuvo una falla de configuración o una base en rojo."
+            "cuando lo detuvo una falla de configuración o una base en rojo. Si el Filtro ya "
+            f"pasó a mano, sigue con `atta advance {job['id']} build`."
         )
     if frm == "spec-review" and to == "spec" and spec_revise_capped(job):
         raise Refused(

@@ -247,7 +247,8 @@ class AdvanceTests(MachineTestBase):
     def test_needs_human_to_gate_is_refused_without_a_config_stop(self):
         self.walk("spec", "build", "gate", "needs-human")
         message = ("El job 12-exportar-csv no vuelve de needs-human a gate: el Filtro solo se "
-                   "retoma cuando lo detuvo una falla de configuración o una base en rojo.")
+                   "retoma cuando lo detuvo una falla de configuración o una base en rojo. Si "
+                   "el Filtro ya pasó a mano, sigue con `atta advance 12-exportar-csv build`.")
         self.assertRefused("gate", message)
         self.set_gate_failure("code")
         self.assertRefused("gate", message)
