@@ -143,6 +143,16 @@ dl.facts .mono { font: var(--text-pequeno); font-family: var(--font-mono); }
 .d-head .stall { align-self: flex-start; }
 .reply-slot { margin-top: var(--space-2); }
 .reply-slot:empty { display: none; }
+.reply-box { display: flex; flex-direction: column; gap: var(--space-2); border: 1px solid var(--culona); border-radius: var(--radius-md); padding: var(--space-4); }
+.reply-box p { margin: 0; }
+.reply-q { max-height: 8rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--text-pequeno); }
+.reply-box textarea { width: 100%; min-height: 4.5rem; max-height: 10rem; resize: vertical; font: var(--text-pequeno); color: var(--tinta); background: var(--fondo); border: 1px solid var(--tinta-suave); border-radius: var(--radius-md); padding: var(--space-2); }
+.reply-box textarea:disabled { opacity: .7; }
+.reply-row { display: flex; gap: var(--space-4); align-items: center; flex-wrap: wrap; }
+.reply-row .btn { min-height: 36px; }
+.reply-row .btn:disabled { opacity: .5; cursor: default; }
+.reply-msg { font: var(--text-pequeno); overflow-wrap: anywhere; }
+.reply-msg.err { color: var(--culona); }
 .tl { display: flex; flex-direction: column; gap: var(--space-2); }
 details.grp { border: 1px solid var(--linea); border-radius: var(--radius-md); }
 details.grp > summary { cursor: pointer; padding: var(--space-2) var(--space-4); font: var(--text-pequeno); display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; min-height: 36px; }

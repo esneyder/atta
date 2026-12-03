@@ -295,7 +295,7 @@
         extLink(j.pr_url, "Abrir PR" + (j.pr ? " #" + j.pr : "")),
         extLink(issueUrl(j), "Abrir issue" + (j.issue ? " #" + j.issue : "")),
         wide),
-      // T2 llenará este hueco con el cuadro «Responder» (needs-human / needs-info).
+      // Cuadro «Responder» (needs-human / needs-info): lo llena fillReplySlot.
       h("div", { class: "reply-slot", id: "reply-slot", "data-slot": "reply" }));
     const body = h("div", { class: "d-body" });
     if (j.state === "human") {
@@ -463,7 +463,9 @@
     close.addEventListener("click", closeDrawer);
     const { head, body, arts } = drawerContent(j);
     if (keepArts) arts.replaceWith(keepArts);
+    const typing = replyFocus();
     drawer.replaceChildren(close, head, body);
+    fillReplySlot(j, typing);
     if (!fresh) body.scrollTop = scroll;
     if (artFocus) artFocus.focus({ preventScroll: true });
     drawer.hidden = false;
@@ -834,6 +836,136 @@
     const first = items[0], lastEl = items[items.length - 1], now = document.activeElement;
     if (e.shiftKey && (now === first || !readerEl.contains(now) || now.classList.contains("reader"))) { e.preventDefault(); lastEl.focus(); }
     else if (!e.shiftKey && now === lastEl) { e.preventDefault(); first.focus(); }
+  }
+
+  // --- responder a la colonia (S1, S3) -------------------------------------------------------------
+  // Única escritura del hormiguero: POST /api/jobs/<id>/reply con el token de la página (meta
+  // atta-token) y Content-Type application/json. El cuadro vive entre repintados (el sondeo de
+  // 5 s reconstruye el cajón): se conserva el mismo elemento, su texto, el foco y la selección.
+
+  let reply = null; // { jid, key, el, ta, btn, msg, sent, done }
+  const replyKey = (j) => j.id + "|" + j.stage + "|" + j.stage_since;
+  const pageToken = () => {
+    const m = document.querySelector('meta[name="atta-token"]');
+    return (m && m.getAttribute("content")) || "";
+  };
+
+  function replyFocus() {
+    if (!reply || !reply.ta || document.activeElement !== reply.ta) return null;
+    return { start: reply.ta.selectionStart, end: reply.ta.selectionEnd, scroll: reply.ta.scrollTop };
+  }
+
+  function fillReplySlot(j, typing) {
+    const slot = $("reply-slot");
+    if (!slot) return;
+    const waiting = j.stage === "needs-human" || j.stage === "needs-info";
+    if (reply && reply.jid !== j.id) reply = null;
+    // Ya enviada la respuesta, la confirmación se queda aunque el job cambie de etapa.
+    if (!waiting && !(reply && reply.done)) { reply = null; return; }
+    if (waiting && (!reply || reply.key !== replyKey(j))) reply = newReply(j);
+    slot.appendChild(reply.el);
+    if (typing && reply.ta) {
+      reply.ta.focus({ preventScroll: true });
+      reply.ta.setSelectionRange(typing.start, typing.end);
+      reply.ta.scrollTop = typing.scroll;
+    }
+  }
+
+  // Primeras líneas de un texto, acotadas: lo que se muestra de un artefacto como «la pregunta».
+  const clip = (text, max) => (text.length > max ? text.slice(0, max).trimEnd() + "…" : text);
+  function questionsOf(md) {
+    const lines = String(md || "").split(/\r\n|\r|\n/);
+    const at = lines.findIndex((l) => /^##\s+questions\s*$/i.test(l.trim()));
+    if (at < 0) return null;
+    const out = [];
+    for (const l of lines.slice(at + 1)) { if (/^#/.test(l)) break; out.push(l); }
+    const text = out.join("\n").trim();
+    return text ? clip(text, 1500) : null;
+  }
+  function humanQuestion(j, files) {
+    const by = (name) => files.find((f) => f.path === name);
+    const say = (f) => f && (f.summary || f.first_line);
+    const decision = by("decision.md");
+    if (decision && /ESCALATE/.test(decision.first_line || "") && say(decision)) return say(decision);
+    const timeout = files.find((f) => /^[^/]*timeout[^/]*\.md$/.test(f.path));
+    if (timeout && say(timeout)) return say(timeout);
+    const builds = files.filter((f) => /^round-[0-9]+\/build\.md$/.test(f.path) && /BLOCKED/.test(f.first_line || ""));
+    const blocked = builds[builds.length - 1];
+    if (blocked && say(blocked)) return say(blocked);
+    return j.human_reason || "La colonia lo deja en tus manos: dime cómo seguir.";
+  }
+  async function loadQuestion(j, box) {
+    const base = "/api/jobs/" + encodeURIComponent(j.id);
+    let text = null;
+    try {
+      if (j.stage === "needs-info") {
+        const res = await fetch(base + "/file?path=intake.md", { cache: "no-store" });
+        if (res.ok) text = questionsOf(await res.text());
+        text = text || "La Exploradora necesita más información del issue; mira intake.md.";
+      } else {
+        const res = await fetch(base + "/files", { cache: "no-store" });
+        text = clip(humanQuestion(j, res.ok ? (await res.json()).files : []), 1500);
+      }
+    } catch (err) {
+      text = j.human_reason || "La colonia espera tu respuesta.";
+    }
+    box.textContent = text;
+  }
+
+  function newReply(j) {
+    const info = j.stage === "needs-info";
+    const state = { jid: j.id, key: replyKey(j), stage: j.stage, sent: false, done: null };
+    const lead = h("p", { class: "meta" }, info ? "La Exploradora pregunta:" : "La colonia pide tu decisión:");
+    const question = h("p", { class: "reply-q", id: "reply-q" }, "Leyendo la pregunta…");
+    const ta = h("textarea", { id: "reply-text", rows: 3, maxlength: 20000, "aria-describedby": "reply-q",
+      "aria-label": "Responder", placeholder: info ? "Tu respuesta se publica como comentario en el issue." : "Tu respuesta vuelve a la colonia como feedback." });
+    const btn = h("button", { class: "btn", type: "button", id: "reply-send" }, "Enviar");
+    const msg = h("p", { class: "reply-msg", id: "reply-msg", role: "status" });
+    const row = h("div", { class: "reply-row" }, btn, msg);
+    const el = h("div", { class: "reply-box" }, lead, question, h("label", { class: "sr", for: "reply-text" }, "Responder"), ta, row);
+    Object.assign(state, { el, ta, btn, msg });
+    btn.addEventListener("click", () => sendReply(j.id, j.stage, j.issue, state));
+    loadQuestion(j, question);
+    return state;
+  }
+
+  async function sendReply(jid, stage, issue, st) {
+    if (st.sent || st.done) return;
+    const text = st.ta.value;
+    if (!text.trim()) { st.msg.textContent = "Escribe una respuesta antes de enviar."; st.msg.className = "reply-msg err"; return; }
+    st.sent = true; // una sola respuesta por entrada de etapa
+    st.btn.disabled = true;
+    st.msg.className = "reply-msg";
+    st.msg.textContent = "Enviando…";
+    let ok = false, text2 = "No pude enviar la respuesta.";
+    try {
+      const res = await fetch("/api/jobs/" + encodeURIComponent(jid) + "/reply", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-Atta-Token": pageToken() },
+        body: JSON.stringify({ text })
+      });
+      let payload = null;
+      try { payload = await res.json(); } catch (err) { payload = null; }
+      if (res.ok && payload && payload.ok) {
+        ok = true;
+        text2 = stage === "needs-info"
+          ? "Comentario publicado en el issue #" + (payload.issue ?? issue ?? "—") + "." + (typeof payload.note === "string" ? " " + payload.note : "")
+          : "Respuesta guardada: el conductor la toma en su próxima vuelta.";
+      } else if (payload && typeof payload.error === "string") text2 = payload.error;
+    } catch (err) { text2 = "No pude conectar con el hormiguero."; }
+    st.msg.textContent = text2;
+    if (ok) {
+      st.done = text2;
+      st.ta.disabled = true;
+      st.msg.className = "reply-msg ok";
+      $("announce").textContent = text2;
+    } else {
+      st.sent = false; // un error se puede reintentar; el texto sigue ahí
+      st.btn.disabled = false;
+      st.msg.className = "reply-msg err";
+    }
   }
 
   // --- datos ---------------------------------------------------------------------------------

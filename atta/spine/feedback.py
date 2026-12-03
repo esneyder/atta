@@ -87,20 +87,26 @@ def write_next(job_dir: Path, text: str) -> Path:
             k += 1
 
 
-def cmd_feedback(args, cfg, jobs) -> int:
-    from .cli import _voice_line
-    jid = sanitize_id(args.job)
-    jobs.load(jid)  # unknown job: StoreError → exit 2
-    text = _read_text(args)
+class NotWaiting(Exception):
+    """The job is not in a stage that takes a person's feedback; nothing was written."""
+
+
+def submit(jobs, jid: str, text: str) -> tuple[Path, str, dict]:
+    """Write `text` to the next `feedback-<k>.md` of a `needs-human` job and move it to
+    `TARGET`; return (file, previous stage, new job). The single path for the CLI and the board.
+
+    `machine.advance` takes the same (non re-entrant) job lock, so the lock is released before
+    it; if the advance fails, the file this call wrote is removed. Raises NotWaiting (wrong
+    stage, nothing written), and lets LockTimeout, machine.Refused and StoreError through."""
     job_dir = jobs.job_dir(jid)
     with job_lock(job_dir):
         job = jobs.load(jid)
         stage = job["stage"]
         if stage not in ACCEPTS:
             note = _INSTEAD.get(stage)
-            raise _refuse(note.format(jid=jid) if note else
-                          f"El job {jid} está en {stage}: no espera feedback de una persona "
-                          "(solo needs-human).")
+            raise NotWaiting(note.format(jid=jid) if note else
+                             f"El job {jid} está en {stage}: no espera feedback de una persona "
+                             "(solo needs-human).")
         machine.check(job, TARGET)
         path = write_next(job_dir, text)
     try:
@@ -108,6 +114,18 @@ def cmd_feedback(args, cfg, jobs) -> int:
     except BaseException:
         path.unlink(missing_ok=True)
         raise
+    return path, stage, new
+
+
+def cmd_feedback(args, cfg, jobs) -> int:
+    from .cli import _voice_line
+    jid = sanitize_id(args.job)
+    jobs.load(jid)  # unknown job: StoreError → exit 2
+    text = _read_text(args)
+    try:
+        path, stage, new = submit(jobs, jid, text)
+    except NotWaiting as exc:
+        raise _refuse(str(exc))
     print(f"Feedback guardado en {path.name}. {_voice_line(new, stage, TARGET, cfg)}")
     return OK
 
