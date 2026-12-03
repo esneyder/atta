@@ -14,7 +14,10 @@ A configuration problem (no checks, missing command or shell, wrong branch) is n
 the result is `config`, it is never cached and the next call tries again.
 
 Result: {sha, result: pass|fail|config, failed_check, exit_code, timed_out, tail, duration_s,
-attempts, ts, problems (config only), cached (True when read from the cache)}.
+attempts, ts, checks, problems (config only), cached (True when read from the cache)}.
+`checks` ({name: "pass"|"fail"}, U8) is the per-check outcome of the last attempt, in the fail-fast
+order of the run: the checks after the first failure are absent (unknown). A cache file written by
+an older Atta has no `checks`: `failing_checks` treats it as unknown.
 Every run appends an event `{"ts", "event": "baseline", "sha", "result", "duration_s",
 "attempts"}` to `<jobs>/.baseline/events.jsonl`; `atta start` also copies it to the job's
 events.jsonl and keeps `baseline` ({sha, result, failed_check}) in job.json.
@@ -82,6 +85,19 @@ def _write_cache(base: Path, sha: str, result: dict) -> None:
     tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
                    newline="\n")
     _replace(str(tmp), _cache_path(base, sha))
+
+
+def failing_checks(root, cfg: dict, sha: str | None, *, jobs_dir=None) -> list[str] | None:
+    """U8: the names of the checks that failed on the cached baseline of `sha`, or None when
+    that is unknown: `gate.baseline` off, no `sha`, nothing cached, or a cache file from an
+    older Atta without per-check results. [] is a known base where no check failed."""
+    if not sha or mode_of(cfg) == "off":
+        return None
+    cached = read_cache(base_dir(root, jobs_dir), sha)
+    outcome = cached.get("checks") if cached else None
+    if not isinstance(outcome, dict):
+        return None
+    return [name for name, state in outcome.items() if state == FAIL]
 
 
 def clear(root, sha: str, *, jobs_dir=None) -> bool:
@@ -187,14 +203,17 @@ def _tail(text: str) -> str:
     return tail[-TAIL_CHARS:]
 
 
-def _attempt(spec: dict, worktree: Path) -> dict | None:
-    """Run every check in order on `worktree`; None when all pass, else the failure."""
+def _attempt(spec: dict, worktree: Path) -> tuple[dict | None, dict]:
+    """Run every check in order on `worktree`: (None or the failure, {name: pass|fail} of the
+    checks that ran)."""
+    outcome: dict = {}
     for chk in spec["checks"]:
         run = gate._run_check(chk, worktree)
+        outcome[run.name] = PASS if run.ok else FAIL
         if not run.ok:
-            return {"failed_check": run.name, "exit_code": run.exit_code,
-                    "timed_out": run.timed_out, "tail": _tail(run.output)}
-    return None
+            return ({"failed_check": run.name, "exit_code": run.exit_code,
+                     "timed_out": run.timed_out, "tail": _tail(run.output)}, outcome)
+    return None, outcome
 
 
 def _event(sha: str, result: dict) -> dict:
@@ -239,10 +258,10 @@ def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) ->
         try:
             spec = gate.load_checks(root)
             start = time.monotonic()
-            failure, attempts = None, 0
+            failure, attempts, outcome = None, 0, {}
             with _clean_worktree(root, base, sha) as worktree:
                 for attempts in range(1, ATTEMPTS + 1):
-                    failure = _attempt(spec, worktree)
+                    failure, outcome = _attempt(spec, worktree)
                     if failure is None:
                         break
         except gate.GateError as exc:
@@ -253,7 +272,7 @@ def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) ->
                   "timed_out": failure["timed_out"] if failure else False,
                   "tail": failure["tail"] if failure else "",
                   "duration_s": round(time.monotonic() - start, 3), "attempts": attempts,
-                  "ts": to_iso(utcnow())}
+                  "ts": to_iso(utcnow()), "checks": outcome}
         _write_cache(base, sha, result)
         append_event(base, _event(sha, result))
         return result

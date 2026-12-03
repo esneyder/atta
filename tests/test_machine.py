@@ -214,10 +214,39 @@ class AdvanceTests(MachineTestBase):
         self.assertEqual([(e["from"], e["to"]) for e in events.read_events(self.dir)][-2:],
                          [("gate", "needs-human"), ("needs-human", "gate")])
 
+    def test_needs_human_back_to_gate_after_a_base_stop_keeps_counters(self):
+        self.walk("spec", "build", "gate")
+        self.set_gate_failure("base")
+        before = self.go("needs-human")
+        job = self.go("gate")
+        self.assertEqual(job["stage"], "gate")
+        for key in ("gate_rounds", "review_rounds", "total_rounds", "sync_attempts"):
+            self.assertEqual(job[key], before[key], key)
+        self.assertEqual([(e["from"], e["to"]) for e in events.read_events(self.dir)][-2:],
+                         [("gate", "needs-human"), ("needs-human", "gate")])
+
+    def test_a_base_stop_is_not_a_config_stop(self):
+        # `next` retries on its own only a config stop (machine.gate_config_stop).
+        self.assertTrue(machine.gate_config_stop({"gate_failure": {"kind": "config"}}))
+        self.assertFalse(machine.gate_config_stop({"gate_failure": {"kind": "base"}}))
+
+    def test_voice_for_a_base_stop_and_its_rerun(self):
+        job = {"id": "12-exportar-csv", "gate_rounds": 0, "worktree": "/w/12",
+               "gate_failure": {"kind": "base", "reason": "`lint` ya fallaba en la base abc1234, "
+                                                           "no por este job."}}
+        self.assertEqual(voice.for_transition(job, "gate", "needs-human", "develop"),
+                         "El Filtro se detuvo: la base está en rojo, no el código del job, y no "
+                         "gasta ronda. `lint` ya fallaba en la base abc1234, no por este job. "
+                         "Arregla la base en un PR aparte; después corre `atta advance "
+                         "12-exportar-csv gate` y `atta gate 12-exportar-csv --worktree /w/12 "
+                         "--base origin/develop` otra vez.")
+        self.assertEqual(voice.for_transition(job, "needs-human", "gate"),
+                         "La base ya está arreglada: el Filtro vuelve a correr en la misma ronda.")
+
     def test_needs_human_to_gate_is_refused_without_a_config_stop(self):
         self.walk("spec", "build", "gate", "needs-human")
         message = ("El job 12-exportar-csv no vuelve de needs-human a gate: el Filtro solo se "
-                   "retoma cuando lo detuvo una falla de configuración.")
+                   "retoma cuando lo detuvo una falla de configuración o una base en rojo.")
         self.assertRefused("gate", message)
         self.set_gate_failure("code")
         self.assertRefused("gate", message)

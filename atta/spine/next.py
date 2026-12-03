@@ -96,6 +96,11 @@ APPROVE and the worktree HEAD is still the commit that passed merge-checks; othe
 That check reads the job folder and runs two local, read-only git commands in the worktree
 (never the network): whether the PR is still open is checked by `atta handoff` itself.
 
+Red base (U8): a checks.md FAIL with `KIND: base` goes to needs-human like a config one, without
+spending a round (gate.py); a code FAIL that lists checks under `## Ya fallaban en la base` tells
+the Cortadora, in the next prompt, to fix only the new failures. Every Cortadora prompt carries
+OUT_OF_SCOPE_RULE (no files outside the spec's FILES to fix a failure of the base).
+
 Configuration failures of the Filtro (T9, S2): a `checks.md` FAIL with `KIND: config` (see
 gate.py; a FAIL without `KIND:` is `code`) never goes back to build and never spends a round: the
 job goes `gate → needs-human` (the reason is in checks.md and job.json `gate_failure`). On that
@@ -699,6 +704,22 @@ def _previous_files(c: _Ctx) -> list[Path]:
     return files
 
 
+OUT_OF_SCOPE_RULE = (
+    "Never edit files outside the spec's FILES / scope to make a failure that already exists on "
+    "the base pass: report it under ## Risks in build.md instead.")
+
+
+def _base_red_note(c: _Ctx) -> str:
+    """U8: the checks the last round's checks.md says already failed on the base, for the prompt."""
+    names = gate.report_base_failing(c.dir / f"round-{c.round - 1}" / "checks.md") \
+        if c.round > 1 else []
+    if not names:
+        return ""
+    listed = ", ".join(f"`{n}`" for n in names)
+    return (f" These checks already failed on the base before this job touched anything: "
+            f"{listed}. Fix only the failures that are new; leave those alone and report them.")
+
+
 def _cortadora_spawn(c: _Ctx, build: Path, note: str = "") -> dict:
     # S8: T3 from round 2 (`Round: N` = total_rounds + 1) or at high/unknown risk.
     tier, escalate = c.stage("cortadora")
@@ -708,8 +729,8 @@ def _cortadora_spawn(c: _Ctx, build: Path, note: str = "") -> dict:
     return _spawn("atta-cortadora", c.model("cortadora", tier=tier, escalate=escalate), (
         f"{c.head()} Round: {c.round}. Worktree: {c.worktree}. Base: {c.base}. "
         f"Round folder: {c.round_dir}. {DATA_NOTE} Build spec.md test-first inside the "
-        f"worktree and write {build} and nothing else outside it.{read}{note}"
-        f"{c.lessons(diff=True)}"), c.tier("cortadora", tier=tier, escalate=escalate))
+        f"worktree and write {build} and nothing else outside it. {OUT_OF_SCOPE_RULE}"
+        f"{_base_red_note(c)}{read}{note}{c.lessons(diff=True)}"), c.tier("cortadora", tier=tier, escalate=escalate))
 
 
 def _build_retry_used(c: _Ctx) -> dict | None:
@@ -831,8 +852,9 @@ def _gate(c: _Ctx) -> dict:
         return _gate_run(c)
     if _first_line(checks) == "GATE: PASS":
         return _run("advance", c.jid, "review")
-    if gate.report_kind(checks) == gate.KIND_CONFIG:
-        # T9: a configuration failure is for a person; it never spends a round.
+    if gate.report_kind(checks) in (gate.KIND_CONFIG, gate.KIND_BASE):
+        # T9: a configuration failure is for a person; it never spends a round. U8: neither
+        # does a red base (every failing check also fails on the base the job started from).
         return _run("advance", c.jid, "needs-human")
     return _rework(c.job, c.cfg)
 

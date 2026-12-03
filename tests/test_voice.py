@@ -17,6 +17,12 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(voice.rounds_exhausted(12),
                          "12 rondas sin pasar el filtro. Te lo dejamos a ti.")
 
+    def test_gate_base_stopped_without_job_data_names_the_commands_generically(self):
+        self.assertEqual(voice.gate_base_stopped(),
+                         "El Filtro se detuvo: la base está en rojo, no el código del job, y no "
+                         "gasta ronda. Arregla la base en un PR aparte; después corre el Filtro "
+                         "otra vez con `atta advance <job> gate` y `atta gate`.")
+
     def test_gate_failed(self):
         self.assertEqual(voice.gate_failed(2), "El Filtro no pasó: 2 tests fallan.")
         self.assertEqual(voice.gate_failed(1), "El Filtro no pasó: 1 test falla.")

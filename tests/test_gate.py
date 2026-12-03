@@ -12,7 +12,7 @@ from unittest import mock
 import support  # noqa: F401
 from support import ATTA_DIR, TempDirMixin
 
-from atta.spine import config, gate
+from atta.spine import baseline, config, gate
 
 GIT_ID = ["-c", "user.name=Atta Test", "-c", "user.email=atta@example.invalid",
           "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]
@@ -811,6 +811,125 @@ def missing_msg(command, name):
 def missing_script_msg(command, name):
     return (f"No se encontró «{command}» (check «{name}») en el checkout principal. "
             "Agrégalo o corrige atta/checks.json en el checkout principal.")
+
+
+class BaseRedTests(GateFixture, unittest.TestCase):
+    """U8 (S3, S4): a check failing on the job that also fails on the cached baseline of the base
+    SHA the job started from is the base's, not the code's."""
+
+    def setUp(self):
+        super().setUp()
+        self.jobs_dir = self.tmp / "jobs"
+        self.sha7 = self.base[:7]
+
+    def cache(self, outcome, result="fail", sha=None):
+        data = {"sha": sha or self.base, "result": result, "failed_check": None, "exit_code": 1,
+                "timed_out": False, "tail": "", "duration_s": 1, "attempts": 1,
+                "ts": "2026-01-01T00:00:00Z"}
+        if outcome is not None:
+            data["checks"] = outcome
+        baseline._write_cache(baseline.base_dir(self.main, self.jobs_dir), sha or self.base, data)
+
+    def gate_job(self, **kw):
+        return self.run_gate(job={"id": "12-job", "base_sha": self.base}, **kw)
+
+    def run_gate(self, job="12-job", **kw):
+        kw.setdefault("base_ref", self.base)
+        kw.setdefault("config", self.cfg)
+        return gate.run_gate(self.main, self.wt, job, self.round, **kw)
+
+    def lint_red(self):
+        self.set_checks([check("lint", FAIL), check("tests", OK)])
+
+    def test_every_failing_check_red_on_the_base_is_kind_base(self):
+        self.lint_red()
+        self.cache({"lint": "fail"})
+        result = self.gate_job()
+        self.assertEqual((result.passed, result.kind, result.failed_check), (False, "base", "lint"))
+        lines = self.report().splitlines()
+        self.assertEqual(lines[0], "GATE: FAIL")
+        self.assertEqual(lines[2], "KIND: base")
+        self.assertEqual(result.summary, f"El Filtro no pasó: `lint` ya fallaba en la base "
+                                         f"{self.sha7}, no por este job.")
+        self.assertIn(self.sha7, result.summary)
+        section = self.section("Base en rojo")
+        self.assertIn("`lint`", section)
+        self.assertIn(self.sha7, section)
+        self.assertIn("Arregla la base en un PR aparte; después corre atta gate otra vez", section)
+        self.assertIn("atta gate 12-job --worktree", section)
+        self.assertEqual(gate.report_kind(self.round / "checks.md"), "base")
+        # the check after the base failure still ran, to look for a new failure
+        self.assertIn("- `tests`: exit 0", self.section("Checks"))
+
+    def test_base_failure_is_recorded_in_job_json(self):
+        self.lint_red()
+        self.cache({"lint": "fail"})
+        job_dir = self.round.parent
+        from atta.spine import store
+        jobs = store.JobStore(self.jobs_dir)
+        job = store.new_job(12, "Job", None, self.cfg, support.T0)
+        job["id"] = "12-job"
+        job["base_sha"] = self.base
+        job_dir.mkdir(parents=True, exist_ok=True)
+        jobs.save(job)
+        self.run_gate(job="12-job")
+        failure = jobs.load("12-job")["gate_failure"]
+        self.assertEqual(failure["kind"], "base")
+        self.assertIn("lint", failure["reason"])
+
+    def test_a_new_failure_next_to_a_base_one_stays_code_and_names_the_base_ones(self):
+        self.set_checks([check("lint", FAIL), check("tests", py("import sys; sys.exit(3)"))])
+        self.cache({"lint": "fail", "tests": "pass"})
+        result = self.gate_job()
+        self.assertEqual((result.kind, result.failed_check), ("code", "tests"))
+        self.assertEqual(self.report().splitlines()[2], "KIND: code")
+        section = self.section("Ya fallaban en la base")
+        self.assertIn("`lint`", section)
+        self.assertNotIn("`tests`", section)
+        self.assertEqual(gate.report_base_failing(self.round / "checks.md"), ["lint"])
+
+    def test_a_check_that_passed_on_the_base_and_fails_now_is_code(self):
+        self.lint_red()
+        self.cache({"lint": "pass", "tests": "pass"})
+        result = self.gate_job()
+        self.assertEqual(result.kind, "code")
+        self.assertNotIn("Ya fallaban en la base", self.report())
+        self.assertEqual(gate.report_base_failing(self.round / "checks.md"), [])
+
+    def test_unknown_base_is_exactly_the_same_report_as_without_baseline(self):
+        self.set_checks([check("lint", FAIL), check("tests", OK)])
+        reports = []
+        cases = [lambda: None,                                # no cache
+                 lambda: self.cache({"lint": "fail"}, sha="f" * 40),  # another sha
+                 lambda: self.cache(None),                    # old format
+                 ]
+        with mock.patch.object(gate, "_secs", return_value="0"):
+            self.run_gate()
+            plain = self.report()
+            for setup in cases:
+                setup()
+                result = self.gate_job()
+                self.assertEqual(result.kind, "code")
+                reports.append(self.report())
+            self.cache({"lint": "fail"})
+            off = config.with_defaults({"gate": {"baseline": "off"}})
+            self.gate_job(config=off)
+            reports.append(self.report())
+        for report in reports:
+            self.assertEqual(report, plain)
+        self.assertIn("- `tests`: no se corrió (fail-fast).", plain)
+        self.assertNotIn("KIND: base", plain)
+
+    def test_config_failures_stay_config_with_a_red_base(self):
+        self.set_checks([])
+        self.cache({"lint": "fail"})
+        result = self.gate_job()
+        self.assertEqual(result.kind, "config")
+
+    def test_without_a_job_base_sha_nothing_changes(self):
+        self.lint_red()
+        self.cache({"lint": "fail"})
+        self.assertEqual(self.run_gate(job={"id": "12-job"}).kind, "code")
 
 
 class CommandPreflightTests(GateFixture, unittest.TestCase):

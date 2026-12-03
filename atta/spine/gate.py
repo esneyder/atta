@@ -51,6 +51,16 @@ Atta lee checks.json y las reglas desde develop. Corre: git switch develop»). T
 first (`## Configuración`) and run nothing else. Everything else is `code`: protected paths,
 dirty worktree, scope enforce, ast-grep error findings or bad output, a failing or timed-out
 check (exit 127 of a command that exists included: nothing is reclassified after running).
+A third kind, `base` (U8), is a FAIL where every failing check also failed on the cached baseline
+(baseline.py) of the base SHA the job started from (job.json `base_sha`): it is the base's, not
+the code's. The report says so under `## Base en rojo` (checks, SHA, what to do) and `atta next`
+sends it to needs-human like `config`, without spending a round (job.json
+`gate_failure: {kind: base, reason}`; unlike `config` it is never retried by itself). A check that
+failed on the job while the base had it green stays `code`; when a base-red check fails next to a
+new failure the report lists the base-red ones under `## Ya fallaban en la base`
+(`report_base_failing`). The run only goes past a base-red failure to look for a new one; with an
+unknown base (no cache, `gate.baseline: off`, another SHA, a cache without per-check results) the
+gate is fail-fast and writes exactly what it always did.
 A report without `KIND:` (older Atta) counts as `code` (`report_kind`). `atta next`
 sends a `config` FAIL to needs-human without spending a round and retries the gate in the same
 round once `config_problems` finds nothing (next.py). A `checks` run records the outcome in
@@ -106,6 +116,8 @@ from . import ids, risk as risk_rules, scope as scope_rules
 
 CHECKS_RELPATH = Path("atta") / "checks.json"
 KINDS = ("checks", "merge-checks")
+BASE_RED_SECTION = "## Base en rojo"
+BASE_SECTION = "## Ya fallaban en la base"
 DEFAULT_TIMEOUT_S = 900
 # Default shell candidates by platform, in order of preference (first one found on PATH wins).
 DEFAULT_SHELLS = {"windows": ("pwsh", "powershell", "cmd"), "default": ("bash", "sh")}
@@ -183,8 +195,8 @@ _ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
 FRESHNESS_TIMEOUT_S = 15
 
 # Failure kinds (T9): `config` is for a person (never spends a round), `code` for the Cortadora.
-KIND_CONFIG, KIND_CODE = "config", "code"
-FAILURE_KINDS = (KIND_CONFIG, KIND_CODE)
+KIND_CONFIG, KIND_CODE, KIND_BASE = "config", "code", "base"
+FAILURE_KINDS = (KIND_CONFIG, KIND_CODE, KIND_BASE)
 CONFIG_NOTE = ("Esto lo corrige una persona en el checkout principal, nunca la Cortadora: no "
                "gasta ronda.")
 AST_GREP_MISSING = ("hay reglas de ast-grep (sgconfig.yml) y no encontré el binario ast-grep "
@@ -963,6 +975,35 @@ def report_kind(path: Path) -> str | None:
     return KIND_CODE
 
 
+def report_base_failing(path: Path) -> list[str]:
+    """The checks a FAIL report lists under `## Ya fallaban en la base`, [] when it has none."""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    names, inside = [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            inside = line == BASE_SECTION or line == BASE_RED_SECTION
+        elif inside:
+            m = re.fullmatch(r"- `(.+)`", line.strip())
+            if m:
+                names.append(m.group(1))
+    return names
+
+
+def _job_base_sha(job, round_dir: Path) -> str | None:
+    """The base sha the job started from: job.json (the freshest copy) or the job dict given."""
+    value = job.get("base_sha") if isinstance(job, dict) else None
+    try:
+        data = json.loads((round_dir.parent / "job.json").read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("base_sha"):
+            value = data["base_sha"]
+    except (OSError, ValueError):
+        pass
+    return value if isinstance(value, str) and value else None
+
+
 def _sentence(text: str) -> str:
     """`text` starting with a capital letter (for a standalone sentence)."""
     return text[:1].upper() + text[1:]
@@ -1052,6 +1093,13 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
     runs: list[_CheckRun] = []
     failed: _CheckRun | None = None
     sg = None
+    base_sha = base_red = None
+    if build and not blocked:
+        from . import baseline  # lazy: baseline imports gate
+        base_sha = _job_base_sha(job, round_dir)
+        base_red = baseline.failing_checks(main_checkout, config, base_sha,
+                                           jobs_dir=round_dir.parent.parent) or None
+    failures: list[_CheckRun] = []
     scope_fail = scope["fail"] if scope is not None else None
     if not blocked and not scope_fail:
         sg = run_ast_grep(main_checkout, worktree, _scan_files(entries), spec["timeout_s"])
@@ -1060,8 +1108,12 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
                 run = _run_check(check, worktree)
                 runs.append(run)
                 if not run.ok:
-                    failed = run
-                    break
+                    failures.append(run)
+                    if not base_red or run.name not in base_red:
+                        break  # a new failure (or an unknown base): fail-fast as always
+    new_failures = [r for r in failures if r.name not in (base_red or ())]
+    failed = new_failures[0] if new_failures else (failures[0] if failures else None)
+    base_failed = [r.name for r in failures if r.name in (base_red or ())]
     duration = round(time.monotonic() - start, 3)
     sg_fail = sg["summary"] if sg is not None and sg["status"] == "fail" else None
 
@@ -1097,6 +1149,12 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
     if not passed:
         config_fail = bool(problems) or (sg_fail is not None and sg.get("kind") == KIND_CONFIG)
         failure_kind = KIND_CONFIG if config_fail else KIND_CODE
+        if failed is not None and not new_failures:
+            failure_kind = KIND_BASE
+            names = ", ".join(f"`{n}`" for n in base_failed)
+            verb = "ya fallaba" if len(base_failed) == 1 else "ya fallaban"
+            summary = (f"El Filtro no pasó: {names} {verb} en la base {base_sha[:7]}, no por "
+                       "este job.")
 
     warned = (scope["warnings"] if scope is not None else []) + (["frescura"] if fresh_warn
                                                                   else [])
@@ -1121,6 +1179,16 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
     if failure_kind:
         md.append(f"KIND: {failure_kind}")
     md += ["", "## Summary", "", summary, ""]
+    if failure_kind == KIND_BASE:
+        md += [BASE_RED_SECTION, "", f"Base `{base_sha[:7]}`: " + ", ".join(
+            f"`{n}`" for n in base_failed) + f" {verb} en ella antes de que este job tocara "
+            "nada.", "", *[f"- `{n}`" for n in base_failed], "",
+            "Arregla la base en un PR aparte; después corre atta gate otra vez:", "",
+            "```", f"atta gate {job_id} --worktree {worktree} --base {base_ref}", "```", ""]
+    elif failure_kind == KIND_CODE and base_failed:
+        md += [BASE_SECTION, "", f"Base `{base_sha[:7]}`: estos checks ya fallaban en ella; "
+               "arregla solo los fallos nuevos y no toques archivos fuera del alcance para "
+               "que pasen.", "", *[f"- `{n}`" for n in base_failed], ""]
     if problems:
         md += ["## Configuración", "", *[f"- {p}" for p in problems], "", CONFIG_NOTE, ""]
     md += ["## Protected paths", "", f"Base: `{base}`", ""]
@@ -1182,7 +1250,10 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
         if failure_kind == KIND_CONFIG:
             reason = (problems[0] if problems else
                       _sentence(summary.removeprefix("El Filtro no pasó: ")))
-        _record_failure(round_dir.parent, job_id, KIND_CONFIG if reason else None, reason)
+        elif failure_kind == KIND_BASE:
+            reason = _sentence(summary.removeprefix("El Filtro no pasó: "))
+        _record_failure(round_dir.parent, job_id,
+                        failure_kind if reason else None, reason)
 
     return GateResult(passed, commit, failed_name, duration, summary,
                       round_dir / f"{kind}.md", log_path,

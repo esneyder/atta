@@ -66,6 +66,28 @@ def gate_config_stopped(reason: str | None = None) -> str:
     return f"{text} {reason}" if reason else text
 
 
+def gate_base_stopped(reason: str | None = None, job: dict | None = None,
+                      integration_branch: str = "develop") -> str:
+    """U8: the Filtro stopped because every failing check also fails on the base the job started
+    from (gate → needs-human, no round spent)."""
+    text = ("El Filtro se detuvo: la base está en rojo, no el código del job, y no gasta ronda.")
+    if reason:
+        text += f" {reason}"
+    text += " Arregla la base en un PR aparte; después corre "
+    jid = (job or {}).get("id")
+    if jid and (job or {}).get("worktree"):
+        text += (f"`atta advance {jid} gate` y `atta gate {jid} --worktree {job['worktree']} "
+                 f"--base origin/{integration_branch}` otra vez.")
+    else:
+        text += "el Filtro otra vez con `atta advance <job> gate` y `atta gate`."
+    return text
+
+
+def gate_base_retry() -> str:
+    """U8: the person fixed the base; the Filtro runs again in the same round."""
+    return "La base ya está arreglada: el Filtro vuelve a correr en la misma ronda."
+
+
 def gate_config_retry() -> str:
     """T9: the configuration is fixed; the Filtro runs again in the same round."""
     return "La configuración ya está lista: el Filtro vuelve a correr en la misma ronda."
@@ -218,10 +240,17 @@ def for_transition(job: dict, frm: str, to: str, integration_branch: str = "deve
         if isinstance(failure, dict) and failure.get("kind") == "config":
             reason = failure.get("reason")
             return gate_config_stopped(reason if isinstance(reason, str) else None)
+        if isinstance(failure, dict) and failure.get("kind") == "base":
+            reason = failure.get("reason")
+            return gate_base_stopped(reason if isinstance(reason, str) else None, job,
+                                     integration_branch)
         return rounds_exhausted(job["gate_rounds"])
     if frm == "spec-review" and to == "needs-human":
         return vigia_revise_cap(int(job.get("spec_reviews") or 0))
     if frm == "needs-human" and to == "gate":
+        failure = job.get("gate_failure")
+        if isinstance(failure, dict) and failure.get("kind") == "base":
+            return gate_base_retry()
         return gate_config_retry()
     if frm == "approve" and to == "merging":
         return reina_approved(job["pr"])
