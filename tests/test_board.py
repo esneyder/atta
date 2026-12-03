@@ -873,6 +873,79 @@ class ConductorBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
         self.assertEqual(len(ids), 5)
 
 
+class ConductorNoteTests(ServerMixin, TempDirMixin, unittest.TestCase):
+    """U7 S2: /api/jobs exposes `conductor_note` per job only when status.json has it."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(FIXTURES, self.tmp / "jobs")
+        self.jobs = self.tmp / "jobs"
+        self.work = self.jobs / ".work"
+        self.start(self.jobs)
+        self.addCleanup(self.stop)
+
+    def write_status(self, data):
+        self.work.mkdir(exist_ok=True)
+        (self.work / "status.json").write_text(
+            data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+    def notes(self):
+        return {j["id"]: j.get("conductor_note") for j in self.get_json("/api/jobs")["jobs"]}
+
+    def test_no_status_or_no_notes_means_no_key(self):
+        for data in (None, {"summary": {GATE_FAILED: "stopped: x"}}, "{nope", {"guard": [1]},
+                     {"stopped": {"x": 3}, "guard": {"x": [], "y": ["z"]}}):
+            with self.subTest(data=data):
+                if data is not None:
+                    self.write_status(data)
+                payload = self.get_json("/api/jobs")
+                self.assertTrue(all("conductor_note" not in j for j in payload["jobs"]))
+
+    def test_stopped_and_guard_kinds(self):
+        self.write_status({
+            "stopped": {ESCALATED: {"text": "atta next salió 2: x", "at": "2025-06-06T11:00:00Z"}},
+            "guard": {IN_REVIEW: [{"at": "2025-06-06T10:00:00Z", "agent": "atta-cortadora",
+                                   "text": "viejo"},
+                                  {"at": "2025-06-06T11:30:00Z", "agent": "atta-cortadora",
+                                   "text": "no dejo pasar python3 por un heredoc"}],
+                      "99-no-existe": [{"at": "t", "agent": "a", "text": "fantasma"}]}})
+        jobs = {j["id"]: j for j in self.get_json("/api/jobs")["jobs"]}
+        self.assertEqual(jobs[ESCALATED]["conductor_note"],
+                         {"kind": "stopped", "text": "atta next salió 2: x",
+                          "at": "2025-06-06T11:00:00Z"})
+        self.assertEqual(jobs[IN_REVIEW]["conductor_note"],
+                         {"kind": "guard", "text": "no dejo pasar python3 por un heredoc",
+                          "at": "2025-06-06T11:30:00Z", "agent": "atta-cortadora"})
+        self.assertNotIn("conductor_note", jobs[MERGED])
+        self.assertEqual(len(jobs), 5)
+
+    def test_stopped_wins_over_guard_and_text_is_bounded(self):
+        self.write_status({"stopped": {ESCALATED: {"text": "z" * 5000, "at": 7}},
+                           "guard": {ESCALATED: [{"at": "t", "agent": "a", "text": "g"}]}})
+        note = self.notes()[ESCALATED]
+        self.assertEqual((note["kind"], len(note["text"]), note["at"]),
+                         ("stopped", board.NOTE_MAX, None))
+
+    def test_reading_writes_nothing_and_adds_no_write_endpoint(self):
+        self.write_status({"stopped": {ESCALATED: {"text": "x", "at": "t"}}})
+        before = tree(self.jobs)
+        self.notes()
+        self.assertEqual(tree(self.jobs), before)
+        for method in ("POST", "PUT", "DELETE", "PATCH"):
+            status, headers, _ = self.request("/api/jobs", method=method)
+            self.assertEqual((status, headers["allow"]), (405, "GET, HEAD"))
+
+    def test_view_shows_the_notes_with_text_nodes_and_not_the_culona_token(self):
+        js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
+        css = (BOARD_DIR / "board.css").read_text(encoding="utf-8")
+        self.assertIn("Detenido por el conductor: ", js)
+        self.assertIn("Para retomarlo, reinicia atta work o mueve el job.", js)
+        self.assertIn("El guard negó un comando: ", js)
+        rules = re.findall(r"\.cnote[^{]*\{[^}]*\}", css)
+        self.assertTrue(rules)
+        self.assertNotIn("--culona", "".join(rules))
+
+
 class IssueUrlAndReadOnlyTests(ServerMixin, unittest.TestCase):
     @classmethod
     def setUpClass(cls):

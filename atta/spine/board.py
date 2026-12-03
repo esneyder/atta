@@ -530,9 +530,45 @@ def conductor(root: Path) -> dict:
     return out
 
 
+NOTE_MAX = 600   # a conductor note is display text: bounded, never trusted as long
+
+
+def _note_text(value) -> str | None:
+    return value.strip()[:NOTE_MAX] if isinstance(value, str) and value.strip() else None
+
+
+def conductor_notes(root: Path) -> dict[str, dict]:
+    """U7: per job, why the conductor stopped it or the last guard warning, from status.json
+    (same safe, read-only reading as `conductor`). A stopped job wins over a guard warning.
+    {job: {"kind": "stopped"|"guard", "text", "at"}}; jobs with neither are absent."""
+    status = work._read_json(work.work_dir(root) / work.STATUS_FILE) or {}
+    notes: dict[str, dict] = {}
+    guard = status.get("guard")
+    for jid, items in (guard.items() if isinstance(guard, dict) else ()):
+        last = items[-1] if isinstance(items, list) and items else None
+        text = _note_text(last.get("text")) if isinstance(last, dict) else None
+        if text:
+            at = last.get("at")
+            agent = _note_text(last.get("agent"))
+            notes[jid] = {"kind": "guard", "text": text, "at": at if isinstance(at, str) else None}
+            if agent:
+                notes[jid]["agent"] = agent
+    stopped = status.get("stopped")
+    for jid, item in (stopped.items() if isinstance(stopped, dict) else ()):
+        text = _note_text(item.get("text")) if isinstance(item, dict) else None
+        if text:
+            at = item.get("at")
+            notes[jid] = {"kind": "stopped", "text": text, "at": at if isinstance(at, str) else None}
+    return notes
+
+
 def jobs_payload(root: Path, now: datetime, config_file: str | Path | None = None) -> dict:
     cfg = _config(config_file)
     jobs, warnings = collect(root, now, cfg)
+    notes = conductor_notes(root)
+    for job in jobs:
+        if job["id"] in notes:
+            job["conductor_note"] = notes[job["id"]]
     branch = cfg.get("integration_branch")
     max_rounds = _int(cfg.get("max_rounds"))
     return {
