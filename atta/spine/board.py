@@ -9,7 +9,7 @@ Serves the static view in `atta/board/` and a JSON API built from `job.json`,
 
     GET /                                   index.html
     GET /<asset>                            files directly inside atta/board/ (allowlist)
-    GET /api/jobs                           {jobs, stats, warnings, ...}
+    GET /api/jobs                           {jobs, stats, conductor, warnings, ...}
     GET /api/jobs/<id>/files                [{path, first_line, summary}]
     GET /api/jobs/<id>/file?path=<rel.md>   text of one .md artifact of that job
 
@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
-from . import project, stall
+from . import project, stall, work
 from .ids import InvalidId, sanitize_id
 from .timeutil import from_iso, to_iso, utcnow
 
@@ -373,6 +373,7 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
         "title": _str(raw.get("title")) or jid,
         "pr": _int(raw.get("pr")),
         "pr_url": _pr_url(raw.get("pr_url")),
+        "issue_url": _pr_url(raw.get("issue_url")),
         "branch": _str(raw.get("branch")),
         "stage": stage,
         "stage_since": _str(raw.get("stage_since")),
@@ -487,6 +488,27 @@ def _config(path: str | Path | None = None) -> dict:
     return cfg if isinstance(cfg, dict) else {}
 
 
+def conductor(root: Path) -> dict:
+    """State of `atta work` for the banner, decided like `atta work --status` (S7): running only
+    when status.json says so AND another process holds the conductor lock (work._lock_held, a
+    non-blocking probe that never creates the lock file). Read-only; a missing or unreadable
+    status file is a stopped conductor."""
+    wdir = work.work_dir(root)
+    status = work._read_json(wdir / work.STATUS_FILE) or {}
+    running = bool(status.get("running") and work._lock_held(wdir))
+    last = status.get("last_pass_at")
+    pid = status.get("pid")
+    out = {
+        "state": "stopped",
+        "last_pass_at": last if isinstance(last, str) else None,
+    }
+    if running:
+        out["state"] = "paused" if (wdir / work.PAUSE_FILE).exists() else "running"
+        if isinstance(pid, int) and not isinstance(pid, bool):
+            out["pid"] = pid
+    return out
+
+
 def jobs_payload(root: Path, now: datetime, config_file: str | Path | None = None) -> dict:
     cfg = _config(config_file)
     jobs, warnings = collect(root, now, cfg)
@@ -498,6 +520,7 @@ def jobs_payload(root: Path, now: datetime, config_file: str | Path | None = Non
         "max_rounds": max_rounds if max_rounds and max_rounds > 0 else 3,
         "jobs": jobs,
         "stats": stats(jobs),
+        "conductor": conductor(root),
         "warnings": warnings,
     }
 

@@ -282,11 +282,21 @@
 
   function drawerContent(j) {
     const c = j.counters || {};
+    // Cabecera fija (fuera de .d-body, que es lo único que hace scroll): estado, «sin avance»,
+    // enlaces y el hueco del cuadro «Responder».
+    const wide = h("button", { class: "btn", id: "d-wide", type: "button" }, "Ampliar");
+    wide.addEventListener("click", toggleWide);
     const head = h("div", { class: "d-head" },
       h("span", { class: "meta mono" }, "issue #" + (j.issue ?? "—") + (j.pr ? " · PR #" + j.pr : "") + " · rama ",
         h("code", null, j.branch || "—")),
       h("h2", { id: "d-title" }, j.title),
-      status(j.state, stateLabel(j)));
+      h("div", { class: "d-tools" }, status(j.state, stateLabel(j)),
+        j.stall ? h("span", { class: "stall", title: j.stall.message }, "⚠ sin avance") : null,
+        extLink(j.pr_url, "Abrir PR" + (j.pr ? " #" + j.pr : "")),
+        extLink(issueUrl(j), "Abrir issue" + (j.issue ? " #" + j.issue : "")),
+        wide),
+      // T2 llenará este hueco con el cuadro «Responder» (needs-human / needs-info).
+      h("div", { class: "reply-slot", id: "reply-slot", "data-slot": "reply" }));
     const body = h("div", { class: "d-body" });
     if (j.state === "human") {
       const left = typeof c.max_total_rounds === "number" && typeof c.total_rounds === "number"
@@ -322,15 +332,66 @@
         facts(j.models.map((m) => [lookup(STAGE_ROLE, m.stage) || String(m.stage), (m.tier ? m.tier + " · " : "") + m.model, true]))));
     }
     if (j.warnings.length) body.appendChild(h("p", { class: "meta note" }, "Avisos: " + j.warnings.join(" · ")));
-    const arts = h("ul", { class: "arts", id: "arts" });
-    body.appendChild(section("Artefactos · atta/jobs/" + j.id + "/", arts));
+    const arts = h("div", { class: "tl", id: "arts" });
+    body.appendChild(section("Línea de tiempo · atta/jobs/" + j.id + "/", arts));
     return { head, body, arts };
   }
 
   function loadingRow(text) {
     const loader = h("span", { class: "loader" });
     loader.appendChild(ant("", !reduceMotion.matches));
-    return h("li", { class: "art loading", role: "status" }, loader, h("span", { class: "meta" }, text));
+    return h("p", { class: "art loading", role: "status" }, loader, h("span", { class: "meta" }, text));
+  }
+
+  // Quién escribió cada artefacto y en qué grupo de la línea de tiempo cae. Convenciones de
+  // spine/next.py y spine/board.py: raíz del job y `round-N/`. Lo desconocido va a «Otros».
+  const ROOT_ROLE = table({ "issue.md": ["Prep", "Issue"], "intake.md": ["Prep", "Exploradora"],
+    "spec.md": ["Prep", "Guía"], "spec-review.md": ["Prep", "Vigía"], "decision.md": ["Dec", "Reina"],
+    "handoff.md": ["Dec", "Reina"], "merge-checks.md": ["Dec", "Filtro"] });
+  const ROUND_ROLE = table({ "build.md": "Cortadora", "build-missing.md": "Cortadora", "checks.md": "Filtro" });
+  function artRole(path) {
+    const m = /^(?:round-([0-9]+)\/)?([^/]+)$/.exec(path) || [];
+    const round = m[1] ? Number(m[1]) : null, name = m[2] || path;
+    if (/^feedback-[0-9]+\.md$/.test(name)) return { group: round ? "r" + round : "Feedback", round, who: "Tú" };
+    if (round === null) {
+      const hit = lookup(ROOT_ROLE, name);
+      if (hit) return { group: hit[0], round, who: hit[1] };
+      if (/^decision-[0-9]+\.md$/.test(name)) return { group: "Dec", round, who: "Reina" };
+      return { group: "Otros", round, who: "Otros" };
+    }
+    const fixed = lookup(ROUND_ROLE, name);
+    if (fixed) return { group: "r" + round, round, who: fixed };
+    const rv = /^review-([0-9a-z][0-9a-z-]*?)(-retry)?\.md$/.exec(name);
+    if (rv) return { group: "r" + round, round, who: role(rv[1]) };
+    if (/^refute(-retry)?\.md$/.test(name)) return { group: "r" + round, round, who: "Refutador" };
+    return { group: "Otros", round, who: "Otros" };
+  }
+  const GROUP_TITLE = table({ Prep: "Preparación · Exploradora, Guía, Vigía", Dec: "Decisión y cierre",
+    Feedback: "Feedback", Otros: "Otros" });
+
+  function timeline(j, files) {
+    const groups = new Map();
+    files.forEach((f, i) => {
+      const r = artRole(f.path);
+      if (!groups.has(r.group)) groups.set(r.group, { key: r.group, round: r.round, items: [] });
+      groups.get(r.group).items.push({ f, i, who: r.who });
+    });
+    const rank = (g) => (g.key === "Prep" ? 0 : g.round ? 1 : g.key === "Dec" ? 2 : g.key === "Feedback" ? 3 : 4);
+    const ordered = Array.from(groups.values()).sort((a, b) => rank(a) - rank(b) || (a.round || 0) - (b.round || 0));
+    const hasRounds = ordered.some((g) => g.round);
+    // Anterior/siguiente del lector siguen el orden que se ve en la línea de tiempo.
+    const seq = [];
+    ordered.forEach((g) => g.items.forEach((it) => { it.i = seq.length; seq.push(it.f); }));
+    return ordered.map((g) => {
+      const title = g.round ? "Ronda " + g.round + (g.round === j.round ? " · actual" : "") : lookup(GROUP_TITLE, g.key);
+      // La ronda actual y lo que decide o pide algo a una persona van abiertos; lo viejo, plegado.
+      const open = g.round ? g.round === j.round : g.key === "Prep" ? !hasRounds : true;
+      const det = h("details", { class: "grp" }, h("summary", null, h("b", null, title),
+        h("span", { class: "count" }, g.items.length + (g.items.length === 1 ? " archivo" : " archivos"))));
+      if (open) det.open = true;
+      det.appendChild(h("ul", { class: "arts" }, g.items.map((it) => artItem(j, seq, it.i, it.who))));
+      return det;
+    });
   }
 
   async function loadArtifacts(j, list) {
@@ -340,11 +401,11 @@
       if (!res.ok) throw new Error(String(res.status));
       const payload = await res.json();
       if (openId !== j.id) return;
-      const items = payload.files.map((f) => artItem(j, f));
+      const items = timeline(j, payload.files);
       if (isActive(j)) items.push(loadingRow((lookup(STAGE_ROLE, j.stage) || String(j.stage)) + " está trabajando · " + dur(sinceSec(j))));
-      list.replaceChildren(...(items.length ? items : [h("li", { class: "art meta" }, "Todavía no hay artefactos.")]));
+      list.replaceChildren(...(items.length ? items : [h("p", { class: "art meta" }, "Todavía no hay artefactos.")]));
     } catch (err) {
-      if (openId === j.id) list.replaceChildren(h("li", { class: "art meta" }, "No pude leer los artefactos de este job."));
+      if (openId === j.id) list.replaceChildren(h("p", { class: "art meta" }, "No pude leer los artefactos de este job."));
     }
   }
   const isActive = (j) => j.state === "run" && ["intake", "spec", "spec-review", "build", "gate", "review", "approve", "merging"].includes(j.stage);
@@ -354,31 +415,28 @@
     return isNaN(t) ? null : Math.max((now - t) / 1000, 0);
   }
 
-  function artItem(j, f) {
-    const pre = h("pre", { hidden: true, tabindex: "0" });
-    const btn = h("button", { class: "btn btn-sm", type: "button", "aria-expanded": "false" }, "Ver completo");
-    btn.addEventListener("click", async () => {
-      const show = pre.hidden;
-      btn.setAttribute("aria-expanded", String(show));
-      btn.textContent = show ? "Ocultar" : "Ver completo";
-      pre.hidden = !show;
-      if (show && !pre.dataset.loaded) {
-        pre.textContent = "Leyendo…";
-        try {
-          const res = await fetch("/api/jobs/" + encodeURIComponent(j.id) + "/file?path=" + encodeURIComponent(f.path), { cache: "no-store" });
-          if (!res.ok) throw new Error(String(res.status));
-          pre.textContent = await res.text();
-          pre.dataset.loaded = "1";
-        } catch (err) {
-          pre.textContent = "No pude leer " + f.path + ".";
-        }
-      }
-    });
+  function artItem(j, files, index, who) {
+    const f = files[index];
+    const btn = h("button", { class: "btn btn-sm", type: "button", "data-path": f.path }, "Ver completo");
+    btn.addEventListener("click", () => openReader(j, files, index, btn));
     return h("li", { class: "art" },
-      h("div", { class: "path" }, h("span", null, f.path), btn),
+      h("div", { class: "path" }, h("span", { class: "file" }, h("span", { class: "who" }, who + " · "), f.path), btn),
       f.first_line ? h("div", { class: "first" }, f.first_line) : null,
-      f.summary ? h("p", { class: "sum" }, f.summary) : null,
-      pre);
+      f.summary ? h("p", { class: "sum" }, f.summary) : null);
+  }
+
+  // --- enlaces de la cabecera --------------------------------------------------------------------
+  // Solo http(s) sin espacios ni comillas llega a un href; el resto no es enlace.
+  const SAFE_URL = /^https?:\/\/[^\s"'<>]+$/i;
+  function extLink(url, label) {
+    if (typeof url !== "string" || !SAFE_URL.test(url)) return null;
+    return h("a", { class: "btn", href: url, target: "_blank", rel: "noopener noreferrer" }, label);
+  }
+  // El issue sale de job.json (issue_url); si falta, de la URL del PR del mismo repo.
+  function issueUrl(j) {
+    if (typeof j.issue_url === "string") return j.issue_url;
+    const m = /^(https:\/\/[^\s"'<>]+?)\/pull\/[0-9]+$/.exec(j.pr_url || "");
+    return m && j.issue ? m[1] + "/issues/" + j.issue : null;
   }
 
   function openJob(id, trigger) {
@@ -398,20 +456,20 @@
     const keepArts = !fresh && artsFor === j.id + "|" + j.stage_since + "|" + j.round ? $("arts") : null;
     const scroll = drawer.querySelector(".d-body") ? drawer.querySelector(".d-body").scrollTop : 0;
     const hadFocus = drawer.contains(document.activeElement) && document.activeElement.id === "d-close";
-    // Moving the kept list out of the old drawer resets the scroll of every element inside it:
-    // remember where each open artifact was scrolled (and what had focus) to put it back.
-    const preScroll = keepArts ? Array.from(keepArts.querySelectorAll("pre"), (p) => [p, p.scrollTop, p.scrollLeft]) : [];
+    // Moving the kept list out of the old drawer resets scroll and focus: the scroll of the body
+    // and the focused button of the list are put back below (the <details> keep their own state).
     const artFocus = keepArts && keepArts.contains(document.activeElement) ? document.activeElement : null;
     const close = h("button", { class: "d-close", id: "d-close", type: "button", "aria-label": "Cerrar detalle" }, "✕");
     close.addEventListener("click", closeDrawer);
     const { head, body, arts } = drawerContent(j);
     if (keepArts) arts.replaceWith(keepArts);
     drawer.replaceChildren(close, head, body);
-    preScroll.forEach(([p, top, left]) => { p.scrollTop = top; p.scrollLeft = left; });
     if (!fresh) body.scrollTop = scroll;
     if (artFocus) artFocus.focus({ preventScroll: true });
     drawer.hidden = false;
+    $("d-handle").hidden = false;
     document.body.classList.add("drawer-open");
+    applyWidth(false);
     document.documentElement.style.setProperty("--hdr", document.querySelector("header.top").offsetHeight + "px");
     board.querySelectorAll(".card").forEach((c) => c.setAttribute("aria-expanded", String(c.dataset.id === j.id)));
     if (hadFocus) close.focus();
@@ -423,6 +481,7 @@
 
   function closeDrawer() {
     drawer.hidden = true;
+    $("d-handle").hidden = true;
     drawer.replaceChildren();
     openId = null;
     artsFor = null;
@@ -437,10 +496,351 @@
     try { history.replaceState(null, "", location.pathname); } catch (err) { /* sin historial */ }
   }
 
+
+  // --- conductor (S7) ------------------------------------------------------------------------------
+
+  function renderConductor() {
+    const c = data.conductor || { state: "stopped" };
+    const chipEl = $("conductor-chip"), banner = $("conductor-banner");
+    const live = c.state === "running" || c.state === "paused";
+    chipEl.hidden = !live;
+    chipEl.textContent = live ? (c.state === "paused" ? "⏸ Conductor en pausa" : "● Conductor en marcha") : "";
+    chipEl.className = "chip conductor" + (c.state === "running" ? " ok" : "");
+    const waiting = data.jobs.some((j) => j.stage === "awaiting-merge");
+    const need = c.state === "stopped" && (data.stats.active > 0 || waiting);
+    banner.hidden = !need;
+    if (need) {
+      banner.replaceChildren(
+        h("p", null, h("b", null, "El conductor está detenido: nadie va a detectar tus merges ni tomar trabajo nuevo. Arráncalo con atta work.")),
+        typeof c.last_pass_at === "string" ? h("p", { class: "meta" }, "Última vuelta: " + c.last_pass_at) : null);
+    } else banner.replaceChildren();
+  }
+
+  // --- ancho del cajón (S4) ------------------------------------------------------------------------
+
+  const DRAWER_MIN = 360, DRAWER_DEFAULT = 460, WIDE_RATIO = 0.66, WIDTH_KEY = "atta-drawer-width";
+  const handle = $("d-handle");
+  const maxWidth = () => Math.max(DRAWER_MIN, Math.floor(window.innerWidth * 0.85));
+  const clampWidth = (w) => Math.min(Math.max(Math.round(w), DRAWER_MIN), maxWidth());
+  let drawerWidth = DRAWER_DEFAULT;
+  try {
+    const saved = parseInt(localStorage.getItem(WIDTH_KEY), 10);
+    if (isFinite(saved)) drawerWidth = saved;
+  } catch (err) { /* sin almacenamiento */ }
+  const wideTarget = () => clampWidth(window.innerWidth * WIDE_RATIO);
+  const isWide = () => drawerWidth >= wideTarget() - 2;
+
+  function applyWidth(save) {
+    drawerWidth = clampWidth(drawerWidth);
+    document.documentElement.style.setProperty("--dw", drawerWidth + "px");
+    handle.setAttribute("aria-valuemin", String(DRAWER_MIN));
+    handle.setAttribute("aria-valuemax", String(maxWidth()));
+    handle.setAttribute("aria-valuenow", String(drawerWidth));
+    handle.setAttribute("aria-valuetext", drawerWidth + " píxeles");
+    const btn = $("d-wide");
+    if (btn) { btn.textContent = isWide() ? "Reducir" : "Ampliar"; btn.setAttribute("aria-pressed", String(isWide())); }
+    if (save) { try { localStorage.setItem(WIDTH_KEY, String(drawerWidth)); } catch (err) { /* sin almacenamiento */ } }
+  }
+  function toggleWide() {
+    drawerWidth = isWide() ? DRAWER_DEFAULT : wideTarget();
+    applyWidth(true);
+  }
+  let dragging = false;
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    dragging = true;
+    handle.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing");
+    e.preventDefault();
+  });
+  handle.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    drawerWidth = window.innerWidth - e.clientX;
+    applyWidth(false);
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    document.body.classList.remove("resizing");
+    applyWidth(true);
+  };
+  handle.addEventListener("pointerup", endDrag);
+  handle.addEventListener("pointercancel", endDrag);
+  handle.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 96 : 24;
+    if (e.key === "ArrowLeft") drawerWidth += step;
+    else if (e.key === "ArrowRight") drawerWidth -= step;
+    else if (e.key === "Home") drawerWidth = DRAWER_MIN;
+    else if (e.key === "End") drawerWidth = maxWidth();
+    else return;
+    e.preventDefault();
+    applyWidth(true);
+  });
+  window.addEventListener("resize", () => {
+    applyWidth(false);
+    if (!drawer.hidden) document.documentElement.style.setProperty("--hdr", document.querySelector("header.top").offsetHeight + "px");
+  });
+  applyWidth(false);
+
+  // --- Markdown seguro (S5) ------------------------------------------------------------------------
+  // Todo se construye con nodos y textContent: el texto de un artefacto (issues, agentes) nunca
+  // se interpreta como HTML, así que `<img onerror>` o `<script>` se ven como texto literal.
+
+  const MD_LINE_MAX = 2000; // una línea más larga se muestra tal cual, sin formato (coste acotado)
+  const MD_DEPTH_MAX = 6;
+  const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*(?=\S)([\s\S]+?)(?<=\S)\*\*|__(?=\S)([\s\S]+?)(?<=\S)__|\*(?=[^\s*])([\s\S]*?[^\s*])\*|(?<!\w)_(?=\S)([\s\S]+?)(?<=\S)_(?!\w)|\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/g;
+
+  function mdInline(parent, text, depth) {
+    if (text.length > MD_LINE_MAX || depth > 3) { parent.appendChild(document.createTextNode(text)); return; }
+    const re = new RegExp(INLINE.source, "g");
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      last = re.lastIndex;
+      if (m[2] !== undefined) {
+        const code = document.createElement("code");
+        code.textContent = m[2];
+        parent.appendChild(code);
+      } else if (m[3] !== undefined || m[4] !== undefined) {
+        const el = document.createElement("strong");
+        mdInline(el, m[3] !== undefined ? m[3] : m[4], depth + 1);
+        parent.appendChild(el);
+      } else if (m[5] !== undefined || m[6] !== undefined) {
+        const el = document.createElement("em");
+        mdInline(el, m[5] !== undefined ? m[5] : m[6], depth + 1);
+        parent.appendChild(el);
+      } else {
+        const label = m[7], url = m[8];
+        if (SAFE_URL.test(url)) {
+          const a = h("a", { href: url, target: "_blank", rel: "noopener noreferrer" });
+          a.textContent = label;
+          parent.appendChild(a);
+          parent.appendChild(h("span", { class: "url" }, " (" + url + ")"));
+        } else parent.appendChild(document.createTextNode(label + " (" + url + ")"));
+      }
+    }
+    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  const MD_FENCE = /^ {0,3}(`{3,}|~{3,})/;
+  const MD_HEAD = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+  const MD_HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+  const MD_QUOTE = /^ {0,3}>[ \t]?(.*)$/;
+  const MD_ITEM = /^( *)([-*+]|[0-9]{1,9}[.)])[ \t]+(.*)$/;
+  const MD_TABLE = /^[ \t]*\|.*\|[ \t]*$/;
+  const startsBlock = (line) => MD_FENCE.test(line) || MD_HEAD.test(line) || MD_HR.test(line) ||
+    MD_QUOTE.test(line) || MD_ITEM.test(line) || MD_TABLE.test(line);
+
+  function mdLines(parent, lines, depth) {
+    lines.forEach((line, i) => {
+      if (i) parent.appendChild(document.createElement("br"));
+      mdInline(parent, line.trim(), depth);
+    });
+  }
+
+  function mdList(parent, lines, depth) {
+    const base = MD_ITEM.exec(lines[0])[1].length;
+    const list = document.createElement(/^[0-9]/.test(MD_ITEM.exec(lines[0])[2]) ? "ol" : "ul");
+    const items = [];
+    for (const line of lines) {
+      const m = MD_ITEM.exec(line);
+      if (m && m[1].length < base + 2) items.push({ text: m[3], sub: [] });
+      else if (items.length) items[items.length - 1].sub.push(line);
+    }
+    for (const it of items) {
+      const li = document.createElement("li");
+      mdInline(li, it.text.trim(), depth);
+      const body = it.sub.filter((l) => l.trim());
+      if (body.length) {
+        const cut = Math.min(...body.map((l) => /^ */.exec(l)[0].length));
+        const inner = it.sub.map((l) => l.slice(Math.min(cut, /^ */.exec(l)[0].length)));
+        if (depth < MD_DEPTH_MAX) mdBlocks(li, inner, depth + 1);
+        else li.appendChild(document.createTextNode(" " + body.join(" ").trim()));
+      }
+      list.appendChild(li);
+    }
+    parent.appendChild(list);
+  }
+
+  function mdBlocks(parent, lines, depth) {
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      let m;
+      if (!line.trim()) { i++; continue; }
+      if ((m = MD_FENCE.exec(line))) {
+        const fence = m[1], body = [];
+        i++;
+        while (i < lines.length && !(new RegExp("^ {0,3}" + (fence[0] === "`" ? "`" : "~") + "{" + fence.length + ",}[ \\t]*$").test(lines[i]))) body.push(lines[i++]);
+        i++;
+        const pre = document.createElement("pre"), code = document.createElement("code");
+        code.textContent = body.join("\n");
+        pre.appendChild(code);
+        parent.appendChild(pre);
+      } else if ((m = MD_HEAD.exec(line))) {
+        const el = document.createElement("h" + Math.min(m[1].length + 2, 6));
+        mdInline(el, m[2], depth);
+        parent.appendChild(el);
+        i++;
+      } else if (MD_HR.test(line)) {
+        parent.appendChild(document.createElement("hr"));
+        i++;
+      } else if (MD_QUOTE.test(line)) {
+        const inner = [];
+        while (i < lines.length && (m = MD_QUOTE.exec(lines[i]))) { inner.push(m[1]); i++; }
+        const el = document.createElement("blockquote");
+        if (depth < MD_DEPTH_MAX) mdBlocks(el, inner, depth + 1);
+        else el.textContent = inner.join("\n");
+        parent.appendChild(el);
+      } else if (MD_ITEM.test(line)) {
+        const block = [];
+        const head = MD_ITEM.exec(line), ordered = /^[0-9]/.test(head[2]);
+        while (i < lines.length) {
+          const l = lines[i];
+          const it = MD_ITEM.exec(l);
+          // Otro tipo de marcador al mismo nivel (- frente a 1.) abre otra lista.
+          if (it && it[1].length < head[1].length + 2 && /^[0-9]/.test(it[2]) !== ordered) break;
+          if (l.trim() === "") {
+            const next = lines[i + 1];
+            if (next !== undefined && (MD_ITEM.test(next) || /^ {2,}\S/.test(next))) { block.push(l); i++; continue; }
+            break;
+          }
+          if (!MD_ITEM.test(l) && !/^ {2,}\S/.test(l)) break;
+          block.push(l);
+          i++;
+        }
+        mdList(parent, block, depth);
+      } else if (MD_TABLE.test(line)) {
+        const rows = [];
+        while (i < lines.length && MD_TABLE.test(lines[i])) rows.push(lines[i++]);
+        const pre = document.createElement("pre");
+        pre.textContent = rows.join("\n");
+        parent.appendChild(pre);
+      } else {
+        const para = [line];
+        i++;
+        while (i < lines.length && lines[i].trim() && !startsBlock(lines[i])) para.push(lines[i++]);
+        const p = document.createElement("p");
+        mdLines(p, para, depth);
+        parent.appendChild(p);
+      }
+    }
+  }
+
+  function renderMarkdown(text) {
+    const root = h("div", { class: "md" });
+    mdBlocks(root, text.replace(/\t/g, "    ").split(/\r\n|\r|\n/), 0);
+    return root;
+  }
+
+  // --- modo lectura (S5) ---------------------------------------------------------------------------
+
+  const readerEl = $("reader");
+  let reading = null; // { job, files, index, trigger, plain, token, inerted }
+
+  function openReader(j, files, index, trigger) {
+    reading = { job: j, files, index, trigger, plain: false, token: 0, inerted: [] };
+    const prev = h("button", { class: "btn", type: "button", id: "r-prev" }, "← Anterior");
+    const next = h("button", { class: "btn", type: "button", id: "r-next" }, "Siguiente →");
+    const plain = h("button", { class: "btn", type: "button", id: "r-plain", "aria-pressed": "false" }, "Texto plano");
+    const close = h("button", { class: "btn", type: "button", id: "r-close" }, "Cerrar (Esc)");
+    // aria-disabled (no disabled): el foco no se pierde al llegar al primero o al último.
+    prev.addEventListener("click", () => stepReader(-1));
+    next.addEventListener("click", () => stepReader(1));
+    plain.addEventListener("click", () => {
+      reading.plain = !reading.plain;
+      plain.setAttribute("aria-pressed", String(reading.plain));
+      showReader();
+    });
+    close.addEventListener("click", closeReader);
+    const panel = h("div", { class: "reader", role: "dialog", "aria-modal": "true", "aria-labelledby": "r-title", tabindex: "-1" },
+      h("div", { class: "r-head" }, h("h2", { id: "r-title" }), h("span", { class: "meta", id: "r-count" }), prev, next, plain, close),
+      h("div", { class: "r-body", id: "r-body", tabindex: "0" }));
+    readerEl.replaceChildren(panel);
+    // Todo lo demás de la página queda inerte mientras el lector está abierto.
+    for (const el of Array.from(document.body.children)) {
+      if (el === readerEl || el.tagName === "SCRIPT" || el.inert) continue;
+      el.inert = true;
+      reading.inerted.push(el);
+    }
+    readerEl.hidden = false;
+    panel.focus();
+    loadReader();
+  }
+
+  function stepReader(delta) {
+    const to = reading.index + delta;
+    if (to < 0 || to >= reading.files.length) return;
+    reading.index = to;
+    loadReader();
+  }
+
+  async function loadReader() {
+    const st = reading, f = st.files[st.index], mine = ++st.token;
+    st.text = null;
+    $("r-title").textContent = artRole(f.path).who + " · " + f.path;
+    $("r-count").textContent = (st.index + 1) + " de " + st.files.length;
+    $("r-prev").setAttribute("aria-disabled", String(st.index === 0));
+    $("r-next").setAttribute("aria-disabled", String(st.index === st.files.length - 1));
+    $("r-body").replaceChildren(h("p", { class: "meta", role: "status" }, "Leyendo…"));
+    $("r-body").scrollTop = 0;
+    try {
+      const res = await fetch("/api/jobs/" + encodeURIComponent(st.job.id) + "/file?path=" + encodeURIComponent(f.path), { cache: "no-store" });
+      if (!res.ok) throw new Error(String(res.status));
+      const text = await res.text();
+      if (reading !== st || st.token !== mine) return;
+      st.text = text;
+    } catch (err) {
+      if (reading !== st || st.token !== mine) return;
+      st.text = null;
+      $("r-body").replaceChildren(h("p", { class: "meta", role: "status" }, "No pude leer " + f.path + "."));
+      return;
+    }
+    showReader();
+  }
+
+  function showReader() {
+    const st = reading;
+    if (st.text === null) return;
+    const body = $("r-body");
+    if (st.plain) {
+      const pre = h("pre", { class: "r-plain" });
+      pre.textContent = st.text;
+      body.replaceChildren(pre);
+    } else body.replaceChildren(renderMarkdown(st.text));
+  }
+
+  function closeReader() {
+    const st = reading;
+    reading = null;
+    readerEl.hidden = true;
+    readerEl.replaceChildren();
+    for (const el of st.inerted) el.inert = false;
+    // Vuelve al botón que abrió el lector; si el cajón se repintó, al mismo archivo o al cierre.
+    let back = st.trigger && document.contains(st.trigger) ? st.trigger : null;
+    if (!back) {
+      const path = st.trigger && st.trigger.dataset.path;
+      back = (path && Array.from(document.querySelectorAll("#arts [data-path]")).find((b) => b.dataset.path === path)) || $("d-close");
+    }
+    if (back) back.focus();
+  }
+
+  function readerKey(e) {
+    if (e.key === "Escape") { e.preventDefault(); closeReader(); return; }
+    if (e.key !== "Tab") return;
+    const items = Array.from(readerEl.querySelectorAll("button, [href], [tabindex]:not([tabindex='-1'])"))
+      .filter((el) => !el.hidden && el.offsetParent !== null);
+    if (!items.length) return;
+    const first = items[0], lastEl = items[items.length - 1], now = document.activeElement;
+    if (e.shiftKey && (now === first || !readerEl.contains(now) || now.classList.contains("reader"))) { e.preventDefault(); lastEl.focus(); }
+    else if (!e.shiftKey && now === lastEl) { e.preventDefault(); first.focus(); }
+  }
+
   // --- datos ---------------------------------------------------------------------------------
 
   function render() {
     renderStats();
+    renderConductor();
     renderAlerts();
     renderBoard();
     renderWarnings();
@@ -495,7 +895,10 @@
     const b = e.target.closest("[data-open]");
     if (b) openJob(b.dataset.open, b);
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !drawer.hidden) closeDrawer(); });
+  document.addEventListener("keydown", (e) => {
+    if (reading) { readerKey(e); return; }
+    if (e.key === "Escape" && !drawer.hidden) closeDrawer();
+  });
   document.addEventListener("visibilitychange", () => { if (document.hidden) { stop(); tick(); } else start(); });
   setInterval(tick, 1000);
 

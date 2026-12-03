@@ -20,6 +20,7 @@
     <span class="meta">Integra en <code id="branch">develop</code> · solo lectura</span>
   </div>
   <div class="spacer"></div>
+  <span class="chip conductor" id="conductor-chip" hidden></span>
   <span class="meta live" id="live">Buscando jobs…</span>
   <button class="btn" id="theme" type="button" aria-pressed="false">Tema oscuro</button>
 </header>
@@ -33,10 +34,13 @@
 </section>
 
 <div id="alerts"></div>
+<div class="banner" id="conductor-banner" role="region" aria-label="Estado del conductor" hidden></div>
 <p class="meta swipe">Desliza para recorrer las 7 columnas →</p>
 <main class="board" id="board" tabindex="-1" aria-label="Camino de hormigas: jobs por etapa"></main>
 <p class="warnings meta" id="warnings" hidden></p>
 
+<div class="d-handle" id="d-handle" role="separator" aria-orientation="vertical" aria-label="Ajustar el ancho del panel (flechas izquierda y derecha)" tabindex="0" hidden></div>
 <aside class="drawer" id="drawer" role="dialog" aria-modal="false" aria-labelledby="d-title" hidden></aside>
+<div class="reader-backdrop" id="reader" hidden></div>
 </body>
 </html>

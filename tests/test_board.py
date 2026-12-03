@@ -17,7 +17,8 @@ from urllib.parse import quote
 import support  # noqa: F401
 from support import REPO_ROOT, TempDirMixin
 
-from atta.spine import board
+from atta.spine import board, work
+from atta.spine.lock import job_lock
 
 FIXTURES = REPO_ROOT / "tests" / "fixtures" / "jobs"
 BOARD_DIR = REPO_ROOT / "atta" / "board"
@@ -715,7 +716,7 @@ class StalledBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
         j = self.by_id()[IN_REVIEW]
         self.assertNotIn("stall", j)
         self.assertEqual(list(j), [
-            "id", "issue", "title", "pr", "pr_url", "branch", "stage", "stage_since", "started",
+            "id", "issue", "title", "pr", "pr_url", "issue_url", "branch", "stage", "stage_since", "started",
             "ended", "column", "state", "risk", "surfaces", "intake_decision", "decision",
             "human_reason", "counters", "round", "rounds", "latest", "durations", "blocked",
             "elapsed_s", "cost_usd", "tier", "models", "warnings"])
@@ -727,7 +728,7 @@ class StalledBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
 
     def test_board_js_and_css_show_the_marker(self):
         js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
-        self.assertEqual(js.count("j.stall.message"), 3)
+        self.assertEqual(js.count("j.stall.message"), 4)  # card, drawer box and the sticky header «sin avance» chip title
         self.assertEqual(js.count('"⚠ " + j.stall.message'), 2)
         css = (BOARD_DIR / "board.css").read_text(encoding="utf-8")
         self.assertIn(".stall {", css)
@@ -809,3 +810,119 @@ class BlockedTimeBoardTests(TempDirMixin, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConductorBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
+    """S7: /api/jobs exposes the conductor like `atta work --status` decides it (lock liveness)."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(FIXTURES, self.tmp / "jobs")
+        self.jobs = self.tmp / "jobs"
+        self.work = self.jobs / ".work"
+        self.start(self.jobs)
+        self.addCleanup(self.stop)
+
+    def conductor(self):
+        return self.get_json("/api/jobs")["conductor"]
+
+    def write_status(self, **status):
+        self.work.mkdir(exist_ok=True)
+        (self.work / "status.json").write_text(json.dumps(status), encoding="utf-8")
+
+    def test_missing_status_file_is_stopped(self):
+        self.assertEqual(self.conductor(), {"state": "stopped", "last_pass_at": None})
+
+    def test_status_says_running_but_nobody_holds_the_lock_is_stopped(self):
+        self.write_status(running=True, pid=4242, last_pass_at="2025-06-06T11:59:00Z")
+        self.assertEqual(self.conductor(),
+                         {"state": "stopped", "last_pass_at": "2025-06-06T11:59:00Z"})
+
+    def test_running_when_the_lock_is_held(self):
+        self.write_status(running=True, pid=4242, last_pass_at="2025-06-06T11:59:00Z")
+        with job_lock(self.work):
+            self.assertEqual(self.conductor(), {"state": "running", "pid": 4242,
+                                                "last_pass_at": "2025-06-06T11:59:00Z"})
+
+    def test_paused_when_the_marker_exists_and_the_lock_is_held(self):
+        self.write_status(running=True, pid=4242, last_pass_at=None)
+        (self.work / work.PAUSE_FILE).write_text("", encoding="utf-8")
+        with job_lock(self.work):
+            self.assertEqual(self.conductor(),
+                             {"state": "paused", "pid": 4242, "last_pass_at": None})
+
+    def test_pause_marker_without_a_live_conductor_is_stopped(self):
+        self.write_status(running=False, last_pass_at="2025-06-06T11:00:00Z")
+        (self.work / work.PAUSE_FILE).write_text("", encoding="utf-8")
+        self.assertEqual(self.conductor()["state"], "stopped")
+
+    def test_unreadable_status_file_is_stopped(self):
+        self.work.mkdir()
+        (self.work / "status.json").write_text("{nope", encoding="utf-8")
+        self.assertEqual(self.conductor(), {"state": "stopped", "last_pass_at": None})
+
+    def test_reading_never_creates_the_lock_or_status_files(self):
+        self.conductor()
+        self.assertFalse(self.work.exists())
+
+    def test_work_dir_is_not_listed_as_a_job(self):
+        self.write_status(running=False)
+        ids = [j["id"] for j in self.get_json("/api/jobs")["jobs"]]
+        self.assertNotIn(".work", ids)
+        self.assertEqual(len(ids), 5)
+
+
+class IssueUrlAndReadOnlyTests(ServerMixin, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.start(FIXTURES)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.stop()
+
+    def test_issue_url_is_exposed(self):
+        jobs = {j["id"]: j for j in self.get_json("/api/jobs")["jobs"]}
+        self.assertEqual(jobs[MERGED]["issue_url"], "https://github.com/colonia/tienda/issues/31")
+
+    def test_only_https_issue_urls_reach_the_board(self):
+        for bad in ("javascript:alert(1)", "http://github.com/o/r/issues/1", 3, None):
+            with self.subTest(url=bad):
+                job = board.build_job("40-x", FIXTURES / "nope", {"issue_url": bad}, NOW)
+                self.assertIsNone(job["issue_url"])
+
+    def test_still_no_write_endpoints(self):
+        for method in ("POST", "PUT", "DELETE", "PATCH"):
+            for path in ("/api/jobs", f"/api/jobs/{MERGED}/file?path=spec.md"):
+                with self.subTest(method=method, path=path):
+                    status, headers, _ = self.request(path, method=method)
+                    self.assertEqual(status, 405)
+                    self.assertEqual(headers["allow"], "GET, HEAD")
+
+
+class BoardViewContractTests(unittest.TestCase):
+    """The JS/CSS are checked in a real browser by hand; these pin the strings and hooks the
+    suite can see (S4-S7)."""
+
+    def read(self, name):
+        return (BOARD_DIR / name).read_text(encoding="utf-8")
+
+    def test_conductor_banner_text(self):
+        self.assertIn("El conductor está detenido: nadie va a detectar tus merges ni tomar "
+                      "trabajo nuevo. Arráncalo con atta work.", self.read("board.js"))
+
+    def test_view_has_no_write_calls(self):
+        js = self.read("board.js")
+        for bad in ('method: "POST"', "method: 'POST'", '"PUT"', '"DELETE"', "XMLHttpRequest",
+                    "sendBeacon"):
+            self.assertNotIn(bad, js)
+
+    def test_page_hooks(self):
+        html = self.read("index.html")
+        for hook in ('id="d-handle"', 'id="reader"', 'id="conductor-banner"',
+                     'id="conductor-chip"'):
+            self.assertIn(hook, html)
+        self.assertIn('data-slot": "reply"', self.read("board.js"))
+
+    def test_drawer_list_has_no_inner_scroll_box(self):
+        self.assertNotIn("max-height: 320px", self.read("board.css"))
