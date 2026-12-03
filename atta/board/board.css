@@ -110,7 +110,9 @@ header.top h1 { font: var(--text-titulo-1); letter-spacing: -0.01em; margin: 0; 
 .resizing { user-select: none; cursor: col-resize; }
 .d-head { position: relative; padding: var(--space-6) calc(var(--space-6) + 44px) var(--space-4) var(--space-6); border-bottom: 1px solid var(--linea); display: flex; flex-direction: column; gap: var(--space-2); }
 .d-head h2 { font: var(--text-titulo-2); margin: 0; overflow-wrap: anywhere; }
-.d-close { position: absolute; top: var(--space-4); right: var(--space-4); width: 44px; height: 44px; border-radius: var(--radius-md); border: 1px solid var(--tinta-suave); background: transparent; cursor: pointer; font-size: 18px; }
+/* z-index: the sticky .d-head (position: relative) comes later in the DOM and would sit on top of
+   the button, taking its clicks. */
+.d-close { position: absolute; z-index: 3; top: var(--space-4); right: var(--space-4); width: 44px; height: 44px; border-radius: var(--radius-md); border: 1px solid var(--tinta-suave); background: transparent; cursor: pointer; font-size: 18px; }
 .d-body { overflow: auto; padding: var(--space-4) var(--space-6) var(--space-6); display: flex; flex-direction: column; gap: var(--space-6); }
 .d-body h3 { font: var(--text-pequeno); color: var(--tinta-suave); text-transform: uppercase; letter-spacing: .04em; margin: 0 0 var(--space-2); }
 .d-body .note { margin: 0; }
