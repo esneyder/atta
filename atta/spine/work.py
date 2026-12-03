@@ -47,7 +47,8 @@ of a `run` included), start no new `atta next`, and the main thread waits on per
 status. A second signal exits at once. On Windows Ctrl+C is caught around the wait the same way.
 `/atta run` is kept out (S5): `atta queue`/`atta start` refuse while this lock is held, except for
 the conductor's own children (`ATTA_CONDUCTOR` = its pid) or while paused with no pass in flight.
-There is no cost measuring and no cost cap (S6).
+There is no cost cap (S6); the cost `claude -p` reports for each run is added to the job's
+`cost_usd` (U6), which the board and `atta status` show.
 """
 
 from __future__ import annotations
@@ -67,6 +68,7 @@ from pathlib import Path
 
 from . import machine, project, runner, timeouts
 from .lock import LOCK_NAME, LockTimeout, job_lock
+from .store import StoreError
 from .timeutil import to_iso, utcnow
 
 WORK_DIR = ".work"
@@ -408,6 +410,17 @@ class Conductor:
             self._held.pop(jid, None)
             finished.set()
 
+    def _add_costs(self, jid, results) -> None:
+        """U6: what each run cost (`claude -p` reports it) goes to the job's `cost_usd`, which the
+        board and `atta status` show. A failure to record it is logged, never stops the job."""
+        for r in results:
+            if r.cost_usd is None:
+                continue
+            try:
+                machine.add_cost(self.jobs, jid, r.cost_usd)
+            except (LockTimeout, OSError, ValueError, StoreError) as exc:
+                self.log(jid, "costo", f"no pude registrar el costo de {r.agent}: {exc}")
+
     def _ensure_slot(self, jid) -> bool:
         """Hold one of the `concurrency` slots, blocking while none is free; False if the
         conductor is stopping first. A job without a slot (it started in `awaiting-merge`) must
@@ -503,6 +516,7 @@ class Conductor:
             results = runner.run_group(self.root, list(key), limit)
         for r in results:
             self.log(jid, f"{r.agent}", r.status + (f" ({r.reason})" if r.reason else ""))
+        self._add_costs(jid, results)
         reason = self._wiring_changed()
         if reason:
             return reason
@@ -678,7 +692,8 @@ def register(subparsers) -> None:
                     "atta/jobs/.work/). Ctrl+C o SIGTERM lo detienen tras los agentes en "
                     "curso (una segunda señal sale ya). "
                     "Un job detenido no se reintenta hasta que cambie de etapa o reinicies el "
-                    "conductor. No mide ni limita el costo. Sale 0 ok, 2 si ya hay otro conductor "
+                    "conductor. No limita el costo: suma al job lo que reporta cada corrida. "
+                    "Sale 0 ok, 2 si ya hay otro conductor "
                     "o los argumentos no valen.")
     w.add_argument("--once", action="store_true", help="hace una sola vuelta y termina")
     w.add_argument("--interval", type=float, default=DEFAULT_INTERVAL_S, metavar="<segundos>",

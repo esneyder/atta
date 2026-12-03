@@ -745,8 +745,11 @@ su salida no cambia.
 sale de inmediato y puede dejar huérfano al agente que seguía corriendo. En Windows solo existe
 Ctrl+C.
 
-**Sin tope de costo.** El conductor no mide ni limita el gasto: cada persona revisa el costo y las
-cuotas de su cuenta (`atta summary` y `events.jsonl` siguen disponibles).
+**Costo, sin tope.** El conductor no limita el gasto: cada persona revisa las cuotas de su cuenta.
+Sí registra el costo que `claude -p` reporta de cada corrida (`total_cost_usd`) y lo suma al
+`cost_usd` del job, que muestran `atta status`, `atta summary` y el hormiguero (por job y en total).
+Si `claude` no reporta costo (por ejemplo, con una suscripción que no lo informa), el job queda sin
+costo.
 
 **Archivos** (en `atta/jobs/.work/`): `work.log` (una línea por acción: hora ISO con milisegundos,
 job o `-`, acción y resultado; también sale por stdout), `status.json` (lo que lee `--status`),

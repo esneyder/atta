@@ -34,6 +34,8 @@ stage puts the total wait in the event's `blocked_s`, subtracts it from `duratio
 
 from __future__ import annotations
 
+import math
+
 from datetime import datetime
 
 from .events import append_event, make_event
@@ -193,6 +195,21 @@ def _from_pending(pending, stage: str) -> tuple:
         if entries:
             return None, None, None, entries
     return None, None, None, None
+
+
+def add_cost(store: JobStore, jid: str, cost_usd) -> float | None:
+    """Add one agent run's cost (USD, as `claude -p` reports it) to the job's `cost_usd`, under
+    its lock, without touching the stage; return the new total. A missing, non-finite, negative
+    or zero cost changes nothing (None)."""
+    if isinstance(cost_usd, bool) or not isinstance(cost_usd, (int, float)):
+        return None
+    if not math.isfinite(cost_usd) or cost_usd <= 0:
+        return None
+    with job_lock(store.job_dir(jid)):
+        job = store.load(jid)
+        job["cost_usd"] = round((job.get("cost_usd") or 0) + cost_usd, 6)
+        store.save(job)
+        return job["cost_usd"]
 
 
 def advance(store: JobStore, jid: str, to: str, *, now: datetime | None = None,
