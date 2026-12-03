@@ -389,8 +389,8 @@ class BuildContractTest(NextBase):
                 "- ✓ «Exporta los pedidos filtrados.» — tests/test_a.py::test_x\n"
                 "  (continuación del criterio)\n", ""), "`## Acceptance` is empty"),
             "unmarked criterion": (BUILD_OK.replace("- ✓ «Exporta", "- «Exporta"),
-                                   "line 17 of build.md (in `## Acceptance`) starts with "
-                                   "neither ✓ nor ✗ but holds a criterion: "
+                                   "line 17 of build.md (in `## Acceptance`) is a list item "
+                                   "that starts with neither ✓ nor ✗: "
                                    "\"- «Exporta los pedidos filtrados.» — tests/test_a.py"),
         }
         for name, (text, note) in cases.items():
@@ -514,10 +514,9 @@ class BuildContractTest(NextBase):
             "- ✓ «Exporta los pedidos filtrados.» — t::a", "  (continuación)", "",
             "✓ «Pagina.» — t::b")
         self.assertEqual(nxt.check_build(text, self.SPEC634), ([], []))
-        # Without a spec nothing says the «…» fragment is not a criterion: still a problem.
-        problems, _ = nxt.check_build(text)
-        self.assertEqual(len(problems), 1)
-        self.assertIn(f'"{self.SUBTITLE}"', problems[0])
+        # The subtitle is prose (no list item, no ✗): tolerated with an empty spec too.
+        self.assertEqual(nxt.check_build(text, ""), ([], []))
+        self.assertEqual(nxt.check_build(text, "STATUS: READY\n"), ([], []))
         # Only the subtitle and no criterion at all stays empty.
         problems, _ = nxt.check_build(self.acceptance(self.SUBTITLE), self.SPEC634)
         self.assertTrue(problems[0].startswith("`## Acceptance` is empty"))
@@ -577,6 +576,43 @@ class BuildContractTest(NextBase):
             "- ✓ «Exporta los pedidos filtrados.» — t::a",
             'Dice "Pagina." y «Pagina.» \\ fin'), self.SPEC634)
         self.assertIn('holds a criterion: "Dice \\"Pagina.\\" y «Pagina.» \\\\ fin".', problems[0])
+
+    SPEC_GUIA = ("STATUS: READY\n\n## Acceptance criteria\n\nFrom the issue, verbatim:\n\n"
+                 "1. «Exporta los pedidos filtrados.»\n\nAdded by the Guía:\n\n"
+                 "2. Con cero pedidos el CSV trae solo la cabecera.\n")
+
+    def test_check_build_unquoted_criterion_cannot_pass_unmarked_or_failed(self):
+        ok = "- ✓ «Exporta los pedidos filtrados.» — t::a"
+        g = "Con cero pedidos el CSV trae solo la cabecera."
+        for line in (f"- {g} (pendiente)", f"2. ✗ {g} — falla", f"### ✗ {g}", f"> ✗ {g}",
+                     f"- **✗** {g}", f"- ❌ {g}", f"- [ ] {g}", f"| ✗ | {g} |",
+                     f"  * {g}", f"3) {g}", f"+ ✘ {g}", f"Nota ✖ {g}"):
+            for spec in (self.SPEC_GUIA, ""):
+                with self.subTest(line=line, spec=bool(spec)):
+                    problems, open_items = nxt.check_build(self.acceptance(ok, line), spec)
+                    self.assertTrue(problems or open_items)
+        self.assertEqual(nxt.check_build(self.acceptance(ok, f"- ✓ {g}"), self.SPEC_GUIA),
+                         ([], []))
+        self.assertEqual(nxt.check_build(self.acceptance(ok, f"- ✗ {g}"), self.SPEC_GUIA),
+                         ([], [f"- ✗ {g}"]))
+        # Tolerated: prose, headings, table header and separator rows, comments, fences.
+        for line in ("Casos de la tabla:", "### Casos", "| Caso | Esperado |", "|---|---|",
+                     "<!-- nota -->", "```", self.SUBTITLE):
+            with self.subTest(tolerated=line):
+                self.assertEqual(nxt.check_build(self.acceptance(ok, line), self.SPEC_GUIA),
+                                 ([], []))
+
+    def test_check_build_names_the_rule_each_unmarked_line_broke(self):
+        g = "Con cero pedidos el CSV trae solo la cabecera."
+        ok = "- ✓ «Exporta los pedidos filtrados.» — t::a"
+        problems, _ = nxt.check_build(self.acceptance(ok, f"- {g}", f"> ✗ {g}"), self.SPEC_GUIA)
+        self.assertEqual(problems, [
+            "line 18 of build.md (in `## Acceptance`) is a list item that starts with neither "
+            f'✓ nor ✗: "- {g}". Start each criterion line with ✓ or ✗, or write the line as '
+            "plain text if it is not a criterion",
+            "line 19 of build.md (in `## Acceptance`) holds a failure mark (✗ ✘ ✖ ❌ or [ ]) "
+            f'but does not start with ✓ or ✗: "> ✗ {g}". Start the line with ✗ if the '
+            "criterion is not met, or ✓ if it is"])
 
     def test_retry_prompt_quotes_the_offending_acceptance_line(self):
         self.write("spec.md", self.SPEC634)
