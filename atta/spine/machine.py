@@ -10,7 +10,9 @@ HEAD is still the commit that passed merge-checks (flow.cmd_handoff checks all o
 
 `needs-human → gate` (T9): the Filtro stopped on a configuration failure (job.json
 `gate_failure.kind == "config"`, written by gate.run_gate) and a person fixed it; the gate runs
-again in the same round. Like every move into gate, it changes no counter.
+again in the same round. Like every move into gate, it changes no counter. The same move is legal
+after a red-base stop (`gate_failure.kind == "base"`, U8), but only a person asks for it: `atta
+next` retries `config` alone.
 
 Sync rework (F3.x, K7/S4/S2): `atta merge`/`atta handoff` sync the job branch with the
 integration branch. A clean sync that changed the job's own diff sends the job back to review
@@ -127,6 +129,13 @@ def gate_config_stop(job: dict) -> bool:
     return isinstance(failure, dict) and failure.get("kind") == "config"
 
 
+def gate_retryable(job: dict) -> bool:
+    """True when `needs-human → gate` is legal: the Filtro stopped on configuration (T9) or on a
+    red base (U8). Only the first is retried by `atta next`; a base stop waits for a person."""
+    failure = job.get("gate_failure")
+    return isinstance(failure, dict) and failure.get("kind") in ("config", "base")
+
+
 def check(job: dict, to: str) -> None:
     """Raise Refused if `job` may not move to `to`."""
     frm = job["stage"]
@@ -142,10 +151,11 @@ def check(job: dict, to: str) -> None:
             f"Transición ilegal en {job['id']}: {frm} → {to}. "
             f"Desde {frm} solo se puede ir a: {', '.join(exits)}."
         )
-    if frm == "needs-human" and to == "gate" and not gate_config_stop(job):
+    if frm == "needs-human" and to == "gate" and not gate_retryable(job):
         raise Refused(
             f"El job {job['id']} no vuelve de needs-human a gate: el Filtro solo se retoma "
-            "cuando lo detuvo una falla de configuración."
+            "cuando lo detuvo una falla de configuración o una base en rojo. Si el Filtro ya "
+            f"pasó a mano, sigue con `atta advance {job['id']} build`."
         )
     if frm == "spec-review" and to == "spec" and spec_revise_capped(job):
         raise Refused(

@@ -303,6 +303,14 @@ class ClassificationTests(RunnerBase):
         self.assertEqual(res.permission_denials, (self.LIVE_PROTECTED,))
         self.assertIn("Atta", res.detail)
 
+    def test_failed_run_with_a_guard_denial_is_an_error_carrying_the_guard(self):  # U7 S1
+        res = self.run_one({"json": ok_json("Reached max turns (30)", is_error=True,
+                            terminal_reason="max_turns",
+                            permission_denials=[self.LIVE_PROTECTED]), "exit": 1})
+        self.assertEqual(res.status, "error")
+        self.assertEqual(res.detail, "Reached max turns (30)")
+        self.assertIn("Atta", res.guard)
+
     def test_guard_deny_driver_only_command_live_shape(self):  # B1
         res = self.denial_run([self.LIVE_DRIVER_ONLY])
         self.assertEqual(res.status, "guard-deny")

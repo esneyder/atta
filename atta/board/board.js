@@ -155,6 +155,18 @@
 
   // --- tablero -------------------------------------------------------------------------------
 
+  // U7: lo que el conductor dejó en status.json para este job (solo texto, vía textContent).
+  function conductorNote(j, compact) {
+    const n = j.conductor_note;
+    if (!n || typeof n.text !== "string") return null;
+    const stopped = n.kind === "stopped";
+    const text = stopped
+      ? "Detenido por el conductor: " + n.text + ". Para retomarlo, reinicia atta work o mueve el job."
+      : "El guard negó un comando: " + n.text;
+    return h("p", { class: "cnote " + (stopped ? "cnote-stop" : "cnote-guard"), role: "note",
+        title: n.at ? String(n.at) : null }, compact ? (stopped ? "⏸ Detenido por el conductor" : "ⓘ El guard negó un comando") : text);
+  }
+
   function card(j) {
     const last = j.latest;
     const chips = last ? roundChips(j, last, true) : [];
@@ -166,6 +178,7 @@
       h("h3", null, j.title),
       status(j.state, stateLabel(j)),
       j.stall ? h("span", { class: "stall", title: j.stall.message }, "⚠ " + j.stall.message) : null,
+      conductorNote(j, true),
       chips.length ? h("span", { class: "revs", "aria-label": "Ronda " + last.n }, chips.map(chip)) : null,
       h("span", { class: "foot" },
         h("span", null, roundText(j) + (j.tier ? " · " + j.tier : "")),
@@ -296,6 +309,7 @@
         extLink(issueUrl(j), "Abrir issue" + (j.issue ? " #" + j.issue : "")),
         wide),
       // Cuadro «Responder» (needs-human / needs-info): lo llena fillReplySlot.
+      conductorNote(j, false),
       h("div", { class: "reply-slot", id: "reply-slot", "data-slot": "reply" }));
     const body = h("div", { class: "d-body" });
     if (j.state === "human") {

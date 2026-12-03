@@ -246,7 +246,8 @@ def build_parser() -> argparse.ArgumentParser:
     a = sub.add_parser("advance", help="Mueve un job a otra etapa (transición legal).",
                        description="Mueve un job a otra etapa; respeta max_rounds y el tope global. "
                                    "needs-human → gate solo vale cuando el Filtro se detuvo "
-                                   "por una falla de configuración (no gasta ronda). La "
+                                   "por una falla de configuración o por una base en rojo "
+                                   "(no gasta ronda). La "
                                    "tercera REVISE de la Vigía no vuelve a spec: va a "
                                    "needs-human.")
     a.add_argument("job", help="id del job")

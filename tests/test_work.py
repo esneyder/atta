@@ -473,34 +473,146 @@ class ScriptedTests(WorkBase):
         self.assertIn(f"{JID} detenido atta model-failed atta-cortadora salió con código 2: "
                       "la cadena se agotó", out)
 
-    def test_model_failed_with_a_guard_denial_is_a_guard_deny(self):  # S4, L8 advisory
+    # Was test_model_failed_with_a_guard_denial_is_a_guard_deny («guard-deny stops the job»):
+    # U7/S1 replaced that rule, a guard denial is now a warning and the model failure is handled.
+    def test_model_failed_with_a_guard_denial_records_it_and_warns(self):  # U7 S1
         self.make_job(stage="build")
         denial = {"tool_name": "Bash", "tool_use_id": "t",
                   "tool_input": {"command": f"atta model-failed {JID} --agent atta-cortadora "
                                             "--reason quota"}}
-        self.set_plan(default={"json": failed_json(429, "x") | {"permission_denials": [denial]},
-                               "exit": 1})
-        script = Script(next=[nxt(SPAWN), nxt(WAIT)])
+        self.set_plan(default=[{"json": failed_json(429, "x") | {"permission_denials": [denial]},
+                                "exit": 1}, {"json": ok_json()}])
+        script = Script(next=[nxt(SPAWN), nxt(dict(SPAWN, model="sonnet")), nxt(WAIT)])
         out = self.once(script)
-        self.assertEqual(script.of("model-failed"), [])
-        self.assertEqual(len(script.of("next")), 1)
-        self.assertIn(f"{JID} detenido el guard denegó a atta-cortadora: ", out)
-        self.assertIn("Solo el orquestador /atta registra la falla de modelo", out)
+        self.assertEqual(script.of("model-failed"),
+                         [["model-failed", JID, "--agent", "atta-cortadora", "--reason",
+                           "rate-limit"]])
+        self.assertEqual(len(script.of("next")), 3)
+        message = runner._guard_denial(self.root, "atta-cortadora", [denial])
+        self.assertIn("Solo el orquestador /atta registra la falla de modelo", message)
+        self.assertIn(f"{JID} atta-cortadora aviso del guard: {message}", out)
+        self.assertNotIn("detenido", out)
 
     # ------------------------------------------------------------ guard-deny, error
-    def test_guard_deny_stops_the_job_with_the_guard_message(self):  # S4
+    DENIAL = {"tool_name": "Bash", "tool_use_id": "t",
+              "tool_input": {"command": "echo x > atta/config.json"}}
+
+    # Was test_guard_deny_stops_the_job_with_the_guard_message («guard-deny stops the job»):
+    # U7/S1: the denial is a warning; the job goes on and `atta next` decides.
+    def test_guard_deny_warns_and_continues_when_the_agent_wrote_its_artifact(self):  # U7 S1
         self.make_job(stage="build")
-        denial = {"tool_name": "Bash", "tool_use_id": "t",
-                  "tool_input": {"command": "echo x > atta/config.json"}}
-        self.set_plan(default={"json": ok_json(permission_denials=[denial])})
+        self.set_plan(default={"json": ok_json(permission_denials=[self.DENIAL])})
         before = self.job_bytes()
-        script = Script(next=[nxt(SPAWN), nxt(WAIT)])
+        script = Script(next=[nxt(SPAWN), nxt(dict(SPAWN, agent="atta-filtro", prompt="p2")),
+                              nxt(WAIT)])
         out = self.once(script)
-        message = runner._guard_denial(self.root, "atta-cortadora", [denial])
+        message = runner._guard_denial(self.root, "atta-cortadora", [self.DENIAL])
         self.assertTrue(message)
-        self.assertIn(f"{JID} detenido el guard denegó a atta-cortadora: {message}", out)
-        self.assertEqual(len(script.of("next")), 1)
+        self.assertIn(f"{JID} atta-cortadora aviso del guard: {message}", out)
+        self.assertNotIn("detenido", out)
+        self.assertEqual(len(script.of("next")), 3)
+        self.assertEqual(len(self.claude_calls()), 2)
         self.assertEqual(self.job_bytes(), before)
+        self.assertIn(f"{JID} atta-cortadora aviso del guard: {message}", self.log_text())
+
+    def test_guard_deny_where_the_agent_wrote_nothing_stops_by_the_repeated_spawn_rule(self):
+        self.make_job(stage="build")                                   # U7 S1
+        self.set_plan(default={"json": ok_json(permission_denials=[self.DENIAL])})
+        script = Script(next=[nxt(SPAWN), nxt(SPAWN), nxt(WAIT)])
+        out = self.once(script)
+        message = runner._guard_denial(self.root, "atta-cortadora", [self.DENIAL])
+        self.assertIn(f"{JID} atta-cortadora aviso del guard: {message}", out)
+        self.assertIn(f"{JID} detenido atta next repite el mismo spawn (atta-cortadora, mismo "
+                      "modelo y mismo prompt) justo después de que terminó: no escribió su "
+                      "artefacto", out)
+        self.assertNotIn("el guard denegó", out)
+        self.assertEqual(len(script.of("next")), 2)
+        self.assertEqual(len(self.claude_calls()), 1)
+
+    def test_guard_deny_from_the_exploradora_still_saves_its_reply(self):  # U7 S1
+        self.make_job()
+        reply = f"{OPEN_MARK}\nintake\n{CLOSE_MARK}"
+        self.set_plan(default={"json": ok_json(reply, permission_denials=[self.DENIAL])})
+        exploradora = {"action": "spawn", "agent": "atta-exploradora", "model": "haiku",
+                       "prompt": "explora"}
+        script = Script(next=[nxt(exploradora), nxt(WAIT)])
+        out = self.once(script)
+        self.assertEqual(len(script.of("save-artifact")), 1)
+        self.assertIn("aviso del guard: ", out)
+        self.assertIn(f"{JID} save-artifact intake guardado", out)
+        self.assertNotIn("detenido", out)
+
+    def test_a_failed_run_with_a_guard_denial_still_stops_with_its_error(self):  # U7 S1
+        self.make_job(stage="build")
+        self.set_plan(default={"json": ok_json("Reached max turns (30)", is_error=True,
+                      subtype="error_max_turns", terminal_reason="max_turns",
+                      permission_denials=[self.DENIAL]), "exit": 1})
+        script = Script(next=[nxt(SPAWN), nxt(SPAWN)])
+        out = self.once(script)
+        self.assertIn("aviso del guard: ", out)
+        self.assertIn(f"{JID} detenido atta-cortadora falló: Reached max turns (30)", out)
+        self.assertEqual(len(script.of("next")), 1)
+
+    def test_a_failed_exploradora_with_a_guard_denial_never_saves_its_reply(self):  # U7 S1
+        self.make_job()
+        reply = f"{OPEN_MARK}\nintake\n{CLOSE_MARK}"
+        self.set_plan(default={"json": ok_json(reply, is_error=True, terminal_reason="max_turns",
+                      permission_denials=[self.DENIAL]), "exit": 1})
+        script = Script(next=[nxt({"action": "spawn", "agent": "atta-exploradora",
+                                   "model": "haiku", "prompt": "explora"}), nxt(WAIT)])
+        out = self.once(script)
+        self.assertEqual(script.of("save-artifact"), [])
+        self.assertIn("detenido atta-exploradora falló", out)
+
+    def status_json(self):
+        return json.loads((self.jobs_dir / ".work" / "status.json").read_text(encoding="utf-8"))
+
+    def test_status_json_carries_the_guard_warnings_bounded_and_the_stop_reasons(self):  # U7 S2
+        self.make_job(stage="build")
+        self.set_plan(default={"json": ok_json(permission_denials=[self.DENIAL])})
+        spawns = [nxt(dict(SPAWN, prompt=f"p{n}")) for n in range(7)]
+        self.once(Script(next=spawns + [nxt(dict(SPAWN, prompt="p6"))]))
+        status = self.status_json()
+        message = runner._guard_denial(self.root, "atta-cortadora", [self.DENIAL])
+        notes = status["guard"][JID]
+        self.assertEqual(len(notes), work.GUARD_KEEP)
+        for note in notes:
+            self.assertEqual(set(note), {"at", "agent", "text"})
+            self.assertEqual((note["agent"], note["text"]), ("atta-cortadora", message))
+        self.assertIn("mismo spawn", status["stopped"][JID]["text"])
+        self.assertTrue(status["stopped"][JID]["at"])
+        self.assertTrue(status["summary"][JID].startswith("stopped: atta next repite"))
+
+    def test_stop_reason_survives_the_same_stage_passes_and_clears_when_the_stage_moves(self):
+        jid = self.make_job(stage="build")                             # U7 S2
+        conductor = work.Conductor(self.root, self.store)
+        script = Script(next=[nxt({"action": "bogus"})])
+        with mock.patch.object(work, "run_spine", script), \
+                contextlib.redirect_stdout(io.StringIO()):
+            conductor.run_pass()
+            first = self.status_json()["stopped"][jid]
+            summary = conductor.run_pass()
+            self.assertTrue(summary[jid].startswith("detenido (misma etapa)"))
+            self.assertEqual(self.status_json()["stopped"][jid], first)
+            job = self.store.load(jid)
+            job["stage"] = "gate"
+            self.store.save(job)
+            conductor.run_pass()
+        self.assertNotEqual(self.status_json()["stopped"].get(jid), first)
+
+    def test_status_output_format_is_unchanged_with_the_new_keys(self):  # U7 S2
+        jid = self.make_job(stage="build")
+        self.set_plan(default={"json": ok_json(permission_denials=[self.DENIAL])})
+        self.once(Script(next=[nxt(SPAWN), nxt(SPAWN)]))
+        code, out, err = self.cli("--status")
+        lines = out.splitlines()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(lines[0], "Conductor: detenido")
+        self.assertEqual(lines[1], "Pausa: no")
+        self.assertRegex(lines[2], r"^Última vuelta: \S+ \(vuelta 1\)$")
+        self.assertEqual(lines[3], "Resumen:")
+        self.assertTrue(lines[4].startswith(f"  {jid}: stopped: atta next repite el mismo spawn"))
+        self.assertEqual(len(lines), 5)
 
     def test_agent_error_stops_the_job(self):  # S4
         self.make_job(stage="build")

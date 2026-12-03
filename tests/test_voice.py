@@ -17,6 +17,26 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(voice.rounds_exhausted(12),
                          "12 rondas sin pasar el filtro. Te lo dejamos a ti.")
 
+    def test_base_red_steps_quote_the_worktree_so_they_can_be_pasted(self):  # U8, CI Windows
+        import shlex
+        for wt in ("/Users/e/AI Generator/app/.worktrees/1-x",
+                   "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmp\\wt"):
+            with self.subTest(worktree=wt):
+                steps = voice.base_red_steps("1-x", wt, "origin/develop")
+                self.assertEqual(shlex.split(steps[1]), ["git", "-C", wt, "fetch", "origin"])
+                self.assertEqual(shlex.split(steps[2]),
+                                 ["git", "-C", wt, "merge", "--no-edit", "origin/develop"])
+                self.assertEqual(shlex.split(steps[3]), ["atta", "gate", "1-x", "--worktree", wt,
+                                                         "--base", "origin/develop"])
+
+    def test_gate_base_stopped_without_job_data_names_the_commands_generically(self):
+        self.assertEqual(voice.gate_base_stopped(),
+                         "El Filtro se detuvo: la base está en rojo, no el código del job, y no "
+                         "gasta ronda. Arregla la base en un PR aparte; después corre el Filtro "
+                         "otra vez con `atta advance <job> gate`, trae la base arreglada a la "
+                         "rama del job (`git merge origin/<rama base>` en su worktree) y "
+                         "`atta gate`.")
+
     def test_gate_failed(self):
         self.assertEqual(voice.gate_failed(2), "El Filtro no pasó: 2 tests fallan.")
         self.assertEqual(voice.gate_failed(1), "El Filtro no pasó: 1 test falla.")

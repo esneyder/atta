@@ -306,6 +306,31 @@ class BuildTest(NextBase):
         self.assertSpawn(action, "atta-cortadora", "opus", "Round: 2.",
                          self.dir / "round-2" / "build.md", *files)
 
+    def test_every_cortadora_prompt_forbids_fixing_the_base_outside_the_scope(self):
+        # U8 S5: the first build prompt, the gate-feedback one and the missing-report retry.
+        rule = nxt.OUT_OF_SCOPE_RULE
+        self.assertIn("Never edit files outside the spec's FILES", rule)
+        self.assertIn(rule, self.decide()["prompt"])
+        self.job["total_rounds"] = 1
+        self.write("round-1/checks.md", "GATE: FAIL\nCOMMIT: abc\nKIND: code\n")
+        self.assertIn(rule, self.decide()["prompt"])
+
+    def test_the_prompt_names_the_checks_that_already_failed_on_the_base(self):
+        self.job["total_rounds"] = 1
+        self.write("round-1/checks.md", (
+            "GATE: FAIL\nCOMMIT: abc\nKIND: code\n\n## Summary\n\nx\n\n"
+            "## Ya fallaban en la base\n\nBase `abc1234`.\n\n- `lint`\n- `types`\n\n"
+            "## Checks\n\n- `lint`: exit 1\n"))
+        prompt = self.decide()["prompt"]
+        self.assertIn("already failed on the base before this job touched anything: "
+                      "`lint`, `types`", prompt)
+        self.assertIn("Fix only the failures that are new", prompt)
+
+    def test_the_prompt_says_nothing_of_the_base_without_such_a_section(self):
+        self.job["total_rounds"] = 1
+        self.write("round-1/checks.md", "GATE: FAIL\nCOMMIT: abc\nKIND: code\n")
+        self.assertNotIn("already failed on the base", self.decide()["prompt"])
+
     def test_done_on_first_round_publishes_then_advances(self):
         self.write("round-1/build.md", BUILD_OK)
         self.assertEqual(self.decide(), self.run_action("publish", JID))
@@ -719,6 +744,14 @@ class GateTest(NextBase):
     def test_config_fail_goes_to_needs_human_even_with_budget_left(self):
         self.write("round-1/checks.md", "GATE: FAIL\nCOMMIT: abc\nKIND: config\n")
         self.assertEqual(self.decide(), self.run_action("advance", JID, "needs-human"))
+
+    # U8: a base FAIL is for a person like a config one: needs-human, never a round.
+    def test_base_fail_goes_to_needs_human_with_budget_left_and_spends_no_round(self):
+        self.write("round-1/checks.md", "GATE: FAIL\nCOMMIT: abc\nKIND: base\n")
+        before = dict(self.job)
+        self.assertEqual(self.decide(), self.run_action("advance", JID, "needs-human"))
+        self.assertEqual({k: self.job[k] for k in ("gate_rounds", "total_rounds")},
+                         {k: before[k] for k in ("gate_rounds", "total_rounds")})
 
     def test_code_fail_goes_back_to_build(self):
         self.write("round-1/checks.md", "GATE: FAIL\nCOMMIT: abc\nKIND: code\n")
@@ -1164,6 +1197,12 @@ class GateConfigRecoveryTest(NextBase):
     def test_only_after_a_config_stop(self):
         self.checks(OK_CHECKS)
         self.stop(kind="code")
+        self.assertEqual(self.decide(), {"action": "wait", "reason": nxt._WAIT["needs-human"]})
+
+    def test_a_base_stop_is_never_retried_by_next_even_with_a_clean_config(self):
+        # U8: only a person reruns the Filtro after fixing the base.
+        self.checks(OK_CHECKS)
+        self.stop(kind="base")
         self.assertEqual(self.decide(), {"action": "wait", "reason": nxt._WAIT["needs-human"]})
 
     def test_needs_human_reached_from_elsewhere_just_waits(self):
