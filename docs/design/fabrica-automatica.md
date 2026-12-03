@@ -205,8 +205,9 @@ pausa de --interval segundos (60 por defecto, mínimo 10) y otra vuelta
 ```
 
 - **Runner**: Claude Code sin interfaz, uno por agente, no un `claude -p "/atta run"` que haga todo:
-  `claude -p --agent <rol> --model <modelo> --output-format json --permission-mode acceptEdits
-  --no-session-persistence`, en la raíz del proyecto y con el límite de la etapa
+  `claude -p --agent <rol> --model <modelo> [--allowedTools Bash] --output-format json
+  --permission-mode acceptEdits --no-session-persistence` (`--allowedTools Bash` solo para los roles
+  que declaran Bash), en la raíz del proyecto y con el límite de la etapa
   (`stage_timeouts_s`). Un `spawn-group` lanza sus reviewers en paralelo. Nunca `--bare`: saltaría el
   guard. El conductor aplica las reglas de `/atta run` (`odd/tasks/a3-conductor.md` S4): no decide
   nada del pipeline, lo decide `atta next`.
@@ -374,7 +375,7 @@ la v1:
 | Una máquina se cae a mitad de un job | El estado vive en la espina y se reanuda al volver; `atta work --status` muestra el último estado y el latido de varios checkouts llegará con P5 |
 | Un checkout roto detiene la máquina | El supervisor de P5 (por construir) lo salta con aviso y sigue con los demás |
 | La máquina entra en reposo o cierra la sesión | Servicio de usuario por sistema operativo y configuración de energía (sec. 3, P5) |
-| Runner sin interfaz bloqueado por permisos de herramientas | **Resuelto en A3**: `--permission-mode acceptEdits` más los hooks del guard; el límite de cada etapa detiene a un agente colgado. Sin medir: un deny del hook en vivo bajo `acceptEdits`, errores reales de cuota o red, y Windows |
+| Runner sin interfaz bloqueado por permisos de herramientas | **Resuelto en A3**: `--permission-mode acceptEdits`, `--allowedTools Bash` para los roles que declaran Bash (sin él, la Cortadora se bloqueaba pidiendo aprobación para `python` y `git`, issue #51 del sandbox) y los hooks del guard; el límite de cada etapa detiene a un agente colgado. Sin medir: un deny del hook en vivo bajo `acceptEdits`, errores reales de cuota o red, y Windows |
 | Cambio de contrato para quien usa labels | `source: "label"` por defecto; tests que fijan el comportamiento actual de `atta queue` |
 | `gh` sin scope `project` | `atta doctor` lo detecta y da el comando exacto |
 | Un workflow del proyecto mueve tarjetas a «Ready» por su cuenta | Revisión obligatoria de workflows antes de activar `source: "project"` (sección 3, P2) |

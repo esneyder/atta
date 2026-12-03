@@ -690,13 +690,15 @@ Sale `0` ok y `2` si ya hay otro conductor en el checkout o los argumentos no va
 **Cómo lanza a los agentes.** Cada `spawn` y `spawn-group` de `atta next` se ejecuta con
 
 ```text
-claude -p --agent <rol> --model <modelo> --output-format json --permission-mode acceptEdits --no-session-persistence "<prompt>"
+claude -p --agent <rol> --model <modelo> [--allowedTools Bash] --output-format json --permission-mode acceptEdits --no-session-persistence "<prompt>"
 ```
 
 en la raíz del proyecto, con el límite de tiempo de la etapa (`stage_timeouts_s`, sección 10). Los
 reviewers de un `spawn-group` corren en paralelo. Nunca usa `--bare`: saltaría los hooks y con ellos
-el guard. `acceptEdits` basta para que el agente no se detenga a pedir permisos, y el guard de
-Atta sigue siendo la frontera de lo que puede hacer (sección 14.2): un subagente headless se
+el guard. `acceptEdits` aprueba las ediciones de archivos y `--allowedTools Bash`, que solo reciben los
+roles que declaran Bash en el `tools:` de su agente (`.claude/agents/<rol>.md`), aprueba sus comandos;
+así ningún agente se detiene a pedir permisos (sin ese flag, la Cortadora quedaba bloqueada pidiendo
+aprobación para `python` o `git commit`). El guard de Atta sigue siendo la frontera de lo que puede hacer (sección 14.2): un subagente headless se
 reconoce por su `agent_type` `atta-*`. La respuesta de la Exploradora se guarda con
 `atta save-artifact <job> intake --from-reply <archivo>`.
 
