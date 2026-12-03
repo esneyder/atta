@@ -47,6 +47,8 @@ BUILD_OK = ("STATUS: DONE\n\n## Summary\n\nLa Cortadora agregó la exportación.
             "  (continuación del criterio)\n\n"
             "## Risks\n\n- ninguno\n")
 
+MISSING = "criterio de spec.md ausente o reescrito en `## Acceptance` (cópialo tal cual)"
+
 
 def refute(header, *lines):
     body = "".join(f"- {line}\n" for line in lines)
@@ -412,7 +414,9 @@ class BuildContractTest(NextBase):
                 "- ✓ «Exporta los pedidos filtrados.» — tests/test_a.py::test_x\n"
                 "  (continuación del criterio)\n", ""), "`## Acceptance` is empty"),
             "unmarked criterion": (BUILD_OK.replace("- ✓ «Exporta", "- «Exporta"),
-                                   "acceptance lines without ✓ or ✗: «- «Exporta"),
+                                   "line 17 of build.md (in `## Acceptance`) is a list item "
+                                   "that starts with neither ✓ nor ✗: "
+                                   "\"- «Exporta los pedidos filtrados.» — tests/test_a.py"),
         }
         for name, (text, note) in cases.items():
             with self.subTest(name):
@@ -517,6 +521,133 @@ class BuildContractTest(NextBase):
         elsewhere = BUILD_OK.replace("## Risks\n\n- ninguno",
                                      "## Risks\n\n- Dividir por cero lanza ZeroDivisionError.")
         self.assertEqual(len(nxt.check_build(elsewhere, spec)[0]), 1)
+
+    SPEC634 = ("STATUS: READY\n\n## Acceptance criteria\n\n"
+               "1. «Exporta los pedidos filtrados.»\n2. «Pagina.»\n")
+    SUBTITLE = "Tabla «Caso | Esperado» de issue.md:69-79, fila por fila:"
+
+    def acceptance(self, *lines):
+        return BUILD_OK.replace(
+            "- ✓ «Exporta los pedidos filtrados.» — tests/test_a.py::test_x\n"
+            "  (continuación del criterio)\n", "".join(f"{l}\n" for l in lines))
+
+    def test_check_build_tolerates_non_criterion_lines_in_acceptance(self):
+        # #634: a subtitle line (even with a «quoted» fragment that is not a spec criterion),
+        # blank lines and ### sub-headings do not break the contract.
+        text = self.acceptance(
+            "### Tabla", "", self.SUBTITLE, "Otra nota sin marcas.",
+            "- ✓ «Exporta los pedidos filtrados.» — t::a", "  (continuación)", "",
+            "✓ «Pagina.» — t::b")
+        self.assertEqual(nxt.check_build(text, self.SPEC634), ([], []))
+        # The subtitle is prose (no list item, no ✗): tolerated with an empty spec too.
+        self.assertEqual(nxt.check_build(text, ""), ([], []))
+        self.assertEqual(nxt.check_build(text, "STATUS: READY\n"), ([], []))
+        # Only the subtitle and no criterion at all stays empty.
+        problems, _ = nxt.check_build(self.acceptance(self.SUBTITLE), self.SPEC634)
+        self.assertTrue(problems[0].startswith("`## Acceptance` is empty"))
+
+    def test_check_build_still_flags_criteria_without_mark_or_missing_or_open(self):
+        # A spec criterion on a line without ✓/✗ (even inside a subtitle) is flagged, naming it.
+        for line in ("«Pagina.» — t::b", "- «Pagina.» — t::b", f"Ver «Pagina.»: {self.SUBTITLE}"):
+            with self.subTest(line):
+                text = self.acceptance("- ✓ «Exporta los pedidos filtrados.» — t::a", line)
+                problems, open_items = nxt.check_build(text, self.SPEC634)
+                self.assertEqual(open_items, [])
+                self.assertEqual(len(problems), 2)  # the line has no mark, and no marked line holds it
+                self.assertTrue(problems[0].startswith("line 18 of build.md (in `## Acceptance`) "
+                                                      "starts with neither ✓ nor ✗"))
+                self.assertIn(f'"{line}"', problems[0])
+        # Missing criterion and ✗ criterion: as before.
+        text = self.acceptance("- ✓ «Exporta los pedidos filtrados.» — t::a", self.SUBTITLE)
+        self.assertEqual(nxt.check_build(text, self.SPEC634), ([
+            f"{MISSING}: «Pagina.»"], []))
+        text = self.acceptance("- ✓ «Exporta los pedidos filtrados.» — t::a",
+                               "- ✗ «Pagina.» — no")
+        self.assertEqual(nxt.check_build(text, self.SPEC634), ([], ["- ✗ «Pagina.» — no"]))
+
+    def test_check_build_criterion_cannot_hide_in_heading_indent_or_split(self):
+        ok = "- ✓ «Exporta los pedidos filtrados.» — t::a"
+        hidden = {
+            "heading": (ok, "### «Pagina.»"),
+            "heading ✗": (ok, "### ✗ «Pagina.» — no"),
+            "h1": (ok, "# «Pagina.»"),
+            "indented under subtitle": (ok, "Casos:", "  - «Pagina.» — t::b"),
+            "indented ✗ under subtitle": (ok, "Casos:", "  - ✗ «Pagina.» — no"),
+            "indented ✗ under heading": (ok, "### Casos", "  - ✗ «Pagina.» — no"),
+            "split": ("- ✓ «Pagina.»", "Tabla «Exporta los", "pedidos filtrados.» resto"),
+            "split indented": ("- ✓ «Pagina.»", "Tabla «Exporta los", "  pedidos filtrados.» x"),
+            "split inside a continuation": ("- ✓ «Pagina.»", "  Tabla «Exporta los",
+                                            "  pedidos filtrados.» x"),
+        }
+        for name, lines in hidden.items():
+            with self.subTest(name):
+                problems, open_items = nxt.check_build(self.acceptance(*lines), self.SPEC634)
+                self.assertTrue(problems or open_items)
+
+    def test_check_build_tolerance_keeps_marked_duplicates_and_fragments(self):
+        ok = ("- ✓ «Exporta los pedidos filtrados.» — t::a", "- ✓ «Pagina.» — t::b")
+        self.assertEqual(nxt.check_build(self.acceptance(
+            *ok, "Tabla «Exporta los» de x", "| Caso | Esperado |", "#634 nota"),
+            self.SPEC634), ([], []))
+        self.assertEqual(nxt.check_build(self.acceptance(*ok, "- ✗ «Pagina.» — no"),
+                                         self.SPEC634), ([], ["- ✗ «Pagina.» — no"]))
+        # The #634 shape with the rows as indented ✓ lines under the subtitle: all present.
+        self.assertEqual(nxt.check_build(self.acceptance(
+            self.SUBTITLE, "  - ✓ «Exporta los pedidos filtrados.» — t::a",
+            "  - ✓ «Pagina.» — t::b"), self.SPEC634), ([], []))
+
+    def test_check_build_quotes_the_offending_line_escaped(self):
+        problems, _ = nxt.check_build(self.acceptance(
+            "- ✓ «Exporta los pedidos filtrados.» — t::a",
+            'Dice "Pagina." y «Pagina.» \\ fin'), self.SPEC634)
+        self.assertIn('holds a criterion: "Dice \\"Pagina.\\" y «Pagina.» \\\\ fin".', problems[0])
+
+    SPEC_GUIA = ("STATUS: READY\n\n## Acceptance criteria\n\nFrom the issue, verbatim:\n\n"
+                 "1. «Exporta los pedidos filtrados.»\n\nAdded by the Guía:\n\n"
+                 "2. Con cero pedidos el CSV trae solo la cabecera.\n")
+
+    def test_check_build_unquoted_criterion_cannot_pass_unmarked_or_failed(self):
+        ok = "- ✓ «Exporta los pedidos filtrados.» — t::a"
+        g = "Con cero pedidos el CSV trae solo la cabecera."
+        for line in (f"- {g} (pendiente)", f"2. ✗ {g} — falla", f"### ✗ {g}", f"> ✗ {g}",
+                     f"- **✗** {g}", f"- ❌ {g}", f"- [ ] {g}", f"| ✗ | {g} |",
+                     f"  * {g}", f"3) {g}", f"+ ✘ {g}", f"Nota ✖ {g}"):
+            for spec in (self.SPEC_GUIA, ""):
+                with self.subTest(line=line, spec=bool(spec)):
+                    problems, open_items = nxt.check_build(self.acceptance(ok, line), spec)
+                    self.assertTrue(problems or open_items)
+        self.assertEqual(nxt.check_build(self.acceptance(ok, f"- ✓ {g}"), self.SPEC_GUIA),
+                         ([], []))
+        self.assertEqual(nxt.check_build(self.acceptance(ok, f"- ✗ {g}"), self.SPEC_GUIA),
+                         ([], [f"- ✗ {g}"]))
+        # Tolerated: prose, headings, table header and separator rows, comments, fences.
+        for line in ("Casos de la tabla:", "### Casos", "| Caso | Esperado |", "|---|---|",
+                     "<!-- nota -->", "```", self.SUBTITLE):
+            with self.subTest(tolerated=line):
+                self.assertEqual(nxt.check_build(self.acceptance(ok, line), self.SPEC_GUIA),
+                                 ([], []))
+
+    def test_check_build_names_the_rule_each_unmarked_line_broke(self):
+        g = "Con cero pedidos el CSV trae solo la cabecera."
+        ok = "- ✓ «Exporta los pedidos filtrados.» — t::a"
+        problems, _ = nxt.check_build(self.acceptance(ok, f"- {g}", f"> ✗ {g}"), self.SPEC_GUIA)
+        self.assertEqual(problems, [
+            "line 18 of build.md (in `## Acceptance`) is a list item that starts with neither "
+            f'✓ nor ✗: "- {g}". Start each criterion line with ✓ or ✗, or write the line as '
+            "plain text if it is not a criterion",
+            "line 19 of build.md (in `## Acceptance`) holds a failure mark (✗ ✘ ✖ ❌ or [ ]) "
+            f'but does not start with ✓ or ✗: "> ✗ {g}". Start the line with ✗ if the '
+            "criterion is not met, or ✓ if it is"])
+
+    def test_retry_prompt_quotes_the_offending_acceptance_line(self):
+        self.write("spec.md", self.SPEC634)
+        text = self.acceptance("- ✓ «Exporta los pedidos filtrados.» — t::a",
+                               "«Pagina.» — t::b")
+        self.write("round-1/build.md", text)
+        action = self.call_next()
+        self.assertSpawn(action, "atta-cortadora", "sonnet",
+                         "line 18 of build.md (in `## Acceptance`) starts with neither ✓ nor ✗ "
+                         "but holds a criterion: \"«Pagina.» — t::b\"")
 
     def test_check_build_without_quoted_criteria_in_spec_is_unchanged(self):
         for spec in ("", "STATUS: READY\n", "STATUS: READY\n\n## Acceptance criteria\n\n"
