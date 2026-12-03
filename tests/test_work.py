@@ -542,6 +542,28 @@ class ScriptedTests(WorkBase):
         self.assertIn(f"{JID} save-artifact intake guardado", out)
         self.assertNotIn("detenido", out)
 
+    def test_a_failed_run_with_a_guard_denial_still_stops_with_its_error(self):  # U7 S1
+        self.make_job(stage="build")
+        self.set_plan(default={"json": ok_json("Reached max turns (30)", is_error=True,
+                      subtype="error_max_turns", terminal_reason="max_turns",
+                      permission_denials=[self.DENIAL]), "exit": 1})
+        script = Script(next=[nxt(SPAWN), nxt(SPAWN)])
+        out = self.once(script)
+        self.assertIn("aviso del guard: ", out)
+        self.assertIn(f"{JID} detenido atta-cortadora falló: Reached max turns (30)", out)
+        self.assertEqual(len(script.of("next")), 1)
+
+    def test_a_failed_exploradora_with_a_guard_denial_never_saves_its_reply(self):  # U7 S1
+        self.make_job()
+        reply = f"{OPEN_MARK}\nintake\n{CLOSE_MARK}"
+        self.set_plan(default={"json": ok_json(reply, is_error=True, terminal_reason="max_turns",
+                      permission_denials=[self.DENIAL]), "exit": 1})
+        script = Script(next=[nxt({"action": "spawn", "agent": "atta-exploradora",
+                                   "model": "haiku", "prompt": "explora"}), nxt(WAIT)])
+        out = self.once(script)
+        self.assertEqual(script.of("save-artifact"), [])
+        self.assertIn("detenido atta-exploradora falló", out)
+
     def status_json(self):
         return json.loads((self.jobs_dir / ".work" / "status.json").read_text(encoding="utf-8"))
 

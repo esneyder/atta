@@ -237,9 +237,10 @@ class AdvanceTests(MachineTestBase):
         self.assertEqual(voice.for_transition(job, "gate", "needs-human", "develop"),
                          "El Filtro se detuvo: la base está en rojo, no el código del job, y no "
                          "gasta ronda. `lint` ya fallaba en la base abc1234, no por este job. "
-                         "Arregla la base en un PR aparte; después corre `atta advance "
-                         "12-exportar-csv gate` y `atta gate 12-exportar-csv --worktree /w/12 "
-                         "--base origin/develop` otra vez.")
+                         "Arregla la base en un PR aparte y mézclalo en develop; después, en "
+                         "este orden: 1) `atta advance 12-exportar-csv gate`; 2) `git -C /w/12 "
+                         "fetch origin`; 3) `git -C /w/12 merge --no-edit origin/develop`; 4) "
+                         "`atta gate 12-exportar-csv --worktree /w/12 --base origin/develop`.")
         self.assertEqual(voice.for_transition(job, "needs-human", "gate"),
                          "La base ya está arreglada: el Filtro vuelve a correr en la misma ronda.")
 

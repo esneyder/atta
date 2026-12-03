@@ -1,7 +1,10 @@
 """Filtro (S7, S1): checks from the main checkout, fail-fast, timeout, protected paths, report."""
 
+import contextlib
+import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -12,7 +15,7 @@ from unittest import mock
 import support  # noqa: F401
 from support import ATTA_DIR, TempDirMixin
 
-from atta.spine import baseline, config, gate
+from atta.spine import baseline, cli, config, gate, store, voice
 
 GIT_ID = ["-c", "user.name=Atta Test", "-c", "user.email=atta@example.invalid",
           "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]
@@ -855,8 +858,13 @@ class BaseRedTests(GateFixture, unittest.TestCase):
         section = self.section("Base en rojo")
         self.assertIn("`lint`", section)
         self.assertIn(self.sha7, section)
-        self.assertIn("Arregla la base en un PR aparte; después corre atta gate otra vez", section)
-        self.assertIn("atta gate 12-job --worktree", section)
+        self.assertIn("Arregla la base en un PR aparte y mézclalo en la rama de integración",
+                      section)
+        steps = voice.base_red_steps("12-job", str(self.wt), self.base)
+        self.assertEqual(steps[0], "atta advance 12-job gate")
+        self.assertEqual(steps[2], f"git -C {self.wt} merge --no-edit {self.base}")
+        self.assertTrue(steps[3].startswith("atta gate 12-job --worktree"))
+        self.assertIn("```\n" + "\n".join(steps) + "\n```", section)
         self.assertEqual(gate.report_kind(self.round / "checks.md"), "base")
         # the check after the base failure still ran, to look for a new failure
         self.assertIn("- `tests`: exit 0", self.section("Checks"))
@@ -1054,3 +1062,83 @@ class ShellCommandTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BaseRedRecoveryTests(GateFixture, unittest.TestCase):
+    """U8: the steps the base-red report prints get the job out of needs-human, end to end."""
+
+    def setUp(self):
+        super().setUp()
+        self.jobs_dir = self.tmp / "jobs"
+        self.origin = self.tmp / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True)
+        for key, value in (("user.name", "Atta Test"), ("user.email", "atta@example.invalid"),
+                           ("commit.gpgsign", "false")):
+            git(self.main, "config", key, value)
+        git(self.main, "remote", "add", "origin", str(self.origin))
+        git(self.main, "push", "-q", "origin", "develop")
+        git(self.main, "fetch", "-q", "origin")
+        self.set_checks([check("lint", FAIL), check("tests", OK)])
+        data = {"sha": self.base, "result": "fail", "failed_check": "lint", "exit_code": 1,
+                "timed_out": False, "tail": "", "duration_s": 1, "attempts": 1,
+                "ts": "2026-01-01T00:00:00Z", "checks": {"lint": "fail"}}
+        baseline._write_cache(baseline.base_dir(self.main, self.jobs_dir), self.base, data)
+        self.jobs = store.JobStore(self.jobs_dir)
+        job = store.new_job(12, "Job", None, self.cfg, support.T0)
+        job.update(id="12-job", stage="gate", base_sha=self.base, worktree=str(self.wt),
+                   branch="atta/12-job",
+                   intake={"risk": "low", "surfaces": [], "decision": "ACCEPT"},
+                   agents={"risk": "low", "surfaces": [], "spec_review": False, "reviewers": []})
+        (self.jobs_dir / "12-job").mkdir(parents=True)
+        self.jobs.save(job)
+
+    def atta(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["--project", str(self.main), "--jobs-dir", str(self.jobs_dir),
+                             *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def next_action(self):
+        code, out, err = self.atta("next", "12-job")
+        self.assertEqual((code, err), (0, ""), out)
+        return json.loads(out)
+
+    def run_action(self, action):
+        self.assertEqual(action["action"], "run", action)
+        for argv in [action["argv"], *action.get("then", [])]:
+            self.assertEqual(argv[0], "atta")
+            self.atta(*argv[1:])
+
+    def stage(self):
+        return self.jobs.load("12-job")["stage"]
+
+    def test_following_the_report_steps_in_order_gets_the_job_to_review(self):
+        code, _, _ = self.atta("gate", "12-job", "--worktree", str(self.wt), "--base",
+                               "origin/develop")
+        self.assertEqual(code, 1)
+        report = (self.jobs_dir / "12-job" / "round-1" / "checks.md").read_text(encoding="utf-8")
+        self.assertIn("KIND: base", report)
+        self.run_action(self.next_action())
+        self.assertEqual(self.stage(), "needs-human")
+        self.assertEqual(self.next_action()["action"], "wait")
+        # the person fixes develop in a separate commit and pushes it
+        self.set_checks([check("lint", OK), check("tests", OK)])
+        git(self.main, "add", "-A")
+        git(self.main, "commit", "-q", "-m", "arregla lint")
+        git(self.main, "push", "-q", "origin", "develop")
+        block = report.split("```\n")[1].split("```")[0].strip().splitlines()
+        self.assertEqual(block, voice.base_red_steps("12-job", str(self.wt), "origin/develop"))
+        for line in block:
+            argv = shlex.split(line)
+            if argv[0] == "atta":
+                code, out, err = self.atta(*argv[1:])
+                self.assertEqual(code, 0, (line, out, err))
+            else:
+                subprocess.run(argv, check=True, capture_output=True)
+        self.assertEqual(self.stage(), "gate")
+        self.assertEqual(self.jobs.load("12-job").get("gate_failure"), None)
+        new_report = (self.jobs_dir / "12-job" / "round-1" / "checks.md").read_text(
+            encoding="utf-8")
+        self.assertTrue(new_report.startswith("GATE: PASS"), new_report)
+        self.assertEqual(self.next_action()["argv"][:4], ["atta", "advance", "12-job", "review"])

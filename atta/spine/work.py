@@ -540,7 +540,7 @@ class Conductor:
         if reason:
             return reason
         for r in results:
-            denial = r.detail if r.status == "guard-deny" else None
+            denial = (r.detail if r.status == "guard-deny" else r.guard) or None
             if r.status == "model-failed" and r.permission_denials:
                 try:
                     denial = runner._guard_denial(self.root, r.agent, r.permission_denials)

@@ -894,10 +894,14 @@ Mientras el problema siga, `atta next` espera (`wait`) con el motivo. Una falla 
 Si el check que falla **ya fallaba en la base** de la que salió el job (`KIND: base`, sección 9,
 «La base antes de trabajar»), tampoco es culpa de la Cortadora ni gasta ronda: `atta next` manda el
 job a `needs-human` con su propio texto y **no lo reintenta solo**. Una persona arregla la base en
-un PR aparte y retoma el Filtro a mano:
+un PR aparte, lo mezcla en `develop` y retoma el Filtro a mano, **en este orden** (el worktree del
+job sigue con la base en rojo, así que hay que traerle la base arreglada; y `atta advance` va antes
+del Filtro, porque un Filtro que pasa con el job aún en `needs-human` ya no se puede avanzar):
 
 ```powershell
 atta advance 12-agregar-exportacion-a-csv gate
+git -C .worktrees/12-agregar-exportacion-a-csv fetch origin
+git -C .worktrees/12-agregar-exportacion-a-csv merge --no-edit origin/develop
 atta gate 12-agregar-exportacion-a-csv --worktree .worktrees/12-agregar-exportacion-a-csv --base origin/develop
 ```
 
@@ -1878,8 +1882,10 @@ la base también corta en el primer fallo, los checks posteriores no aparecen: s
   `gate_failure: {kind: base}`. `atta next` manda el job a `needs-human` **sin gastar ronda** y no
   vuelve a la Cortadora; el texto del paso es «El Filtro se detuvo: la base está en rojo, no el
   código del job, y no gasta ronda. …». Un fallo de base **nunca se reintenta solo**: arregla la
-  base en un PR aparte y retoma con `atta advance <job> gate` y
-  `atta gate <job> --worktree … --base origin/develop`.
+  base en un PR aparte y mézclalo en `develop`; después, en este orden: `atta advance <job> gate`,
+  `git -C <worktree> fetch origin`, `git -C <worktree> merge --no-edit origin/develop` (el worktree
+  del job aún trae la base en rojo) y `atta gate <job> --worktree <worktree> --base origin/develop`.
+  El reporte `## Base en rojo` y el texto del paso traen esos cuatro comandos con las rutas reales.
 - **Falla un check que en la base pasa** (o uno nuevo) → `KIND: code`, como siempre (vuelve a
   `build` y gasta ronda). El reporte suma `## Ya fallaban en la base` con los checks de la base que
   también fallaron, y el prompt de la Cortadora los nombra: arregla solo los fallos nuevos.

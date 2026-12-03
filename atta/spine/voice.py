@@ -66,6 +66,17 @@ def gate_config_stopped(reason: str | None = None) -> str:
     return f"{text} {reason}" if reason else text
 
 
+def base_red_steps(job_id: str, worktree: str, base_ref: str) -> list[str]:
+    """U8: the commands that get a job out of a base stop, in the order that works: advance first
+    (a gate that passes while the job is still in needs-human cannot be advanced afterwards), then
+    bring the fixed base into the job's branch (the worktree still carries the red base), then
+    the Filtro."""
+    return [f"atta advance {job_id} gate",
+            f"git -C {worktree} fetch origin",
+            f"git -C {worktree} merge --no-edit {base_ref}",
+            f"atta gate {job_id} --worktree {worktree} --base {base_ref}"]
+
+
 def gate_base_stopped(reason: str | None = None, job: dict | None = None,
                       integration_branch: str = "develop") -> str:
     """U8: the Filtro stopped because every failing check also fails on the base the job started
@@ -73,13 +84,16 @@ def gate_base_stopped(reason: str | None = None, job: dict | None = None,
     text = ("El Filtro se detuvo: la base está en rojo, no el código del job, y no gasta ronda.")
     if reason:
         text += f" {reason}"
-    text += " Arregla la base en un PR aparte; después corre "
     jid = (job or {}).get("id")
     if jid and (job or {}).get("worktree"):
-        text += (f"`atta advance {jid} gate` y `atta gate {jid} --worktree {job['worktree']} "
-                 f"--base origin/{integration_branch}` otra vez.")
+        steps = base_red_steps(jid, job["worktree"], f"origin/{integration_branch}")
+        text += (f" Arregla la base en un PR aparte y mézclalo en {integration_branch}; después, "
+                 "en este orden: " + "; ".join(f"{n}) `{c}`" for n, c in enumerate(steps, 1))
+                 + ".")
     else:
-        text += "el Filtro otra vez con `atta advance <job> gate` y `atta gate`."
+        text += (" Arregla la base en un PR aparte; después corre el Filtro otra vez con "
+                 "`atta advance <job> gate`, trae la base arreglada a la rama del job "
+                 "(`git merge origin/<rama base>` en su worktree) y `atta gate`.")
     return text
 
 

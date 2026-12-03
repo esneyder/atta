@@ -112,7 +112,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import ids, risk as risk_rules, scope as scope_rules
+from . import ids, risk as risk_rules, scope as scope_rules, voice
 
 CHECKS_RELPATH = Path("atta") / "checks.json"
 KINDS = ("checks", "merge-checks")
@@ -1183,8 +1183,10 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
         md += [BASE_RED_SECTION, "", f"Base `{base_sha[:7]}`: " + ", ".join(
             f"`{n}`" for n in base_failed) + f" {verb} en ella antes de que este job tocara "
             "nada.", "", *[f"- `{n}`" for n in base_failed], "",
-            "Arregla la base en un PR aparte; después corre atta gate otra vez:", "",
-            "```", f"atta gate {job_id} --worktree {worktree} --base {base_ref}", "```", ""]
+            "Arregla la base en un PR aparte y mézclalo en la rama de integración; después, "
+            "en este orden (el worktree del job aún trae la base en rojo, y un Filtro que pasa "
+            "con el job en needs-human ya no se puede avanzar):", "",
+            "```", *voice.base_red_steps(job_id, worktree, base_ref), "```", ""]
     elif failure_kind == KIND_CODE and base_failed:
         md += [BASE_SECTION, "", f"Base `{base_sha[:7]}`: estos checks ya fallaban en ella; "
                "arregla solo los fallos nuevos y no toques archivos fuera del alcance para "

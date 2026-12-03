@@ -21,7 +21,9 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(voice.gate_base_stopped(),
                          "El Filtro se detuvo: la base está en rojo, no el código del job, y no "
                          "gasta ronda. Arregla la base en un PR aparte; después corre el Filtro "
-                         "otra vez con `atta advance <job> gate` y `atta gate`.")
+                         "otra vez con `atta advance <job> gate`, trae la base arreglada a la "
+                         "rama del job (`git merge origin/<rama base>` en su worktree) y "
+                         "`atta gate`.")
 
     def test_gate_failed(self):
         self.assertEqual(voice.gate_failed(2), "El Filtro no pasó: 2 tests fallan.")
