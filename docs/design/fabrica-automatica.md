@@ -1,6 +1,6 @@
 # Fábrica automática: del plan en gentle-ai al tablero y a la colonia
 
-Estado: **motor hecho (A3, P3)**: el conductor `atta work` ya corre (rama `feat/a3-conductor`, `odd/tasks/a3-conductor.md`). Siguen como propuesta, sin implementar: P1 (skill de tickets), P2 (disparador por tablero), P5 (varios checkouts y servicio por sistema operativo) y P4. Complementa a [arquitectura.md](arquitectura.md).
+Estado: **motor hecho (A3, P3)**: el conductor `atta work` ya corre (rama `feat/a3-conductor`, `odd/tasks/a3-conductor.md`). P1 (skill de tickets) hecha: skill `atta-ticket` en [esneyder/atta-skills](https://github.com/esneyder/atta-skills) (README §5.6). Siguen como propuesta, sin implementar: P2 (disparador por tablero), P5 (varios checkouts y servicio por sistema operativo) y P4. Complementa a [arquitectura.md](arquitectura.md).
 
 ## 1. Objetivo
 
@@ -393,13 +393,13 @@ la v1:
 
 | Fase | Entrega | Riesgo | Depende de |
 |---|---|---|---|
-| A | P1: skill de tickets en gentle-ai | Bajo | — |
+| A ✅ | P1: skill de tickets en gentle-ai (`atta-ticket`, hecha) | Bajo | — |
 | B | P2: `trigger.source = project` en `atta queue` y sincronización de columnas | Medio (toca la cola) | — |
 | C | P3: conductor `atta work` con lock, pausa, runner sin preguntas (`acceptEdits` + `--allowedTools Bash` + guard + verificación de integridad del cableado) y límite por etapa. **Hecho (A3)**; falta correrlo en el sandbox, en Windows y con errores reales de `claude` | Alto (ejecución sin supervisión) | — |
 | C2 | P5: `watch.json` con varios checkouts (supervisor `atta watch`), servicio por sistema operativo y latido local; primero una máquina, luego las demás | Alto (entorno y ejecución sin supervisión) | C |
 | D | P4: interfaz de tracker y adaptador de Linear | Medio | B |
 
-A y B son independientes. C ya está hecha y funciona con la cola por label; B (el disparador por tablero) se suma después. Quedan por hacer A (P1), B (P2) y C2 (P5), y D. C2 empieza
+A y B son independientes. C ya está hecha y funciona con la cola por label; B (el disparador por tablero) se suma después. A (P1) está hecha; quedan B (P2), C2 (P5) y D. C2 empieza
 con una sola máquina en primer plano; cuando trabaje una semana sin intervención, pasa a servicio,
 y solo después se suma la segunda máquina.
 
