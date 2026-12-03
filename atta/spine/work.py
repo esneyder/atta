@@ -155,8 +155,10 @@ def _changed(before: dict, after: dict) -> list[str]:
 # ---------------------------------------------------------------- status files
 
 def _safe_name(text) -> str:
-    """A file-name part: letters, digits, `.`, `_` and `-` only."""
-    return re.sub(r"[^A-Za-z0-9._-]", "_", str(text)) or "_"
+    """A file-name part: letters, digits, `.`, `_` and `-` only, never only dots (`.`, `..`
+    would point at the folder itself or its parent)."""
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", str(text))
+    return "_" if set(name) <= {"."} else name
 
 
 def work_dir(jobs_root) -> Path:
@@ -570,7 +572,8 @@ class Conductor:
             folder.mkdir(parents=True, exist_ok=True)
             stamp = utcnow().strftime("%Y%m%dT%H%M%S%fZ")
             path = folder / f"{stamp}-{_safe_name(r.agent)}.txt"
-            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            # errors="replace": a lone surrogate (a cut emoji in the JSON) must not stop the job.
+            with open(path, "w", encoding="utf-8", errors="replace", newline="\n") as fh:
                 fh.write(r.reply)
             for old in sorted(p for p in folder.iterdir() if p.suffix == ".txt")[:-KEEP_REPLIES]:
                 try:
@@ -578,7 +581,7 @@ class Conductor:
                 except OSError:
                     pass
             return f" respuesta guardada en {path}"
-        except OSError as exc:
+        except (OSError, ValueError) as exc:  # saving a reply never stops the job
             self.log(jid, "respuesta", f"no pude guardar la respuesta de {r.agent}: {exc}")
             return ""
 

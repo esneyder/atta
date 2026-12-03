@@ -294,6 +294,23 @@ class ScriptedTests(WorkBase):
         self.assertEqual(self.job_bytes(jid), before)
 
     # ------------------------------------------------------------ saved replies
+    def test_a_reply_that_cannot_be_encoded_never_stops_the_job(self):
+        self.make_job(stage="build")
+        res = runner.Result("atta-cortadora", "ok", reply="hola \ud83d fin")
+        script = Script(next=[nxt(SPAWN), nxt(WAIT)])
+        with mock.patch.object(runner, "run_agent", lambda *a, **k: res):
+            out = self.once(script)
+        self.assertNotIn("detenido", out)
+        self.assertEqual(len(script.of("next")), 2)
+
+    def test_reply_names_never_leave_the_replies_folder(self):
+        self.assertEqual(work._safe_name("../../etc/passwd"), ".._.._etc_passwd")
+        self.assertEqual(work._safe_name(""), "_")
+        for dots in (".", "..", "..."):
+            with self.subTest(name=dots):
+                self.assertNotIn(work._safe_name(dots), (".", ".."))
+                self.assertFalse(set(work._safe_name(dots)) <= {"."})
+
     def replies(self, jid=JID):
         folder = self.jobs_dir / ".work" / "replies" / jid
         return sorted(folder.iterdir()) if folder.is_dir() else []
