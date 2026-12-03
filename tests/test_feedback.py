@@ -46,7 +46,9 @@ class FeedbackTest(TempDirMixin, unittest.TestCase):
 
     def tree(self, jid=JID):
         d = self.jobs / jid
-        return {p.name: snapshot(p) for p in sorted(d.iterdir()) if p.name != ".lock"}
+        # Lock bookkeeping (the job .lock and the submission gate) is not job content.
+        return {p.name: snapshot(p) for p in sorted(d.iterdir())
+                if p.name not in (".lock", feedback.GATE_DIR)}
 
     def waiting(self):
         self.set_stage("needs-human")
