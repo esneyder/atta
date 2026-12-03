@@ -1,4 +1,5 @@
-// El hormiguero · dirección A «Camino de hormigas».
+// El hormiguero · dos vistas que comparten datos, selección, detalle, «Responder» y lector:
+// «Mesa» (lista densa agrupada + detalle fijo) y «Camino» (7 carriles por etapa + riel de atención).
 // Datos: GET /api/jobs cada 5 s (en pausa con la pestaña oculta). Todo dato de un job entra al
 // DOM como texto (textContent / createTextNode); nunca se interpreta como HTML.
 "use strict";
@@ -10,7 +11,7 @@
   // "constructor" o "__proto__" sean datos y no rompan la vista.
   const table = (o) => Object.freeze(Object.assign(Object.create(null), o));
   const lookup = (map, key) => (typeof key === "string" && Object.hasOwn(map, key) ? map[key] : undefined);
-  const ICON = table({ run: "◐", ok: "✓", human: "⚑", off: "✕", retry: "↻", wait: "…" });
+  const ICON = table({ run: "◐", ok: "✓", human: "⚑", off: "✕", retry: "↻", wait: "…", stop: "■" });
   const STAGES = [
     { key: "intake", role: "Exploradora", av: "Ex", tech: "intake", ant: true,
       empty: "Sin issues nuevos. La Exploradora espera la etiqueta atta." },
@@ -27,20 +28,31 @@
     "merging": "Merge", "awaiting-merge": "Tú", "needs-human": "Humano", "merged": "Mergeado",
     "rejected": "Rechazado"
   });
+  // Etapa de la que viene un job a los carriles: para los que esperan a una persona (needs-human) el
+  // spine manda `from_stage`, la etapa que lo escaló.
+  const LANE_OF = table({ "intake": "intake", "needs-info": "intake", "spec": "spec", "spec-review": "spec",
+    "build": "build", "gate": "gate", "review": "review", "approve": "approve", "merging": "approve" });
   const RISK = table({ low: "bajo", medium: "medio", high: "alto" });
+  const VIEW_KEY = "atta-view", RAIL_KEY = "atta-rail";
 
   const $ = (id) => document.getElementById(id);
-  const board = $("board");
-  const drawer = $("drawer");
+  const shell = $("board");
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const wide = window.matchMedia("(min-width: 1100px)");   // detalle fijo / dos pantallas
+  const tall = window.matchMedia("(min-width: 901px)");    // paneles con scroll propio / página que baja
 
   let data = null;
   let lastText = "";
   let lastOk = 0;
+  let online = true;       // el último /api/jobs respondió bien
   let timer = null;
-  let openId = null;
-  let opener = null;
-  let artsFor = null; // "<id>|<stage_since>|<round>" whose artifacts are on screen
+  let view = "mesa";
+  let selId = null;        // job seleccionado: lo comparten las dos vistas
+  let detailOpen = false;  // el detalle está a la vista (en Mesa ancha siempre lo está)
+  let openerFid = null;    // data-fid del control que abrió el detalle, para devolver el foco
+  let filter = "all";      // filtro de etapa de Mesa
+  let closedOpen = false;  // grupo «Cerrados» de Mesa desplegado
+  let railOpen = true;
 
   // --- DOM helpers (sin HTML) ---------------------------------------------------------------
 
@@ -113,7 +125,7 @@
   function stateLabel(j) {
     switch (j.stage) {
       case "intake": return "explorando";
-      case "needs-info": return "espera información";
+      case "needs-info": return "te pregunta";
       case "spec": return "escribiendo spec";
       case "spec-review": return "revisando el spec";
       case "build": return j.state === "retry" ? "vuelve a la Cortadora" : "construyendo";
@@ -153,7 +165,60 @@
     return "R " + j.round + " de " + ((data && data.max_rounds) || 3);
   }
 
-  // --- tablero -------------------------------------------------------------------------------
+
+  // --- clasificación: qué te necesita, en qué carril cae ----------------------------------------
+
+  const isClosed = (j) => j.column === "closed";
+  const isStopped = (j) => !isClosed(j) && !!j.conductor_note && j.conductor_note.kind === "stopped" &&
+    typeof j.conductor_note.text === "string";
+  // 0 te necesita · 1 te pregunta · 2 detenido por el conductor · 3 te toca mergear · -1 sigue solo.
+  function attnRank(j) {
+    if (isClosed(j)) return -1;
+    if (j.stage === "needs-human") return 0;
+    if (j.stage === "needs-info") return 1;
+    if (isStopped(j)) return 2;
+    if (j.stage === "awaiting-merge") return 3;
+    return -1;
+  }
+  const needsYou = (j) => attnRank(j) >= 0;
+  function laneOf(j) {
+    if (j.column !== "human") return j.column;
+    if (j.stage === "awaiting-merge") return "approve";
+    return lookup(LANE_OF, j.from_stage) || (j.round ? "build" : "spec");
+  }
+  const byIssue = (a, b) => (a.issue ?? 0) - (b.issue ?? 0) || String(a.id).localeCompare(String(b.id));
+  const byAttention = (a, b) => attnRank(a) - attnRank(b) || byIssue(a, b);
+  const byEnded = (a, b) => String(b.ended || "").localeCompare(String(a.ended || "")) || byIssue(a, b);
+  const stageIdx = (j) => STAGES.findIndex((st) => st.key === laneOf(j));
+  const byRoad = (a, b) => (b.stall ? 1 : 0) - (a.stall ? 1 : 0) || stageIdx(a) - stageIdx(b) || byIssue(a, b);
+  const jobById = (id) => (data && id ? data.jobs.find((x) => x.id === id) : undefined) || null;
+  const stageName = (j) => lookup(STAGE_ROLE, j.stage) || String(j.stage);
+  const clip = (text, max) => (text.length > max ? text.slice(0, max).trimEnd() + "…" : text);
+
+  // --- piezas compartidas por las dos vistas -------------------------------------------------------
+
+  // La insignia de estado: «te pregunta» y «detenido» también son de persona, no «espera».
+  function badge(j, mini) {
+    if (isStopped(j)) return status("stop", "detenido", mini);
+    return status(j.stage === "needs-info" ? "human" : j.state, stateLabel(j), mini);
+  }
+  const issueTag = (j) => "#" + (j.issue ?? "—") + (j.pr ? " · PR #" + j.pr : "");
+  function metaLine(j, withStage) {
+    const parts = [issueTag(j)];
+    if (withStage) parts.push(stageName(j));
+    if (j.round) parts.push(roundText(j));
+    parts.push(money(j.cost_usd), dur(j.elapsed_s));
+    return parts.join(" · ");
+  }
+  const stallChip = (j) => (j.stall ? h("span", { class: "stall", title: j.stall.message }, "⚠ sin avance") : null);
+
+  // Un borrador es lo escrito en «Responder» que aún no se envió (sigue ahí aunque no haya red).
+  const replies = new Map(); // id del job -> estado del cuadro «Responder»
+  const hasDraft = (j) => {
+    const r = replies.get(j.id);
+    return !!(r && !r.done && r.ta && r.ta.value.trim());
+  };
+  const draftChip = (j) => (hasDraft(j) ? h("span", { class: "chip" }, "borrador") : null);
 
   // U7: lo que el conductor dejó en status.json para este job (solo texto, vía textContent).
   function conductorNote(j, compact) {
@@ -167,120 +232,183 @@
         title: n.at ? String(n.at) : null }, compact ? (stopped ? "⏸ Detenido por el conductor" : "ⓘ El guard negó un comando") : text);
   }
 
-  function card(j) {
-    const last = j.latest;
-    const chips = last ? roundChips(j, last, true) : [];
-    return h("button", { class: "card", type: "button", "data-id": j.id,
-        "aria-expanded": String(j.id === openId), "aria-controls": "drawer" },
-      h("span", { class: "row1" },
-        h("span", { class: "mono" }, "#" + (j.issue ?? "—") + (j.pr ? " · PR #" + j.pr : "")),
-        h("span", { class: "meta" }, "riesgo " + risk(j.risk))),
-      h("h3", null, j.title),
-      status(j.state, stateLabel(j)),
-      j.stall ? h("span", { class: "stall", title: j.stall.message }, "⚠ " + j.stall.message) : null,
-      conductorNote(j, true),
-      chips.length ? h("span", { class: "revs", "aria-label": "Ronda " + last.n }, chips.map(chip)) : null,
-      h("span", { class: "foot" },
-        h("span", null, roundText(j) + (j.tier ? " · " + j.tier : "")),
-        h("span", { class: "mono" }, money(j.cost_usd) + " · " + dur(j.elapsed_s))));
-  }
-
-  function column(s, jobs) {
-    const busy = jobs.some((j) => j.state === "run");
-    const head = h("div", { class: "col-head" },
-      h("div", { class: "path-row" },
-        h("span", { class: "av" + (busy ? " now" : "") + (s.side ? " out" : ""), "aria-hidden": "true" }, s.av),
-        h("span", { class: "dots" })));
-    if (busy) {
-      const holder = h("span", { class: "col-ant" });
-      holder.appendChild(ant(s.role + " trabajando ahora", true));
-      head.appendChild(holder);
-    }
-    head.appendChild(h("h2", { id: "h-" + s.key }, s.role + " ",
-      h("span", { class: "count" }, String(jobs.length)),
-      busy ? " " : null, busy ? status("run", "en curso", true) : null));
-    head.appendChild(h("span", { class: "tech" }, s.tech));
-    const body = h("div", { class: "col-body" });
-    if (jobs.length) append(body, jobs.map(card));
-    else {
-      const empty = h("div", { class: "empty" });
-      if (s.ant) empty.appendChild(ant("", false));
-      empty.appendChild(h("span", null, s.empty));
-      body.appendChild(empty);
-    }
-    return h("section", { class: "col" + (s.side ? " side" : ""), "aria-labelledby": "h-" + s.key }, head, body);
-  }
-
-  function renderBoard() {
-    const focused = document.activeElement && document.activeElement.closest
-      ? document.activeElement.closest(".card") : null;
-    const focusId = focused ? focused.dataset.id : null;
-    const scroll = board.scrollLeft;
-    const cols = STAGES.map((s) => {
-      let jobs = data.jobs.filter((j) => j.column === s.key);
-      if (s.side) jobs = jobs.slice().sort((a, b) => String(b.ended || "").localeCompare(String(a.ended || "")));
-      return column(s, jobs);
-    });
-    board.replaceChildren(...cols);
-    board.scrollLeft = scroll;
-    if (focusId) {
-      const again = board.querySelector('.card[data-id="' + CSS.escape(focusId) + '"]');
-      if (again) again.focus();
-    }
-  }
-
-  function renderStats() {
-    const st = data.stats;
-    $("branch").textContent = branch();
-    $("s-active").textContent = String(st.active);
-    $("s-human").textContent = st.needs_human ? "+ " + st.needs_human + (st.needs_human === 1 ? " te necesita" : " te necesitan") : "";
-    $("s-rate").textContent = st.merge_rate === null ? "—" : st.merge_rate + " %";
-    $("s-closed").textContent = st.closed ? st.merged + " de " + st.closed + " cerrados" : "sin cerrados";
-    $("s-cost").textContent = money(st.cost_usd);
-    const list = [["intake", "Exploradora"], ["spec", "Guía"], ["spec-review", "Vigía"], ["build", "Cortadora"],
-      ["gate", "Filtro"], ["review", "Jardineras"], ["approve", "Reina"]]
-      .filter(([k]) => k in st.p50)
-      .map(([k, name]) => h("li", null, h("span", { class: "meta" }, name), h("span", null, dur(st.p50[k]) + blockedNote(st.blocked, k))));
-    $("s-p50").replaceChildren(...(list.length ? list : [h("li", null, h("span", { class: "meta" }, "Sin datos todavía"))]));
-  }
-
-  // S3: la espera por BLOCKED-BY va aparte; el p50 y el tiempo por etapa ya la excluyen.
-  function blockedNote(map, stage) {
-    const sec = map ? lookup(map, stage) : undefined;
-    return typeof sec === "number" ? " · bloqueado " + dur(sec) : "";
-  }
-
-  function renderAlerts() {
-    const humans = data.jobs.filter((j) => j.column === "human");
-    $("alerts").replaceChildren(...humans.map((j) => h("div", { class: "alert", role: "region", "aria-label": "Necesita humano: #" + (j.issue ?? j.id) },
-      status("human", stateLabel(j)),
-      h("p", null, h("b", null, "#" + (j.issue ?? "—") + " " + j.title), " — " + humanReason(j)),
-      prLink(j),
-      h("button", { class: "btn", type: "button", "data-open": j.id }, "Ver #" + (j.issue ?? j.id)))));
-  }
   function humanReason(j) {
     if (j.stage === "awaiting-merge") {
       return "La Reina aprobó el PR" + (j.pr ? " #" + j.pr : "") + " (riesgo " + risk(j.risk) +
         "): te toca revisarlo y mergearlo en " + branch() + ".";
     }
+    if (j.stage === "needs-info") return "La Exploradora necesita más información del issue.";
     return j.human_reason || "La colonia lo deja en tus manos.";
   }
   // S13: link to the PR a person has to merge. The spine only sends https URLs; checked again.
   function prLink(j) {
     if (j.stage !== "awaiting-merge" || typeof j.pr_url !== "string" || !/^https:\/\/[^\s"'<>]+$/.test(j.pr_url)) return null;
-    return h("a", { class: "btn", href: j.pr_url, target: "_blank", rel: "noopener noreferrer" },
+    return h("a", { class: "btn btn-main", href: j.pr_url, target: "_blank", rel: "noopener noreferrer" },
       "⚑ Abrir el PR" + (j.pr ? " #" + j.pr : ""));
   }
-
-  function renderWarnings() {
-    const el = $("warnings");
-    if (data.warnings.length) {
-      el.textContent = "Avisos: " + data.warnings.join(" · ");
-      el.hidden = false;
-    } else el.hidden = true;
+  // Solo http(s) sin espacios ni comillas llega a un href; el resto no es enlace.
+  const SAFE_URL = /^https?:\/\/[^\s"'<>]+$/i;
+  function extLink(url, label) {
+    if (typeof url !== "string" || !SAFE_URL.test(url)) return null;
+    return h("a", { class: "btn", href: url, target: "_blank", rel: "noopener noreferrer" }, label);
+  }
+  // El issue sale de job.json (issue_url); si falta, de la URL del PR del mismo repo.
+  function issueUrl(j) {
+    if (typeof j.issue_url === "string") return j.issue_url;
+    const m = /^(https:\/\/[^\s"'<>]+?)\/pull\/[0-9]+$/.exec(j.pr_url || "");
+    return m && j.issue ? m[1] + "/issues/" + j.issue : null;
   }
 
-  // --- cajón ---------------------------------------------------------------------------------
+  // --- Mesa: lista agrupada + filtros por etapa -----------------------------------------------------
+
+  function row(j) {
+    const sel = j.id === selId;
+    const why = needsYou(j) && !isStopped(j) ? clip(humanReason(j), 140) : null;
+    return h("button", { class: "row" + (sel ? " sel" : ""), type: "button", "data-id": j.id, "data-fid": "row-" + j.id,
+        "aria-current": sel ? "true" : null, "aria-controls": "detail" },
+      h("span", { class: "r-t" }, j.title),
+      h("span", { class: "r-m" }, badge(j, true), stallChip(j), draftChip(j), h("span", null, metaLine(j, true))),
+      why ? h("span", { class: "r-why" }, why) : null,
+      conductorNote(j, true));
+  }
+  function group(title, jobs, alert) {
+    return [h("h3", { class: "grp-h" }, title + " ", h("span", { class: "chip" + (alert && jobs.length ? " warn" : "") }, String(jobs.length))),
+      jobs.map(row)];
+  }
+  function closedGroup(jobs) {
+    const btn = h("button", { class: "grp-t", type: "button", "data-act": "closed-toggle", "data-fid": "closed-t",
+        "aria-expanded": String(closedOpen), "aria-controls": "closed-rows" },
+      h("span", { "aria-hidden": "true" }, closedOpen ? "▾ " : "▸ "), "Cerrados ", h("span", { class: "chip" }, String(jobs.length)));
+    const rows = h("div", { id: "closed-rows" }, closedOpen ? jobs.map(row) : null);
+    if (!closedOpen) rows.hidden = true;
+    return [h("h3", { class: "grp-h" }, btn), rows];
+  }
+
+  function renderMesa() {
+    const jobs = data.jobs;
+    const att = jobs.filter(needsYou).sort(byAttention);
+    const road = jobs.filter((j) => !needsYou(j) && !isClosed(j)).sort(byRoad);
+    const closed = jobs.filter((j) => !needsYou(j) && isClosed(j)).sort(byEnded);
+    const count = (name) => jobs.filter((j) => laneOf(j) === name).length;
+    const chips = [];
+    const fb = (name, label, n, cls) => chips.push(h("button", { class: "btn " + (cls || ""), type: "button", "data-act": "filter",
+        "data-filter": name, "data-fid": "f-" + name, "aria-pressed": String(filter === name) }, label + " ", h("span", { class: "n" }, String(n))));
+    fb("all", "Todos", jobs.length);
+    fb("needs", "Te necesitan", att.length, "need-f");
+    chips.push(h("span", { class: "sep", "aria-hidden": "true" }));
+    STAGES.forEach((st) => fb(st.key, st.role, count(st.key)));
+    $("stagebar").replaceChildren(...chips);
+
+    let out;
+    if (!jobs.length) out = [h("p", { class: "empty-l" }, "Aún no hay jobs. Etiqueta un issue con atta y la Exploradora lo recoge.")];
+    else if (filter === "all") out = [group("Te necesitan", att, true), group("En el camino", road), closedGroup(closed)];
+    else if (filter === "needs") {
+      out = att.length ? [group("Te necesitan", att, true)] : [h("p", { class: "empty-l" }, "Nada te espera. La colonia sigue sola.")];
+    } else {
+      const st = STAGES.find((x) => x.key === filter) || STAGES[0];
+      const js = jobs.filter((j) => laneOf(j) === st.key).sort(st.side ? byEnded : (a, b) => byAttention(a, b) || byRoad(a, b));
+      out = js.length ? [group(st.role, js)] : [h("p", { class: "empty-l" }, st.empty)];
+    }
+    $("list-in").replaceChildren(...out.flat(2));
+  }
+
+  // --- Camino: riel de atención + 7 carriles -----------------------------------------------------------
+
+  function card(j) {
+    const sel = j.id === selId;
+    return h("button", { class: "card" + (sel ? " sel" : ""), type: "button", "data-id": j.id, "data-fid": "card-" + j.id,
+        "aria-current": sel ? "true" : null, "aria-controls": "detail" },
+      h("span", { class: "c-title" }, j.title),
+      h("span", { class: "c-meta" }, metaLine(j, false)),
+      h("span", { class: "c-state" }, badge(j, true), stallChip(j), draftChip(j)),
+      conductorNote(j, true));
+  }
+
+  function lane(st, jobs) {
+    const busy = jobs.some((j) => j.state === "run" && !needsYou(j));
+    const av = h("span", { class: "av" + (busy ? " now" : "") + (st.side ? " out" : ""), "aria-hidden": "true" }, st.av);
+    const name = h("div", { class: "lane-n" },
+      h("h3", { id: "h-" + st.key }, st.role),
+      h("span", { class: "meta" }, jobs.length + (jobs.length === 1 ? " job" : " jobs") + (busy ? " · " : ""), busy ? status("run", "en curso", true) : null),
+      h("span", { class: "tech" }, st.tech));
+    const head = h("div", { class: "lane-h" }, av, name);
+    if (busy) {
+      const holder = h("span", { class: "col-ant" });
+      holder.appendChild(ant(st.role + " trabajando ahora", !reduceMotion.matches));
+      head.appendChild(holder);
+    }
+    const body = h("div", { class: "lane-c" });
+    if (jobs.length) append(body, jobs.map(card));
+    else {
+      const empty = h("div", { class: "empty" });
+      if (st.ant) empty.appendChild(ant("", false));
+      empty.appendChild(h("span", null, st.empty));
+      body.appendChild(empty);
+    }
+    return h("section", { class: "lane" + (st.side ? " side" : ""), "aria-labelledby": "h-" + st.key }, head, body);
+  }
+
+  function railItem(j) {
+    const acts = [];
+    if (j.stage === "needs-human" || j.stage === "needs-info") {
+      acts.push(h("button", { class: "btn btn-main", type: "button", "data-act": "reply", "data-id": j.id, "data-fid": "rr-" + j.id }, "Responder"));
+    }
+    const pr = prLink(j);
+    if (pr) acts.push(pr);
+    acts.push(h("button", { class: "btn" + (isStopped(j) ? " btn-main" : ""), type: "button", "data-act": "read", "data-id": j.id, "data-fid": "rl-" + j.id }, "Leer"));
+    return h("li", { class: "ri" },
+      h("div", { class: "ri-top" }, badge(j, true), draftChip(j), h("span", { class: "meta mono" }, issueTag(j))),
+      h("strong", { class: "ri-title" }, j.title),
+      isStopped(j) ? conductorNote(j, true) : h("span", { class: "meta" }, clip(humanReason(j), 140)),
+      h("div", { class: "ri-acts" }, acts));
+  }
+
+  function renderRail(att) {
+    const open = railOpen, n = att.length;
+    $("v-camino").dataset.rail = open ? "open" : "closed";
+    const toggle = h("button", { class: "btn", type: "button", id: "rail-t", "data-act": "rail", "data-fid": "rail-t",
+        "aria-expanded": String(open), "aria-controls": open ? "rail-list" : "rail-mini",
+        "aria-label": open ? "Plegar lo que te necesita" : "Mostrar lo que te necesita (" + n + ")" },
+      open ? "Plegar" : h("span", null, h("span", { "aria-hidden": "true" }, "⚑ "), String(n)));
+    if (open) {
+      $("rail").replaceChildren(
+        h("div", { class: "rail-h" }, h("h2", { id: "rail-h" }, "Te necesitan ", h("span", { class: "chip" + (n ? " warn" : "") }, String(n))), toggle),
+        h("ul", { id: "rail-list", "aria-labelledby": "rail-h" },
+          n ? att.map(railItem) : [h("li", { class: "empty-l" }, "Nada te espera. La colonia sigue sola.")]));
+    } else {
+      $("rail").replaceChildren(
+        h("div", { class: "rail-h" }, toggle),
+        h("ul", { class: "mini", id: "rail-mini", "aria-label": "Jobs que te necesitan" },
+          att.map((j) => h("li", null, h("button", { class: "btn", type: "button", "data-act": "mini", "data-id": j.id, "data-fid": "mg-" + j.id,
+              "aria-label": "#" + (j.issue ?? j.id) + " " + j.title + ": " + stateLabel(j) }, "#" + (j.issue ?? "—"))))));
+    }
+  }
+
+  function renderCamino() {
+    renderRail(data.jobs.filter(needsYou).sort(byAttention));
+    const lanes = STAGES.map((st) => {
+      const js = data.jobs.filter((j) => laneOf(j) === st.key)
+        .sort(st.side ? byEnded : (a, b) => byAttention(a, b) || byRoad(a, b));
+      return lane(st, js);
+    });
+    $("lanes-in").replaceChildren(...lanes);
+  }
+
+  // Repinta la vista activa conservando scroll y foco (el sondeo lo hace cada 5 s).
+  function renderView() {
+    const ids = view === "mesa" ? ["list"] : ["lanes", "rail-list"];
+    const ae = document.activeElement;
+    const fid = ae && ae !== document.body && $("v-" + view).contains(ae) ? ae.getAttribute("data-fid") : null;
+    const keep = ids.map((id) => [id, $(id) ? [$(id).scrollTop, $(id).scrollLeft] : null]);
+    if (view === "mesa") renderMesa(); else renderCamino();
+    for (const [id, pos] of keep) if (pos && $(id)) { $(id).scrollTop = pos[0]; $(id).scrollLeft = pos[1]; }
+    if (fid) {
+      const again = $("v-" + view).querySelector('[data-fid="' + CSS.escape(fid) + '"]');
+      if (again) again.focus({ preventScroll: true });
+    }
+  }
+
+  // --- detalle compartido (Mesa lo tiene fijo; Camino lo abre al elegir una tarjeta) --------------
 
   function facts(pairs) {
     const dl = h("dl", { class: "facts" });
@@ -290,66 +418,7 @@
     }
     return dl;
   }
-
-  function section(title, ...kids) { return h("div", null, h("h3", null, title), ...kids); }
-
-  function drawerContent(j) {
-    const c = j.counters || {};
-    // Cabecera fija (fuera de .d-body, que es lo único que hace scroll): estado, «sin avance»,
-    // enlaces y el hueco del cuadro «Responder».
-    const wide = h("button", { class: "btn", id: "d-wide", type: "button" }, "Ampliar");
-    wide.addEventListener("click", toggleWide);
-    const head = h("div", { class: "d-head" },
-      h("span", { class: "meta mono" }, "issue #" + (j.issue ?? "—") + (j.pr ? " · PR #" + j.pr : "") + " · rama ",
-        h("code", null, j.branch || "—")),
-      h("h2", { id: "d-title" }, j.title),
-      h("div", { class: "d-tools" }, status(j.state, stateLabel(j)),
-        j.stall ? h("span", { class: "stall", title: j.stall.message }, "⚠ sin avance") : null,
-        extLink(j.pr_url, "Abrir PR" + (j.pr ? " #" + j.pr : "")),
-        extLink(issueUrl(j), "Abrir issue" + (j.issue ? " #" + j.issue : "")),
-        wide),
-      // Cuadro «Responder» (needs-human / needs-info): lo llena fillReplySlot.
-      conductorNote(j, false),
-      h("div", { class: "reply-slot", id: "reply-slot", "data-slot": "reply" }));
-    const body = h("div", { class: "d-body" });
-    if (j.state === "human") {
-      const left = typeof c.max_total_rounds === "number" && typeof c.total_rounds === "number"
-        ? Math.max(c.max_total_rounds - c.total_rounds, 0) : null;
-      body.appendChild(h("div", { class: "human-box" },
-        h("p", null, h("b", null, "⚑ " + humanReason(j))),
-        j.stage === "awaiting-merge" ? h("p", null, prLink(j) || "Abre el PR en GitHub, revísalo y mergealo; /atta run cierra el ciclo cuando lo veas mergeado.")
-          : j.pr ? h("p", null, "Revisa el PR #" + j.pr + " y decide si vuelve a la Cortadora o se cierra.") : null,
-        left === null ? null : h("p", { class: "meta" }, "Tu feedback no reinicia el tope: quedan " + left + " de " + c.max_total_rounds + " rondas totales.")));
-    }
-    if (j.stall) body.appendChild(h("div", { class: "human-box stall-box" }, h("p", null, h("b", null, "⚠ " + j.stall.message))));
-    body.appendChild(facts([
-      ["Riesgo", risk(j.risk)],
-      ["Etapa", j.stage, true],
-      ["Ronda", roundText(j).replace(/^R /, "")],
-      ["Rondas totales", (c.total_rounds ?? "—") + " de " + (c.max_total_rounds ?? "—")],
-      ["Costo", money(j.cost_usd), true],
-      ["Tiempo", dur(j.elapsed_s)]
-    ]));
-    if (j.state === "retry") body.appendChild(h("p", { class: "meta note" }, "↻ La Cortadora retoma en la ronda " + (j.round + 1) + "."));
-    const stages = Object.keys(j.durations);
-    if (stages.length) {
-      body.appendChild(section("Tiempo por etapa",
-        facts(stages.map((s) => [(lookup(STAGE_ROLE, s) || s) + " · " + s, dur(j.durations[s]) + blockedNote(j.blocked, s)]))));
-    }
-    if (j.rounds.length) {
-      body.appendChild(section("Revisiones por ronda", h("ol", { class: "rounds" },
-        j.rounds.map((r, i) => h("li", null, h("b", null, "Ronda " + r.n),
-          roundChips(j, r, i === j.rounds.length - 1).map(chip))))));
-    }
-    if (j.models.length) {
-      body.appendChild(section("Modelo por etapa",
-        facts(j.models.map((m) => [lookup(STAGE_ROLE, m.stage) || String(m.stage), (m.tier ? m.tier + " · " : "") + m.model, true]))));
-    }
-    if (j.warnings.length) body.appendChild(h("p", { class: "meta note" }, "Avisos: " + j.warnings.join(" · ")));
-    const arts = h("div", { class: "tl", id: "arts" });
-    body.appendChild(section("Línea de tiempo · atta/jobs/" + j.id + "/", arts));
-    return { head, body, arts };
-  }
+  function section(title, ...kids) { return h("div", { class: "sec" }, h("h3", null, title), ...kids); }
 
   function loadingRow(text) {
     const loader = h("span", { class: "loader" });
@@ -383,45 +452,59 @@
   const GROUP_TITLE = table({ Prep: "Preparación · Exploradora, Guía, Vigía", Dec: "Decisión y cierre",
     Feedback: "Feedback", Otros: "Otros" });
 
-  function timeline(j, files) {
+  // Los artefactos del job agrupados por etapa/ronda y en el orden en que se ven: ese mismo
+  // orden (seq) es el de Anterior/Siguiente del lector.
+  function orderFiles(files) {
     const groups = new Map();
-    files.forEach((f, i) => {
+    for (const f of files) {
       const r = artRole(f.path);
-      if (!groups.has(r.group)) groups.set(r.group, { key: r.group, round: r.round, items: [] });
-      groups.get(r.group).items.push({ f, i, who: r.who });
-    });
-    const rank = (g) => (g.key === "Prep" ? 0 : g.round ? 1 : g.key === "Dec" ? 2 : g.key === "Feedback" ? 3 : 4);
+      if (!groups.has(r.group)) groups.set(r.group, { id: r.group, round: r.round, items: [] });
+      groups.get(r.group).items.push({ f, who: r.who, i: 0 });
+    }
+    const rank = (g) => (g.id === "Prep" ? 0 : g.round ? 1 : g.id === "Dec" ? 2 : g.id === "Feedback" ? 3 : 4);
     const ordered = Array.from(groups.values()).sort((a, b) => rank(a) - rank(b) || (a.round || 0) - (b.round || 0));
-    const hasRounds = ordered.some((g) => g.round);
-    // Anterior/siguiente del lector siguen el orden que se ve en la línea de tiempo.
     const seq = [];
     ordered.forEach((g) => g.items.forEach((it) => { it.i = seq.length; seq.push(it.f); }));
-    return ordered.map((g) => {
-      const title = g.round ? "Ronda " + g.round + (g.round === j.round ? " · actual" : "") : lookup(GROUP_TITLE, g.key);
+    return { groups: ordered, seq };
+  }
+
+  const filesCache = new Map(); // id del job -> { tag, promise }
+  const filesTag = (j) => j.id + "|" + j.stage + "|" + j.stage_since + "|" + j.round;
+  function getFiles(j) {
+    const tag = filesTag(j), hit = filesCache.get(j.id);
+    if (hit && hit.tag === tag) return hit.promise;
+    const promise = fetch("/api/jobs/" + encodeURIComponent(j.id) + "/files", { cache: "no-store" })
+      .then((res) => { if (!res.ok) throw new Error(String(res.status)); return res.json(); })
+      .then((payload) => orderFiles(Array.isArray(payload.files) ? payload.files : []));
+    const entry = { tag, promise };
+    filesCache.set(j.id, entry);
+    promise.catch(() => { if (filesCache.get(j.id) === entry) filesCache.delete(j.id); });
+    return promise;
+  }
+
+  function artItem(it, onPick) {
+    const btn = h("button", { class: "btn btn-sm", type: "button", "data-path": it.f.path, "data-fid": "art-" + it.f.path }, "Ver completo");
+    btn.addEventListener("click", () => onPick(it.i, btn));
+    return h("li", { class: "art" },
+      h("div", { class: "path" }, h("span", { class: "file" }, h("span", { class: "who" }, it.who + " · "), it.f.path), btn),
+      it.f.first_line ? h("div", { class: "first" }, it.f.first_line) : null,
+      it.f.summary ? h("p", { class: "sum" }, it.f.summary) : null);
+  }
+
+  function timelineEls(j, model, onPick) {
+    const hasRounds = model.groups.some((g) => g.round);
+    return model.groups.map((g) => {
+      const title = g.round ? "Ronda " + g.round + (g.round === j.round ? " · actual" : "") : lookup(GROUP_TITLE, g.id);
       // La ronda actual y lo que decide o pide algo a una persona van abiertos; lo viejo, plegado.
-      const open = g.round ? g.round === j.round : g.key === "Prep" ? !hasRounds : true;
+      const open = g.round ? g.round === j.round : g.id === "Prep" ? !hasRounds : true;
       const det = h("details", { class: "grp" }, h("summary", null, h("b", null, title),
         h("span", { class: "count" }, g.items.length + (g.items.length === 1 ? " archivo" : " archivos"))));
       if (open) det.open = true;
-      det.appendChild(h("ul", { class: "arts" }, g.items.map((it) => artItem(j, seq, it.i, it.who))));
+      det.appendChild(h("ul", { class: "arts" }, g.items.map((it) => artItem(it, onPick))));
       return det;
     });
   }
 
-  async function loadArtifacts(j, list) {
-    list.replaceChildren(loadingRow("La hormiga trae los artefactos…"));
-    try {
-      const res = await fetch("/api/jobs/" + encodeURIComponent(j.id) + "/files", { cache: "no-store" });
-      if (!res.ok) throw new Error(String(res.status));
-      const payload = await res.json();
-      if (openId !== j.id) return;
-      const items = timeline(j, payload.files);
-      if (isActive(j)) items.push(loadingRow((lookup(STAGE_ROLE, j.stage) || String(j.stage)) + " está trabajando · " + dur(sinceSec(j))));
-      list.replaceChildren(...(items.length ? items : [h("p", { class: "art meta" }, "Todavía no hay artefactos.")]));
-    } catch (err) {
-      if (openId === j.id) list.replaceChildren(h("p", { class: "art meta" }, "No pude leer los artefactos de este job."));
-    }
-  }
   const isActive = (j) => j.state === "run" && ["intake", "spec", "spec-review", "build", "gate", "review", "approve", "merging"].includes(j.stage);
   function sinceSec(j) {
     const t = Date.parse(j.stage_since || "");
@@ -429,175 +512,165 @@
     return isNaN(t) ? null : Math.max((now - t) / 1000, 0);
   }
 
-  function artItem(j, files, index, who) {
-    const f = files[index];
-    const btn = h("button", { class: "btn btn-sm", type: "button", "data-path": f.path }, "Ver completo");
-    btn.addEventListener("click", () => openReader(j, files, index, btn));
-    return h("li", { class: "art" },
-      h("div", { class: "path" }, h("span", { class: "file" }, h("span", { class: "who" }, who + " · "), f.path), btn),
-      f.first_line ? h("div", { class: "first" }, f.first_line) : null,
-      f.summary ? h("p", { class: "sum" }, f.summary) : null);
+  let artsEl = null; // la lista de artefactos del detalle: se conserva entre sondeos (y sus <details>)
+  let artsTag = null;
+  async function loadArtifacts(j, list) {
+    list.replaceChildren(loadingRow("La hormiga trae los artefactos…"));
+    try {
+      const model = await getFiles(j);
+      if (artsEl !== list) return;
+      const items = timelineEls(j, model, (i, btn) => openReader(j.id, { index: i, trigger: btn }));
+      if (isActive(j)) items.push(loadingRow(stageName(j) + " está trabajando · " + dur(sinceSec(j))));
+      list.replaceChildren(...(items.length ? items : [h("p", { class: "art meta" }, "Todavía no hay artefactos.")]));
+    } catch (err) {
+      if (artsEl === list) list.replaceChildren(h("p", { class: "art meta" }, "No pude leer los artefactos de este job."));
+    }
   }
 
-  // --- enlaces de la cabecera --------------------------------------------------------------------
-  // Solo http(s) sin espacios ni comillas llega a un href; el resto no es enlace.
-  const SAFE_URL = /^https?:\/\/[^\s"'<>]+$/i;
-  function extLink(url, label) {
-    if (typeof url !== "string" || !SAFE_URL.test(url)) return null;
-    return h("a", { class: "btn", href: url, target: "_blank", rel: "noopener noreferrer" }, label);
-  }
-  // El issue sale de job.json (issue_url); si falta, de la URL del PR del mismo repo.
-  function issueUrl(j) {
-    if (typeof j.issue_url === "string") return j.issue_url;
-    const m = /^(https:\/\/[^\s"'<>]+?)\/pull\/[0-9]+$/.exec(j.pr_url || "");
-    return m && j.issue ? m[1] + "/issues/" + j.issue : null;
+  // S3: la espera por BLOCKED-BY va aparte; el p50 y el tiempo por etapa ya la excluyen.
+  function blockedNote(map, stage) {
+    const sec = map ? lookup(map, stage) : undefined;
+    return typeof sec === "number" ? " · bloqueado " + dur(sec) : "";
   }
 
-  function openJob(id, trigger) {
-    const j = data && data.jobs.find((x) => x.id === id);
-    if (!j) return;
-    openId = id;
-    artsFor = null;
-    if (trigger) opener = trigger;
-    renderDrawer(true);
-    try { history.replaceState(null, "", "#job=" + encodeURIComponent(id)); } catch (err) { /* sin historial */ }
-    if (trigger) $("d-close").focus();
+  function detailHead(j) {
+    const back = h("button", { class: "btn d-back", type: "button", id: "d-back", "data-act": "back" },
+      h("span", { "aria-hidden": "true" }, "← "), view === "mesa" ? "Volver a la lista" : "Volver al camino");
+    const close = h("button", { class: "d-close", type: "button", id: "d-close", "data-act": "close", "aria-label": "Cerrar detalle" }, "✕");
+    return h("div", { class: "d-head" }, back, close,
+      h("span", { class: "meta mono" }, issueTag(j) + " · rama ", h("code", null, j.branch || "—")),
+      h("h2", { id: "d-title", tabindex: "-1" }, j.title),
+      h("div", { class: "d-tools" }, badge(j), stallChip(j), draftChip(j)),
+      h("div", { class: "d-tools" },
+        h("button", { class: "btn btn-main", type: "button", id: "d-read", "data-act": "read", "data-id": j.id, "data-fid": "d-read" }, "Leer"),
+        extLink(j.pr_url, "Abrir PR" + (j.pr ? " #" + j.pr : "")),
+        extLink(issueUrl(j), "Abrir issue" + (j.issue ? " #" + j.issue : ""))));
   }
 
-  function renderDrawer(fresh) {
-    const j = openId && data.jobs.find((x) => x.id === openId);
-    if (!j) { if (!drawer.hidden) closeDrawer(); return; }
-    const keepArts = !fresh && artsFor === j.id + "|" + j.stage_since + "|" + j.round ? $("arts") : null;
-    const scroll = drawer.querySelector(".d-body") ? drawer.querySelector(".d-body").scrollTop : 0;
-    const hadFocus = drawer.contains(document.activeElement) && document.activeElement.id === "d-close";
-    // Moving the kept list out of the old drawer resets scroll and focus: the scroll of the body
-    // and the focused button of the list are put back below (the <details> keep their own state).
-    const artFocus = keepArts && keepArts.contains(document.activeElement) ? document.activeElement : null;
-    const close = h("button", { class: "d-close", id: "d-close", type: "button", "aria-label": "Cerrar detalle" }, "✕");
-    close.addEventListener("click", closeDrawer);
-    const { head, body, arts } = drawerContent(j);
-    if (keepArts) arts.replaceWith(keepArts);
+  function detailBody(j) {
+    const c = j.counters || {};
+    const body = h("div", { class: "d-body" });
+    // Lo que te pide el job, arriba: aviso del conductor, «sin avance», merge, y el cuadro «Responder».
+    const top = h("div", { class: "d-top" });
+    const note = conductorNote(j, false);
+    if (note) top.appendChild(note);
+    if (j.stall) top.appendChild(h("div", { class: "need soft" }, h("p", null, h("b", null, "⚠ " + j.stall.message))));
+    if (j.stage === "awaiting-merge") {
+      top.appendChild(h("div", { class: "need merge" },
+        h("p", null, h("b", null, "⚑ " + humanReason(j))),
+        h("p", null, prLink(j) || "Abre el PR en GitHub, revísalo y mergealo; /atta run cierra el ciclo cuando lo veas mergeado.")));
+    }
+    // Cuadro «Responder» (needs-human / needs-info): lo llena fillReplySlot.
+    top.appendChild(h("div", { class: "reply-slot", id: "reply-slot", "data-slot": "reply" }));
+    if (j.stage === "needs-human" && typeof c.max_total_rounds === "number" && typeof c.total_rounds === "number") {
+      top.appendChild(h("p", { class: "meta" }, "Tu feedback no reinicia el tope: quedan " +
+        Math.max(c.max_total_rounds - c.total_rounds, 0) + " de " + c.max_total_rounds + " rondas totales."));
+    }
+    body.appendChild(top);
+
+    const side = h("div", { class: "d-side" });
+    side.appendChild(section("Datos", facts([
+      ["Riesgo", risk(j.risk)],
+      ["Etapa", j.stage, true],
+      ["Ronda", roundText(j).replace(/^R /, "")],
+      ["Rondas totales", (c.total_rounds ?? "—") + " de " + (c.max_total_rounds ?? "—")],
+      ["Costo", money(j.cost_usd), true],
+      ["Tiempo", dur(j.elapsed_s)]
+    ])));
+    if (j.state === "retry") side.appendChild(h("p", { class: "meta note" }, "↻ La Cortadora retoma en la ronda " + (j.round + 1) + "."));
+    const stages = Object.keys(j.durations);
+    if (stages.length) {
+      side.appendChild(section("Tiempo por etapa",
+        facts(stages.map((k) => [(lookup(STAGE_ROLE, k) || k) + " · " + k, dur(j.durations[k]) + blockedNote(j.blocked, k)]))));
+    }
+    if (j.rounds.length) side.appendChild(section("Revisiones por ronda", roundsList(j)));
+    if (j.models.length) {
+      side.appendChild(section("Modelo por etapa",
+        facts(j.models.map((m) => [lookup(STAGE_ROLE, m.stage) || String(m.stage), (m.tier ? m.tier + " · " : "") + m.model, true]))));
+    }
+    if (j.warnings.length) side.appendChild(h("p", { class: "meta note" }, "Avisos: " + j.warnings.join(" · ")));
+
+    const key = filesTag(j);
+    if (artsEl && artsTag === key) { /* se conserva la lista y su estado */ }
+    else { artsEl = h("div", { class: "tl", id: "arts" }); artsTag = key; loadArtifacts(j, artsEl); }
+    body.appendChild(h("div", { class: "d-cols" },
+      h("div", { class: "d-main" }, section("Línea de tiempo · atta/jobs/" + j.id + "/", artsEl)), side));
+    return body;
+  }
+  const roundsList = (j) => h("ol", { class: "rounds" },
+    j.rounds.map((r, i) => h("li", null, h("b", null, "Ronda " + r.n), roundChips(j, r, i === j.rounds.length - 1).map(chip))));
+
+  let detailFor = null; // id del job que el detalle mostró la última vez
+  function renderDetail() {
+    const el = $("detail");
+    let j = selId ? jobById(selId) : null;
+    if (selId && !j) { selId = null; detailOpen = false; setHash(); }
+    shell.dataset.detail = j && detailOpen ? "open" : "closed";
+    if (!j) {
+      detailFor = null;
+      el.replaceChildren(h("p", { class: "pane-empty" }, "Elige un job de la lista para ver su detalle y responderle."));
+      return;
+    }
+    const old = el.querySelector(".d-body");
+    const scroll = old && detailFor === j.id ? old.scrollTop : 0;
+    const ae = document.activeElement;
+    const had = ae && ae !== document.body && el.contains(ae) ? ae : null;
+    const hadId = had && had.id ? had.id : null;
     const typing = replyFocus();
-    drawer.replaceChildren(close, head, body);
+    const head = detailHead(j), body = detailBody(j);
+    el.replaceChildren(head, body);
+    detailFor = j.id;
     fillReplySlot(j, typing);
-    if (!fresh) body.scrollTop = scroll;
-    if (artFocus) artFocus.focus({ preventScroll: true });
-    drawer.hidden = false;
-    $("d-handle").hidden = false;
-    document.body.classList.add("drawer-open");
-    applyWidth(false);
-    document.documentElement.style.setProperty("--hdr", document.querySelector("header.top").offsetHeight + "px");
-    board.querySelectorAll(".card").forEach((c) => c.setAttribute("aria-expanded", String(c.dataset.id === j.id)));
-    if (hadFocus) close.focus();
-    if (!keepArts) {
-      artsFor = j.id + "|" + j.stage_since + "|" + j.round;
-      loadArtifacts(j, arts);
+    body.scrollTop = scroll;
+    // Lo que se conserva (lista de artefactos, cuadro de respuesta) pierde el foco al moverlo.
+    if (had && !typing) {
+      const back = hadId ? $(hadId) : (artsEl.contains(had) ? had : null);
+      if (back && back.isConnected) back.focus({ preventScroll: true });
     }
   }
 
-  function closeDrawer() {
-    drawer.hidden = true;
-    $("d-handle").hidden = true;
-    drawer.replaceChildren();
-    openId = null;
-    artsFor = null;
-    document.body.classList.remove("drawer-open");
-    board.querySelectorAll(".card").forEach((c) => c.setAttribute("aria-expanded", "false"));
-    if (opener && document.contains(opener)) opener.focus();
-    else if (opener && opener.dataset && opener.dataset.id) {
-      const again = board.querySelector('.card[data-id="' + CSS.escape(opener.dataset.id) + '"]');
-      if (again) again.focus();
-    }
-    opener = null;
-    try { history.replaceState(null, "", location.pathname); } catch (err) { /* sin historial */ }
-  }
-
-
-  // --- conductor (S7) ------------------------------------------------------------------------------
-
-  function renderConductor() {
-    const c = data.conductor || { state: "stopped" };
-    const chipEl = $("conductor-chip"), banner = $("conductor-banner");
-    const live = c.state === "running" || c.state === "paused";
-    chipEl.hidden = !live;
-    chipEl.textContent = live ? (c.state === "paused" ? "⏸ Conductor en pausa" : "● Conductor en marcha") : "";
-    chipEl.className = "chip conductor" + (c.state === "running" ? " ok" : "");
-    const waiting = data.jobs.some((j) => j.stage === "awaiting-merge");
-    const need = c.state === "stopped" && (data.stats.active > 0 || waiting);
-    banner.hidden = !need;
-    if (need) {
-      banner.replaceChildren(
-        h("p", null, h("b", null, "El conductor está detenido: nadie va a detectar tus merges ni tomar trabajo nuevo. Arráncalo con atta work.")),
-        typeof c.last_pass_at === "string" ? h("p", { class: "meta" }, "Última vuelta: " + c.last_pass_at) : null);
-    } else banner.replaceChildren();
-  }
-
-  // --- ancho del cajón (S4) ------------------------------------------------------------------------
-
-  const DRAWER_MIN = 360, DRAWER_DEFAULT = 460, WIDE_RATIO = 0.66, WIDTH_KEY = "atta-drawer-width";
-  const handle = $("d-handle");
-  const maxWidth = () => Math.max(DRAWER_MIN, Math.floor(window.innerWidth * 0.85));
-  const clampWidth = (w) => Math.min(Math.max(Math.round(w), DRAWER_MIN), maxWidth());
-  let drawerWidth = DRAWER_DEFAULT;
-  try {
-    const saved = parseInt(localStorage.getItem(WIDTH_KEY), 10);
-    if (isFinite(saved)) drawerWidth = saved;
-  } catch (err) { /* sin almacenamiento */ }
-  const wideTarget = () => clampWidth(window.innerWidth * WIDE_RATIO);
-  const isWide = () => drawerWidth >= wideTarget() - 2;
-
-  function applyWidth(save) {
-    drawerWidth = clampWidth(drawerWidth);
-    document.documentElement.style.setProperty("--dw", drawerWidth + "px");
-    handle.setAttribute("aria-valuemin", String(DRAWER_MIN));
-    handle.setAttribute("aria-valuemax", String(maxWidth()));
-    handle.setAttribute("aria-valuenow", String(drawerWidth));
-    handle.setAttribute("aria-valuetext", drawerWidth + " píxeles");
-    const btn = $("d-wide");
-    if (btn) { btn.textContent = isWide() ? "Reducir" : "Ampliar"; btn.setAttribute("aria-pressed", String(isWide())); }
-    if (save) { try { localStorage.setItem(WIDTH_KEY, String(drawerWidth)); } catch (err) { /* sin almacenamiento */ } }
-  }
-  function toggleWide() {
-    drawerWidth = isWide() ? DRAWER_DEFAULT : wideTarget();
-    applyWidth(true);
-  }
-  let dragging = false;
-  handle.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    dragging = true;
-    handle.setPointerCapture(e.pointerId);
-    document.body.classList.add("resizing");
-    e.preventDefault();
-  });
-  handle.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    drawerWidth = window.innerWidth - e.clientX;
-    applyWidth(false);
-  });
-  const endDrag = () => {
-    if (!dragging) return;
-    dragging = false;
-    document.body.classList.remove("resizing");
-    applyWidth(true);
+  const setHash = () => {
+    try { history.replaceState(null, "", selId ? "#job=" + encodeURIComponent(selId) : location.pathname); } catch (err) { /* sin historial */ }
   };
-  handle.addEventListener("pointerup", endDrag);
-  handle.addEventListener("pointercancel", endDrag);
-  handle.addEventListener("keydown", (e) => {
-    const step = e.shiftKey ? 96 : 24;
-    if (e.key === "ArrowLeft") drawerWidth += step;
-    else if (e.key === "ArrowRight") drawerWidth -= step;
-    else if (e.key === "Home") drawerWidth = DRAWER_MIN;
-    else if (e.key === "End") drawerWidth = maxWidth();
-    else return;
-    e.preventDefault();
-    applyWidth(true);
-  });
-  window.addEventListener("resize", () => {
-    applyWidth(false);
-    if (!drawer.hidden) document.documentElement.style.setProperty("--hdr", document.querySelector("header.top").offsetHeight + "px");
-  });
-  applyWidth(false);
 
+  // --- selección: la comparten las dos vistas ---------------------------------------------------------
+
+  function selectJob(id, o) {
+    o = o || {};
+    selId = id;
+    detailOpen = true;
+    if (o.opener) openerFid = o.opener;
+    setHash();
+    renderView();
+    renderDetail();
+    if (!tall.matches) window.scrollTo(0, 0);
+    if (o.reply) { const ta = $("reply-text"); if (ta) { ta.focus(); return; } }
+    if (o.focus !== false) { const t = $("d-title"); if (t) t.focus({ preventScroll: true }); }
+  }
+
+  function closeDetail() {
+    // El foco vuelve a la fila o tarjeta del job en la vista actual (o al control del riel que lo abrió).
+    const own = (view === "mesa" ? "row-" : "card-") + selId;
+    const fid = openerFid && !/^(row|card)-/.test(openerFid) ? openerFid : own;
+    detailOpen = false;
+    if (view === "camino") selId = null;   // en Camino cerrar es soltar la selección
+    setHash();
+    renderView();
+    renderDetail();
+    const back = document.querySelector('[data-fid="' + CSS.escape(fid) + '"]') || document.querySelector('[data-fid="' + CSS.escape(own) + '"]');
+    if (back) back.focus({ preventScroll: true });
+  }
+
+  function setView(next, persist) {
+    if (next !== "mesa" && next !== "camino") next = "mesa";
+    view = next;
+    shell.dataset.view = view;
+    $("v-mesa").hidden = view !== "mesa";
+    $("v-camino").hidden = view !== "camino";
+    for (const name of ["mesa", "camino"]) $("view-" + name).setAttribute("aria-pressed", String(view === name));
+    if (persist) { try { localStorage.setItem(VIEW_KEY, view); } catch (err) { /* sin almacenamiento */ } }
+    if (data) { renderView(); renderDetail(); }
+  }
   // --- Markdown seguro (S5) ------------------------------------------------------------------------
   // Todo se construye con nodos y textContent: el texto de un artefacto (issues, agentes) nunca
   // se interpreta como HTML, así que `<img onerror>` o `<script>` se ven como texto literal.
@@ -751,59 +824,136 @@
     return root;
   }
 
-  // --- modo lectura (S5) ---------------------------------------------------------------------------
+
+  // --- lector de altura completa (Lectura · Línea de tiempo · Modelos y costo) ------------------------
+  // Es el modo de lectura de las dos vistas: un diálogo modal con el resto de la página inerte.
 
   const readerEl = $("reader");
-  let reading = null; // { job, files, index, trigger, plain, token, inerted }
+  const TABS = [["lectura", "Lectura"], ["tiempo", "Línea de tiempo"], ["modelos", "Modelos y costo"]];
+  let reading = null; // { id, model, failed, index, tab, plain, trigger, token, inerted, text }
 
-  function openReader(j, files, index, trigger) {
-    reading = { job: j, files, index, trigger, plain: false, token: 0, inerted: [] };
-    const prev = h("button", { class: "btn", type: "button", id: "r-prev" }, "← Anterior");
-    const next = h("button", { class: "btn", type: "button", id: "r-next" }, "Siguiente →");
-    const plain = h("button", { class: "btn", type: "button", id: "r-plain", "aria-pressed": "false" }, "Texto plano");
-    const close = h("button", { class: "btn", type: "button", id: "r-close" }, "Cerrar (Esc)");
-    // aria-disabled (no disabled): el foco no se pierde al llegar al primero o al último.
-    prev.addEventListener("click", () => stepReader(-1));
-    next.addEventListener("click", () => stepReader(1));
-    plain.addEventListener("click", () => {
-      reading.plain = !reading.plain;
-      plain.setAttribute("aria-pressed", String(reading.plain));
-      showReader();
+  async function openReader(id, opts) {
+    opts = opts || {};
+    const j = jobById(id);
+    if (!j || reading) return;
+    const st = reading = { id, model: null, failed: false, index: 0, tab: opts.tab || "lectura", plain: false,
+      trigger: opts.trigger || null, token: 0, inerted: [], text: null };
+    const tabs = TABS.map(([name, label]) => {
+      const b = h("button", { class: "btn", type: "button", id: "tab-" + name, "data-tab": name, "aria-pressed": "false" }, label);
+      b.addEventListener("click", () => setTab(name));
+      return b;
     });
+    const close = h("button", { class: "btn", type: "button", id: "r-close" }, "Cerrar (Esc)");
     close.addEventListener("click", closeReader);
     const panel = h("div", { class: "reader", role: "dialog", "aria-modal": "true", "aria-labelledby": "r-title", tabindex: "-1" },
-      h("div", { class: "r-head" }, h("h2", { id: "r-title" }), h("span", { class: "meta", id: "r-count" }), prev, next, plain, close),
+      h("div", { class: "r-head" },
+        h("div", { class: "r-id" }, h("p", { class: "meta mono", id: "r-meta" }), h("h2", { id: "r-title" })), close),
+      h("div", { class: "r-tabs", role: "group", "aria-label": "Vistas del job" }, tabs),
+      h("div", { class: "r-tools", id: "r-tools" }),
       h("div", { class: "r-body", id: "r-body", tabindex: "0" }));
     readerEl.replaceChildren(panel);
     // Todo lo demás de la página queda inerte mientras el lector está abierto.
     for (const el of Array.from(document.body.children)) {
       if (el === readerEl || el.tagName === "SCRIPT" || el.inert) continue;
       el.inert = true;
-      reading.inerted.push(el);
+      st.inerted.push(el);
     }
     readerEl.hidden = false;
     panel.focus();
-    loadReader();
+    renderReader();
+    try { st.model = await getFiles(j); } catch (err) { st.failed = true; }
+    if (reading !== st) return;
+    if (st.model) {
+      const at = opts.path ? st.model.seq.findIndex((f) => f.path === opts.path) : -1;
+      st.index = at >= 0 ? at : typeof opts.index === "number" ? opts.index : defaultIndex(j, st.model);
+    }
+    renderReader();
+  }
+
+  // Qué abrir primero: lo que el job te pide leer, o la spec.
+  function defaultIndex(j, model) {
+    const seq = model.seq;
+    const find = (test) => seq.findIndex(test);
+    let at = -1;
+    if (j.stage === "needs-info") at = find((f) => f.path === "intake.md");
+    else if (j.stage === "needs-human") {
+      at = find((f) => f.path === "decision.md");
+      if (at < 0) at = find((f) => /^[^/]*timeout[^/]*\.md$/.test(f.path));
+      if (at < 0) {
+        const blocked = seq.map((f, i) => [f, i]).filter(([f]) => /^round-[0-9]+\/build\.md$/.test(f.path) && /BLOCKED/.test(f.first_line || ""));
+        if (blocked.length) at = blocked[blocked.length - 1][1];
+      }
+    }
+    if (at < 0) at = find((f) => f.path === "spec.md");
+    return at >= 0 ? at : Math.max(seq.length - 1, 0);
+  }
+
+  function setTab(name) {
+    if (!reading || reading.tab === name) return;
+    reading.tab = name;
+    renderReader();
+  }
+
+  function renderReader() {
+    const st = reading;
+    if (!st) return;
+    const j = jobById(st.id);
+    if (!j) { closeReader(); return; }
+    $("r-meta").textContent = issueTag(j) + " · " + stageName(j);
+    $("r-title").textContent = j.title;
+    for (const [name] of TABS) $("tab-" + name).setAttribute("aria-pressed", String(st.tab === name));
+    st.token++; // una lectura de archivo en vuelo ya no es la actual
+    const tools = $("r-tools"), body = $("r-body");
+    if (st.tab === "lectura") { renderReading(); return; }
+    tools.replaceChildren();
+    body.replaceChildren(st.tab === "tiempo" ? timelineTab(j) : modelsTab(j));
+    body.scrollTop = 0;
+  }
+
+  function renderReading() {
+    const st = reading, tools = $("r-tools"), body = $("r-body");
+    if (!st.model || !st.model.seq.length) {
+      tools.replaceChildren();
+      body.replaceChildren(h("p", { class: "meta", role: "status" },
+        st.failed ? "No pude leer los artefactos de este job." : st.model ? "Todavía no hay artefactos." : "Leyendo…"));
+      return;
+    }
+    const prev = h("button", { class: "btn", type: "button", id: "r-prev" }, "← Anterior");
+    const next = h("button", { class: "btn", type: "button", id: "r-next" }, "Siguiente →");
+    const plain = h("button", { class: "btn", type: "button", id: "r-plain", "aria-pressed": String(st.plain) }, "Texto plano");
+    const pick = h("select", { id: "r-file", "aria-label": "Archivo a leer" },
+      st.model.seq.map((f, i) => h("option", { value: i, selected: i === st.index ? "selected" : null }, artRole(f.path).who + " · " + f.path)));
+    // aria-disabled (no disabled): el foco no se pierde al llegar al primero o al último.
+    prev.addEventListener("click", () => stepReader(-1));
+    next.addEventListener("click", () => stepReader(1));
+    plain.addEventListener("click", () => {
+      st.plain = !st.plain;
+      plain.setAttribute("aria-pressed", String(st.plain));
+      showReader();
+    });
+    pick.addEventListener("change", () => { st.index = pick.selectedIndex; loadReaderFile(); });
+    tools.replaceChildren(pick, h("span", { class: "meta", id: "r-count" }), prev, next, plain);
+    loadReaderFile();
   }
 
   function stepReader(delta) {
     const to = reading.index + delta;
-    if (to < 0 || to >= reading.files.length) return;
+    if (to < 0 || to >= reading.model.seq.length) return;
     reading.index = to;
-    loadReader();
+    loadReaderFile();
   }
 
-  async function loadReader() {
-    const st = reading, f = st.files[st.index], mine = ++st.token;
+  async function loadReaderFile() {
+    const st = reading, f = st.model.seq[st.index], mine = ++st.token;
     st.text = null;
-    $("r-title").textContent = artRole(f.path).who + " · " + f.path;
-    $("r-count").textContent = (st.index + 1) + " de " + st.files.length;
+    $("r-file").selectedIndex = st.index;
+    $("r-count").textContent = (st.index + 1) + " de " + st.model.seq.length;
     $("r-prev").setAttribute("aria-disabled", String(st.index === 0));
-    $("r-next").setAttribute("aria-disabled", String(st.index === st.files.length - 1));
+    $("r-next").setAttribute("aria-disabled", String(st.index === st.model.seq.length - 1));
     $("r-body").replaceChildren(h("p", { class: "meta", role: "status" }, "Leyendo…"));
     $("r-body").scrollTop = 0;
     try {
-      const res = await fetch("/api/jobs/" + encodeURIComponent(st.job.id) + "/file?path=" + encodeURIComponent(f.path), { cache: "no-store" });
+      const res = await fetch("/api/jobs/" + encodeURIComponent(st.id) + "/file?path=" + encodeURIComponent(f.path), { cache: "no-store" });
       if (!res.ok) throw new Error(String(res.status));
       const text = await res.text();
       if (reading !== st || st.token !== mine) return;
@@ -828,25 +978,75 @@
     } else body.replaceChildren(renderMarkdown(st.text));
   }
 
+  // Línea de tiempo por etapa y ronda, con el rol de cada artefacto.
+  function timelineTab(j) {
+    const st = reading;
+    const wrap = h("div", { class: "r-tab" }, h("div", { class: "rdp-job" }, badge(j), " ", h("strong", null, j.title)));
+    if (j.rounds.length) wrap.appendChild(section("Revisiones por ronda", roundsList(j)));
+    const stages = Object.keys(j.durations);
+    if (stages.length) {
+      wrap.appendChild(section("Tiempo por etapa",
+        facts(stages.map((k) => [(lookup(STAGE_ROLE, k) || k) + " · " + k, dur(j.durations[k]) + blockedNote(j.blocked, k)]))));
+    }
+    const pick = (i) => { st.tab = "lectura"; st.index = i; renderReader(); $("r-body").focus({ preventScroll: true }); };
+    wrap.appendChild(section("Artefactos por etapa y ronda",
+      st.model ? h("div", { class: "tl" }, timelineEls(j, st.model, pick))
+        : h("p", { class: "meta", role: "status" }, st.failed ? "No pude leer los artefactos de este job." : "Leyendo…")));
+    return wrap;
+  }
+
+  // Modelos y costo: un modelo por etapa. El costo se registra por job, no por etapa.
+  function modelsTab(j) {
+    const rows = new Map();
+    for (const m of j.models) {
+      const k = [m.stage, m.model, m.tier].join("\u0000");
+      if (!rows.has(k)) rows.set(k, { m, n: 0 });
+      rows.get(k).n++;
+    }
+    const seen = new Set();
+    const trs = Array.from(rows.values()).map(({ m, n }) => {
+      const first = !seen.has(m.stage);
+      seen.add(m.stage);
+      const t = first && typeof j.durations[m.stage] === "number" ? dur(j.durations[m.stage]) + blockedNote(j.blocked, m.stage) : "";
+      return h("tr", null,
+        h("td", null, (lookup(STAGE_ROLE, m.stage) || String(m.stage)) + " · " + String(m.stage)),
+        h("td", { class: "mono" }, m.model + (n > 1 ? " ×" + n : "")),
+        h("td", null, m.tier || "—"),
+        h("td", { class: "n" }, t));
+    });
+    const th = (text, cls) => h("th", { scope: "col", class: cls || null }, text);
+    return h("div", { class: "r-tab" },
+      h("div", { class: "rdp-job" }, badge(j), " ", h("strong", null, j.title)),
+      trs.length
+        ? h("table", { class: "models" },
+            h("thead", null, h("tr", null, th("Etapa"), th("Modelo"), th("Nivel"), th("Tiempo", "n"))),
+            h("tbody", null, trs),
+            h("tfoot", null, h("tr", null, h("td", { colspan: "3" }, h("strong", null, "Costo del job")), h("td", { class: "n" }, h("strong", null, money(j.cost_usd))))))
+        : h("p", { class: "meta" }, "Todavía no hay modelos registrados. Costo del job: " + money(j.cost_usd) + "."),
+      h("p", { class: "meta" }, "El costo se registra por job, no por etapa."));
+  }
+
   function closeReader() {
     const st = reading;
+    if (!st) return;
     reading = null;
     readerEl.hidden = true;
     readerEl.replaceChildren();
     for (const el of st.inerted) el.inert = false;
-    // Vuelve al botón que abrió el lector; si el cajón se repintó, al mismo archivo o al cierre.
-    let back = st.trigger && document.contains(st.trigger) ? st.trigger : null;
-    if (!back) {
-      const path = st.trigger && st.trigger.dataset.path;
-      back = (path && Array.from(document.querySelectorAll("#arts [data-path]")).find((b) => b.dataset.path === path)) || $("d-close");
+    // Vuelve al control que abrió el lector; si el detalle se repintó, al mismo por su data-fid.
+    let back = st.trigger && st.trigger.isConnected ? st.trigger : null;
+    if (!back && st.trigger) {
+      const fid = st.trigger.getAttribute("data-fid");
+      back = fid ? document.querySelector('[data-fid="' + CSS.escape(fid) + '"]') : null;
     }
-    if (back) back.focus();
+    back = back || $("d-title") || shell;
+    back.focus({ preventScroll: true });
   }
 
   function readerKey(e) {
     if (e.key === "Escape") { e.preventDefault(); closeReader(); return; }
     if (e.key !== "Tab") return;
-    const items = Array.from(readerEl.querySelectorAll("button, [href], [tabindex]:not([tabindex='-1'])"))
+    const items = Array.from(readerEl.querySelectorAll("button, select, [href], [tabindex]:not([tabindex='-1'])"))
       .filter((el) => !el.hidden && el.offsetParent !== null);
     if (!items.length) return;
     const first = items[0], lastEl = items[items.length - 1], now = document.activeElement;
@@ -857,9 +1057,9 @@
   // --- responder a la colonia (S1, S3) -------------------------------------------------------------
   // Única escritura del hormiguero: POST /api/jobs/<id>/reply con el token de la página (meta
   // atta-token) y Content-Type application/json. El cuadro vive entre repintados (el sondeo de
-  // 5 s reconstruye el cajón): se conserva el mismo elemento, su texto, el foco y la selección.
+  // 5 s reconstruye el detalle): se conserva el mismo elemento, su texto, el foco y la selección.
+  // Sin conexión, lo escrito queda como borrador y no se envía.
 
-  let reply = null; // { jid, key, el, ta, btn, msg, sent, done }
   const replyKey = (j) => j.id + "|" + j.stage + "|" + j.stage_since;
   const pageToken = () => {
     const m = document.querySelector('meta[name="atta-token"]');
@@ -867,8 +1067,9 @@
   };
 
   function replyFocus() {
-    if (!reply || !reply.ta || document.activeElement !== reply.ta) return null;
-    return { start: reply.ta.selectionStart, end: reply.ta.selectionEnd, scroll: reply.ta.scrollTop };
+    const r = selId ? replies.get(selId) : null;
+    if (!r || !r.ta || document.activeElement !== r.ta) return null;
+    return { start: r.ta.selectionStart, end: r.ta.selectionEnd, scroll: r.ta.scrollTop };
   }
 
   const REPLY_SHOWN_MS = 60000;
@@ -876,12 +1077,12 @@
     const slot = $("reply-slot");
     if (!slot) return;
     const waiting = j.stage === "needs-human" || j.stage === "needs-info";
-    if (reply && reply.jid !== j.id) reply = null;
+    let reply = replies.get(j.id);
     // Ya enviada la respuesta, la confirmación se queda un minuto aunque el job cambie de etapa;
     // después el cuadro desaparece (la respuesta queda en la línea de tiempo como feedback-<k>.md).
     const recent = reply && reply.done && Date.now() - (reply.doneAt || 0) < REPLY_SHOWN_MS;
-    if (!waiting && !recent) { reply = null; return; }
-    if (waiting && (!reply || reply.key !== replyKey(j))) reply = newReply(j);
+    if (!waiting && !recent) { replies.delete(j.id); return; }
+    if (waiting && (!reply || reply.key !== replyKey(j))) { reply = newReply(j); replies.set(j.id, reply); }
     slot.appendChild(reply.el);
     if (typing && reply.ta) {
       reply.ta.focus({ preventScroll: true });
@@ -891,7 +1092,6 @@
   }
 
   // Primeras líneas de un texto, acotadas: lo que se muestra de un artefacto como «la pregunta».
-  const clip = (text, max) => (text.length > max ? text.slice(0, max).trimEnd() + "…" : text);
   function questionsOf(md) {
     const lines = String(md || "").split(/\r\n|\r|\n/);
     const at = lines.findIndex((l) => /^##\s+questions\s*$/i.test(l.trim()));
@@ -933,17 +1133,22 @@
 
   function newReply(j) {
     const info = j.stage === "needs-info";
-    const state = { jid: j.id, key: replyKey(j), stage: j.stage, sent: false, done: null };
+    const state = { jid: j.id, key: replyKey(j), stage: j.stage, sent: false, done: null, draft: false };
     const lead = h("p", { class: "meta" }, info ? "La Exploradora pregunta:" : "La colonia pide tu decisión:");
     const question = h("p", { class: "reply-q", id: "reply-q" }, "Leyendo la pregunta…");
     const ta = h("textarea", { id: "reply-text", rows: 3, maxlength: 20000, "aria-describedby": "reply-q",
       "aria-label": "Responder", placeholder: info ? "Tu respuesta se publica como comentario en el issue." : "Tu respuesta vuelve a la colonia como feedback." });
-    const btn = h("button", { class: "btn", type: "button", id: "reply-send" }, "Enviar");
-    const msg = h("p", { class: "reply-msg", id: "reply-msg", role: "status" });
-    const row = h("div", { class: "reply-row" }, btn, msg);
+    const btn = h("button", { class: "btn btn-main", type: "button", id: "reply-send" }, "Enviar");
+    const msg = h("p", { class: "reply-msg", id: "reply-msg", role: "status", tabindex: "-1" });
+    const row = h("div", { class: "reply-row" }, btn, h("span", { class: "meta" }, "Lo que escribes se conserva como borrador mientras esta página siga abierta."), msg);
     const el = h("div", { class: "reply-box" }, lead, question, h("label", { class: "sr", for: "reply-text" }, "Responder"), ta, row);
     Object.assign(state, { el, ta, btn, msg });
     btn.addEventListener("click", () => sendReply(j.id, j.stage, j.issue, state));
+    // El chip «borrador» de la lista aparece (o se va) cuando el cuadro pasa de vacío a con texto.
+    ta.addEventListener("input", () => {
+      const now = !!ta.value.trim();
+      if (now !== state.draft) { state.draft = now; if (data) renderView(); }
+    });
     loadQuestion(j, question);
     return state;
   }
@@ -952,6 +1157,11 @@
     if (st.sent || st.done) return;
     const text = st.ta.value;
     if (!text.trim()) { st.msg.textContent = "Escribe una respuesta antes de enviar."; st.msg.className = "reply-msg err"; return; }
+    if (!online) {
+      st.msg.className = "reply-msg err";
+      st.msg.textContent = "Sin conexión: no se envió. Tu respuesta queda como borrador; reintenta cuando vuelva la conexión.";
+      return;
+    }
     st.sent = true; // una sola respuesta por entrada de etapa
     st.btn.disabled = true;
     st.msg.className = "reply-msg";
@@ -973,7 +1183,7 @@
           ? "Comentario publicado en el issue #" + (payload.issue ?? issue ?? "—") + "." + (typeof payload.note === "string" ? " " + payload.note : "")
           : "Respuesta guardada: el conductor la toma en su próxima vuelta.";
       } else if (payload && typeof payload.error === "string") text2 = payload.error;
-    } catch (err) { text2 = "No pude conectar con el hormiguero."; }
+    } catch (err) { text2 = "No pude conectar con el hormiguero. Tu respuesta queda como borrador."; }
     st.msg.textContent = text2;
     if (ok) {
       st.done = text2;
@@ -981,6 +1191,8 @@
       st.ta.disabled = true;
       st.msg.className = "reply-msg ok";
       $("announce").textContent = text2;
+      st.msg.focus({ preventScroll: true }); // el botón se deshabilita: el foco no se pierde
+      if (data) renderView();                // el chip «borrador» de la lista se va
     } else {
       st.sent = false; // un error se puede reintentar; el texto sigue ahí
       st.btn.disabled = false;
@@ -988,23 +1200,104 @@
     }
   }
 
+  // --- cabecera: cifras, conductor, conexión, avisos ---------------------------------------------------
+
+  function renderStats() {
+    const st = data.stats;
+    const waiting = data.jobs.filter(needsYou).length;
+    $("branch").textContent = branch();
+    $("s-active").textContent = String(st.active);
+    $("s-human").textContent = waiting ? "+ " + waiting + (waiting === 1 ? " te necesita" : " te necesitan") : "";
+    $("s-rate").textContent = st.merge_rate === null ? "—" : st.merge_rate + " %";
+    $("s-closed").textContent = st.closed ? st.merged + " de " + st.closed + " cerrados" : "sin cerrados";
+    $("s-cost").textContent = money(st.cost_usd);
+    const list = [["intake", "Exploradora"], ["spec", "Guía"], ["spec-review", "Vigía"], ["build", "Cortadora"],
+      ["gate", "Filtro"], ["review", "Jardineras"], ["approve", "Reina"]]
+      .filter(([k]) => k in st.p50)
+      .map(([k, name]) => h("li", null, h("span", { class: "meta" }, name), h("span", null, dur(st.p50[k]) + blockedNote(st.blocked, k))));
+    $("s-p50").replaceChildren(...(list.length ? list : [h("li", null, h("span", { class: "meta" }, "Sin datos todavía"))]));
+  }
+
+  function renderConductor() {
+    const c = data.conductor || { state: "stopped" };
+    const chipEl = $("conductor-chip"), banner = $("conductor-banner");
+    const label = { running: "● Conductor en marcha", paused: "⏸ Conductor en pausa" };
+    chipEl.hidden = false;
+    chipEl.textContent = lookup(label, c.state) || "■ Conductor detenido";
+    chipEl.className = "chip conductor" + (c.state === "running" ? " ok" : c.state === "paused" ? "" : " warn");
+    const waiting = data.jobs.some((j) => j.stage === "awaiting-merge");
+    const stopped = c.state !== "running" && c.state !== "paused";
+    if (stopped && (data.stats.active > 0 || waiting)) {
+      banner.className = "strip stop";
+      // «Última vuelta» solo cuando hay dato: nada de «null».
+      banner.replaceChildren(...[
+        h("p", null, h("b", null, "El conductor está detenido: nadie va a detectar tus merges ni tomar trabajo nuevo. Arráncalo con atta work.")),
+        typeof c.last_pass_at === "string" ? h("p", { class: "meta" }, "Última vuelta: " + c.last_pass_at) : null
+      ].filter(Boolean));
+      banner.hidden = false;
+    } else if (c.state === "paused" && data.stats.active > 0) {
+      banner.className = "strip";
+      banner.replaceChildren(h("p", null, h("b", null, "⏸ El conductor está en pausa: los jobs en curso no avanzan hasta que lo reanudes.")));
+      banner.hidden = false;
+    } else { banner.hidden = true; banner.replaceChildren(); }
+  }
+
+  function renderWarnings() {
+    const el = $("warnings");
+    if (data.warnings.length) {
+      el.textContent = "Avisos: " + data.warnings.join(" · ");
+      el.hidden = false;
+    } else el.hidden = true;
+  }
+
+  const ago = () => Math.max(Math.round((Date.now() - lastOk) / 1000), 0);
+  let connShown = "";
+  // Estado de la conexión: visible en la cabecera y, si falla, en un aviso con «Reintentar».
+  function renderConn() {
+    const live = $("live"), strip = $("conn-strip"), msg = $("app-msg");
+    const state = document.hidden ? "hidden" : !lastOk && online ? "first" : online ? "ok" : lastOk ? "off" : "down";
+    if (state !== connShown) {
+      connShown = state;
+      $("retry").hidden = online;
+      strip.hidden = state !== "off";
+      msg.hidden = state !== "down";
+      if (state === "off") {
+        strip.replaceChildren(h("strong", null, "Sin conexión con el hormiguero."),
+          " Lo que ves es de hace ", h("span", { "data-ago": "" }, ""), "; tus respuestas no se envían hasta reconectar. ",
+          h("button", { class: "btn", type: "button", "data-act": "retry", "data-fid": "retry-s" }, "Reintentar"));
+      }
+      if (state === "down") {
+        msg.replaceChildren(h("strong", null, "No pude leer los jobs del hormiguero."), " Reintento cada 5 s. ",
+          h("button", { class: "btn", type: "button", "data-act": "retry", "data-fid": "retry-m" }, "Reintentar"));
+      }
+    }
+    live.className = "chip live" + (state === "ok" ? " ok" : state === "off" || state === "down" ? " warn" : "");
+    if (state === "hidden") live.textContent = "En pausa con la pestaña oculta";
+    else if (state === "first") live.textContent = "Buscando jobs…";
+    else if (state === "down") live.textContent = "⚠ Sin conexión";
+    else if (state === "off") live.textContent = "⚠ Sin conexión · datos de hace " + dur(ago());
+    else live.textContent = "● En vivo · hace " + dur(ago());
+    for (const n of strip.querySelectorAll("[data-ago]")) n.textContent = dur(ago());
+  }
+
   // --- datos ---------------------------------------------------------------------------------
 
   function render() {
     renderStats();
     renderConductor();
-    renderAlerts();
-    renderBoard();
+    renderView();
+    renderDetail();
     renderWarnings();
-    if (openId) renderDrawer(false);
   }
 
   async function poll() {
+    const was = online;
     try {
       const res = await fetch("/api/jobs", { cache: "no-store" });
       if (!res.ok) throw new Error(String(res.status));
       const text = await res.text();
       lastOk = Date.now();
+      online = true;
       if (text !== lastText) {
         const first = !data;
         lastText = text;
@@ -1013,21 +1306,17 @@
         if (first) {
           $("announce").textContent = data.jobs.length + " jobs en el hormiguero.";
           const m = /^#job=([0-9a-z-]+)$/.exec(location.hash);
-          if (m) openJob(m[1], null);
+          if (m && jobById(m[1])) selectJob(m[1], { focus: false });
         }
       }
+      if (!was) $("announce").textContent = "Conexión restablecida. Datos al día.";
     } catch (err) {
-      $("announce").textContent = "No pude leer los jobs. Reintento en 5 s.";
+      online = false;
+      if (was) $("announce").textContent = lastOk
+        ? "Sin conexión con el hormiguero. Los datos son de hace " + dur(ago()) + "."
+        : "No pude leer los jobs. Reintento en 5 s.";
     }
-    tick();
-  }
-
-  function tick() {
-    const live = $("live");
-    if (document.hidden) { live.textContent = "En pausa con la pestaña oculta"; return; }
-    if (!lastOk) { live.textContent = "Buscando jobs…"; return; }
-    const ago = Math.max(Math.round((Date.now() - lastOk) / 1000), 0);
-    live.textContent = "Actualizado hace " + ago + " s · cada 5 s";
+    renderConn();
   }
 
   function start() {
@@ -1039,25 +1328,52 @@
 
   // --- eventos -------------------------------------------------------------------------------
 
-  board.addEventListener("click", (e) => {
-    const c = e.target.closest(".card");
-    if (c) openJob(c.dataset.id, c);
-  });
-  $("alerts").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-open]");
-    if (b) openJob(b.dataset.open, b);
+  shell.addEventListener("click", (e) => {
+    const act = e.target.closest("[data-act]");
+    const item = e.target.closest(".row, .card");
+    const kb = e.detail === 0; // un clic de teclado (Enter o Espacio) lleva el foco al detalle
+    if (act && act.getAttribute("aria-disabled") !== "true") {
+      const id = act.getAttribute("data-id");
+      switch (act.getAttribute("data-act")) {
+        case "retry": poll(); return;
+        case "filter": filter = act.getAttribute("data-filter"); renderView(); return;
+        case "closed-toggle": closedOpen = !closedOpen; renderView(); return;
+        case "rail": railOpen = !railOpen; try { localStorage.setItem(RAIL_KEY, railOpen ? "open" : "closed"); } catch (err) { /* sin almacenamiento */ } renderView(); return;
+        case "mini": selectJob(id, { opener: act.getAttribute("data-fid"), reply: true }); return;
+        case "reply": selectJob(id, { opener: act.getAttribute("data-fid"), reply: true }); return;
+        case "read": {
+          if (id !== selId) selectJob(id, { opener: act.getAttribute("data-fid"), focus: false });
+          openReader(id, { trigger: act });
+          return;
+        }
+        case "back": closeDetail(); return;
+        case "close": closeDetail(); return;
+        default: break;
+      }
+    }
+    if (item) selectJob(item.dataset.id, { opener: item.getAttribute("data-fid"), focus: kb || view === "camino" || !wide.matches });
   });
   document.addEventListener("keydown", (e) => {
     if (reading) { readerKey(e); return; }
-    if (e.key === "Escape" && !drawer.hidden) closeDrawer();
+    if (e.key !== "Escape" || shell.dataset.detail !== "open") return;
+    // Con la lista y el detalle a la vez (Mesa ancha) no hay nada que cerrar; y escribiendo no se descarta nada.
+    if (view === "mesa" && wide.matches) return;
+    const ta = document.activeElement;
+    if (ta && ta.tagName === "TEXTAREA" && ta.value.trim()) return;
+    closeDetail();
   });
-  document.addEventListener("visibilitychange", () => { if (document.hidden) { stop(); tick(); } else start(); });
-  setInterval(tick, 1000);
+  for (const name of ["mesa", "camino"]) $("view-" + name).addEventListener("click", () => setView(name, true));
+  $("retry").addEventListener("click", () => poll());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { stop(); renderConn(); } else start(); });
+  // «Reintentar» del aviso de conexión y del mensaje de primera carga (los dos fuera de <main>).
+  for (const id of ["conn-strip", "app-msg"]) $(id).addEventListener("click", (e) => { if (e.target.closest('[data-act="retry"]')) poll(); });
+  setInterval(() => { if (!document.hidden) renderConn(); }, 1000);
 
   const themeBtn = $("theme");
   function setTheme(dark) {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     themeBtn.setAttribute("aria-pressed", String(dark));
+    themeBtn.textContent = dark ? "Tema claro" : "Tema oscuro";
   }
   let stored = null;
   try { stored = localStorage.getItem("atta-theme"); } catch (err) { stored = null; }
@@ -1068,5 +1384,11 @@
     try { localStorage.setItem("atta-theme", dark ? "dark" : "light"); } catch (err) { /* sin almacenamiento */ }
   });
 
-  if (!document.hidden) start(); else tick();
+  // Vista y riel recordados; el riel arranca plegado en pantallas estrechas.
+  let storedView = null, storedRail = null;
+  try { storedView = localStorage.getItem(VIEW_KEY); storedRail = localStorage.getItem(RAIL_KEY); } catch (err) { /* sin almacenamiento */ }
+  railOpen = storedRail ? storedRail === "open" : wide.matches;
+  setView(storedView === "camino" ? "camino" : "mesa", false);
+
+  if (!document.hidden) start(); else renderConn();
 })();

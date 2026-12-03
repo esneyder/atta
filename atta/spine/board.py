@@ -385,6 +385,8 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
     models = [{"stage": e.get("from"), "model": e["model"], "tier": _str(e.get("tier"))}
               for e in events if _str(e.get("model"))]
     tiers = [e["tier"] for e in events if _str(e.get("tier"))]
+    # Where a job that now waits on a person came from (the view puts it in that stage's lane).
+    entered = [_str(e.get("from")) for e in events if e.get("to") == stage and _str(e.get("from"))]
     decision = verdict(decision_text)
     cost = _number(raw.get("cost_usd"))
     surfaces = intake.get("surfaces")
@@ -398,6 +400,7 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
         "branch": _str(raw.get("branch")),
         "stage": stage,
         "stage_since": _str(raw.get("stage_since")),
+        "from_stage": entered[-1] if entered else None,
         "started": _str(raw.get("started")),
         "ended": _str(raw.get("ended")),
         "column": COLUMNS.get(stage, "intake"),
