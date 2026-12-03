@@ -2018,7 +2018,7 @@ Abre <http://127.0.0.1:8765/>.
 | `GET /api/jobs` | Todos los jobs con etapa, rondas, veredictos, tiempos y estadísticas globales; `jobs[].blocked` y `stats.blocked` son la espera por `BLOCKED-BY` por etapa (segundos), fuera de los tiempos |
 | `GET /api/jobs/<id>/files` | Artefactos `.md` del job con su primera línea y su `## Summary` |
 | `GET /api/jobs/<id>/file?path=<ruta>` | Contenido de un artefacto `.md` del job, como texto plano |
-| `POST /api/jobs/<id>/reply` | La única escritura: `{"text": "..."}` con el header `X-Atta-Token`; responde `{"ok": true, ...}` o `{"error": "..."}` en español (`400` cuerpo inválido, `403` token u origen, `404` job, `409` etapa, `413`, `415`, `502` si falla `gh`) |
+| `POST /api/jobs/<id>/reply` | La única escritura: `{"text": "..."}` con el header `X-Atta-Token`; responde `{"ok": true, ...}` o `{"error": "..."}` en español (`400` cuerpo inválido, `403` token u origen, `404` job, `409` etapa o un job sin la URL de su issue, `413`, `415`, `502` si falla `gh` o el issue que ve `gh` no es el del job) |
 
 ### Seguridad del dashboard
 

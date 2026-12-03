@@ -655,11 +655,16 @@ def _reply_needs_info(jobs: JobStore, jid: str, text: str) -> tuple[int, object]
     if number is None or number < 1:
         return 409, "El job no tiene un issue de GitHub donde publicar la respuesta."
     expected_url = _pr_url(job.get("issue_url"))
+    if not expected_url:
+        # gh resolves the repository from the server's directory: without the job's own issue
+        # URL there is no way to check the comment lands on the right repository.
+        return 409, ("El job no tiene la URL de su issue: responde directamente en GitHub y "
+                     "luego corre atta refresh.")
     try:
         operator = github.operator()
         data = github.view_issue(number)
         # gh resolves the repository from the server's directory: never post to another one.
-        if expected_url and data.get("url") != expected_url:
+        if data.get("url") != expected_url:
             return 502, "El issue de GitHub que ve gh no es el del job: no publiqué nada."
         author = github.login_of(data.get("author"))
         github.comment("issue", number, text)

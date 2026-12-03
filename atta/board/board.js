@@ -590,7 +590,9 @@
 
   const MD_LINE_MAX = 2000; // una línea más larga se muestra tal cual, sin formato (coste acotado)
   const MD_DEPTH_MAX = 6;
-  const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*(?=\S)([\s\S]+?)(?<=\S)\*\*|__(?=\S)([\s\S]+?)(?<=\S)__|\*(?=[^\s*])([\s\S]*?[^\s*])\*|(?<!\w)_(?=\S)([\s\S]+?)(?<=\S)_(?!\w)|\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/g;
+  // The code span takes the whole backtick run ((?<!`) ... (?!`)): without it an unclosed run
+  // backtracks over every start and length and freezes the page on hostile text.
+  const INLINE = /(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)|\*\*(?=\S)([\s\S]+?)(?<=\S)\*\*|__(?=\S)([\s\S]+?)(?<=\S)__|\*(?=[^\s*])([\s\S]*?[^\s*])\*|(?<!\w)_(?=\S)([\s\S]+?)(?<=\S)_(?!\w)|\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/g;
 
   function mdInline(parent, text, depth) {
     if (text.length > MD_LINE_MAX || depth > 3) { parent.appendChild(document.createTextNode(text)); return; }

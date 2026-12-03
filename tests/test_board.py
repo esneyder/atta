@@ -904,6 +904,23 @@ class IssueUrlAndReadOnlyTests(ServerMixin, unittest.TestCase):
 
 
 class BoardViewContractTests(unittest.TestCase):
+    def test_inline_code_regex_is_linear_on_unclosed_backticks(self):  # S5, L6 B1
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node no disponible")
+        line = next(l.strip() for l in self.read("board.js").splitlines()
+                    if l.strip().startswith("const INLINE = "))
+        script = (line + "\nconst t='x '+'`'.repeat(999)+'a'.repeat(999);"
+                  "const s=Date.now();for(let i=0;i<20;i++){const r=new RegExp(INLINE.source,'g');"
+                  "while(r.exec(t));}console.log(Date.now()-s);"
+                  "const m=new RegExp(INLINE.source,'g').exec('usa ``a`b`` y `c`');"
+                  "console.log(m[1]+'|'+m[2]);")
+        out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        elapsed, match = out.stdout.split()
+        self.assertLess(int(elapsed), 500)
+        self.assertEqual(match, "``|a`b")  # ordinary code spans still match
+
     """The JS/CSS are checked in a real browser by hand; these pin the strings and hooks the
     suite can see (S4-S7)."""
 
@@ -1100,6 +1117,18 @@ class ReplyTests(ServerMixin, TempDirMixin, unittest.TestCase):
         status, _, _ = self.post(ESCALATED)
         self.assertEqual(status, 502)
         self.assertNotIn("comments", self.gh())
+
+    def test_needs_info_without_a_verifiable_issue_url_does_not_post(self):  # S3, L6 A1
+        for bad in (None, "http://github.com/otro/repo/issues/36"):
+            with self.subTest(issue_url=bad):
+                self.needs_info()
+                path = self.jobs_dir / ESCALATED / "job.json"
+                job = json.loads(path.read_text(encoding="utf-8"))
+                job["issue_url"] = bad
+                path.write_text(json.dumps(job), encoding="utf-8")
+                status, _, _ = self.post(ESCALATED)
+                self.assertEqual(status, 409)
+                self.assertNotIn("comments", self.gh())
 
     def test_text_with_the_atta_marker_is_refused(self):
         self.needs_info()
