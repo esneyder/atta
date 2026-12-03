@@ -226,9 +226,9 @@ pausa de --interval segundos (60 por defecto, mínimo 10) y otra vuelta
   instalar paquetes y programas arbitrarios quedan fuera; se recomienda un usuario dedicado, un
   contenedor o una VM. Un
   agente que se cuelga lo detiene el límite de su etapa y `atta next` decide el reintento.
-- **Sin tope de costo**: Atta no mide ni limita el gasto del conductor. Cada persona controla el
-  costo y las cuotas de su cuenta por su lado; la telemetría existente (`events.jsonl`,
-  `atta summary`) sigue disponible para consultarlo.
+- **Sin tope de costo**: Atta no limita el gasto del conductor; cada persona controla las cuotas
+  de su cuenta. El costo que reporta cada corrida de `claude -p` se suma al job y se ve en el
+  hormiguero y en `atta status` (U6 de `docs/PLAN.md`).
 - **Registro**: `atta/jobs/.work/work.log`, una línea por acción con hora, job, acción y resultado.
 - **Parada**: la primera señal (Ctrl+C o SIGTERM) espera a los agentes en curso; la segunda sale ya.
 - **Arranque**: en primer plano (`atta work`) para la v1; como servicio del sistema en la

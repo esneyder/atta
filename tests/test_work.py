@@ -37,7 +37,7 @@ WAIT = {"action": "wait", "reason": "espera a una persona"}
 def ok_json(result="respuesta", **extra):
     data = {"type": "result", "subtype": "success", "is_error": False,
             "terminal_reason": "completed", "api_error_status": None, "result": result,
-            "total_cost_usd": 0.01, "permission_denials": []}
+            "total_cost_usd": None, "permission_denials": []}  # cost: set per test (U6)
     data.update(extra)
     return data
 
@@ -266,6 +266,33 @@ class IntegrityTests(WorkBase):
 
 
 class ScriptedTests(WorkBase):
+    # ------------------------------------------------------------ cost (U6)
+    def test_agent_cost_is_added_to_the_job(self):  # U6
+        jid = self.make_job(stage="build")
+        self.set_plan(default={"json": ok_json(total_cost_usd=0.25)})
+        self.once(Script(next=[nxt(SPAWN), nxt(WAIT)]))
+        self.assertEqual(self.store.load(jid)["cost_usd"], 0.25)
+
+    def test_group_costs_add_up_and_accumulate_across_runs(self):  # U6
+        jid = self.make_job(stage="review")
+        group = {"action": "spawn-group", "agents": [
+            {"agent": "atta-soldado", "model": "haiku", "prompt": "a"},
+            {"agent": "atta-refutador", "model": "haiku", "prompt": "b"}]}
+        self.set_plan(**{"atta-soldado": {"json": ok_json(total_cost_usd=0.1)},
+                         "atta-refutador": {"json": ok_json(total_cost_usd=0.2)}})
+        self.once(Script(next=[nxt(group), nxt(WAIT)]))
+        self.assertAlmostEqual(self.store.load(jid)["cost_usd"], 0.3)
+        self.once(Script(next=[nxt(dict(group, agents=[group["agents"][0]])), nxt(WAIT)]))
+        self.assertAlmostEqual(self.store.load(jid)["cost_usd"], 0.4)
+
+    def test_runs_without_a_cost_leave_the_job_cost_alone(self):  # U6
+        jid = self.make_job(stage="build")
+        before = self.job_bytes(jid)
+        self.set_plan(default={"json": ok_json(total_cost_usd=None)})
+        self.once(Script(next=[nxt(SPAWN), nxt(WAIT)]))
+        self.assertIsNone(self.store.load(jid)["cost_usd"])
+        self.assertEqual(self.job_bytes(jid), before)
+
     # ------------------------------------------------------------ queue
     def test_pass_is_marked_active_during_the_queue_phase(self):  # S5, L12 blocker 1
         seen = {}
@@ -928,12 +955,12 @@ class ScriptedTests(WorkBase):
         for text in ("--once", "--interval", "--pause", "--resume", "--status"):
             self.assertIn(text, out.getvalue())
 
-    def test_no_cost_cap_and_no_cost_flags(self):  # S6
+    def test_no_cost_cap_and_no_cost_flags(self):  # S6: no cap; U6 only records the reported cost
         argv = runner.build_argv("atta-cortadora", "haiku", "p")
         self.assertFalse([a for a in argv if "budget" in a or "cost" in a])
         source = Path(work.__file__).read_text(encoding="utf-8")
-        self.assertNotIn("cost_usd", source)
         self.assertNotIn("budget", source)
+        self.assertNotIn("max_cost", source)
 
     def test_other_commands_still_parse(self):  # S8: the other commands are untouched
         parser = cli.build_parser()
