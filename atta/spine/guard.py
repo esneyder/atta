@@ -154,7 +154,21 @@ Atta configuration commands (L29; F2.y S4, advisories S5)
   400 characters) for the human's terminal; a plain, exactly spelled command from the main
   session denied only by the reported mode also says which mode to use.
 
+Guard wiring and protected config in shell commands (subagents only)
+  A shell command of a subagent (`ctx.subagent`: `agent_id` set, or a headless `atta-*`
+  `agent_type`) is denied when its text names the guard wiring or the protected config: a path
+  component `.claude` (`.claude/settings.json`, `./.claude/agents`, `<root>/.claude`, `~/.claude`),
+  `atta/config.json` or `atta/checks.json`. The raw text is scanned, backslashes read as `/`, with
+  `str.lower()` on Windows and macOS like paths; so `cp`, `mv`, `sed -i`, `python -c`, heredocs
+  and `bash -c` payloads that name them are all caught, and so is a mere `cat .claude/x` (agents
+  read those files with the Read tool, which this rule does not touch). Not matched: a name that
+  is only part of a longer one (`.claudeignore`, `x.claude`, `atta/config.jsonl`). Names built at
+  run time (`'.cl'+'aude'`, `cd atta && sed -i x config.json`) are not seen: the conductor's
+  integrity check (work.py) is the backstop. The main session is not affected.
+
 Known limits (best effort, not detected)
+  - the guard is not a sandbox: network access, installing packages and arbitrary programs are
+    out of its reach;
   - writes by other programs: `cp`, `mv`, `sed -i`, `rm`, `install`, `git apply`, hard links;
   - other interpreters (`python -c`, `node -e`, `perl -e`, `ruby -e`) and scripts run from files
     (`bash deploy.sh`, `pwsh -File x.ps1`, `python x.py`, `make`): their content is not read;
@@ -483,6 +497,8 @@ def _evaluate(hook, root, explicit, environ) -> None:
     ctx = _Ctx(root, cfg, rules, base, environ,
                subagent=headless_atta or (isinstance(agent_id, str) and bool(agent_id.strip())))
     ctx.command = _shown_command(command)
+    if ctx.subagent and _names_wiring(command):
+        raise Deny(WIRING_DENY)
     ctx.cwd_known = cwd is not None
     # S4: `ask` only for a person at an interactive prompt: main session (agent_id absent or
     # blank; any other value fails closed) running a single plain Atta invocation.
@@ -501,6 +517,17 @@ def _evaluate(hook, root, explicit, environ) -> None:
                              "\"acceptEdits\" en .claude/settings.local.json del proyecto).")
 
     check_command(command, ctx, powershell=tool == "PowerShell")
+
+
+WIRING_DENY = ("Un subagente no puede nombrar la configuración del guard ni la de Atta en un "
+               "comando (.claude/, atta/config.json, atta/checks.json). Si necesitas leerla, usa "
+               "la herramienta Read; si hay que cambiarla, lo hace una persona.")
+# A path component `.claude`, or `atta/config.json` / `atta/checks.json`, not part of a longer name.
+_WIRING = re.compile(r"(?<![\w.\-])(?:\.claude|atta/+(?:\./+)*(?:config|checks)\.json)(?![\w.\-])")
+
+
+def _names_wiring(command: str) -> bool:
+    return bool(_WIRING.search(_key(command.replace("\\", "/"))))
 
 
 def resolve_root(start, *, explicit=None, environ=None) -> Path:

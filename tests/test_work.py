@@ -132,6 +132,115 @@ class WorkBase(TempDirMixin, unittest.TestCase):
         return (self.jobs_dir / ".work" / "work.log").read_text(encoding="utf-8")
 
 
+class IntegrityTests(WorkBase):
+    """The conductor stops when the guard wiring (.claude/settings.json, .claude/agents/*,
+    atta/config.json) changes while it runs."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / ".claude" / "agents").mkdir(parents=True)
+        self.settings = self.root / ".claude" / "settings.json"
+        self.agent = self.root / ".claude" / "agents" / "atta-cortadora.md"
+        self.settings.write_text("{}", encoding="utf-8")
+        self.agent.write_text("---\ntools: Read\n---\n", encoding="utf-8")
+        self.write_config(concurrency=2)
+        self.set_plan(default={"json": ok_json()})
+
+    def tamper_before_next(self, path, text="changed"):
+        def go(rest):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            return nxt(SPAWN)
+        return go
+
+    def assertTripped(self, out, *paths):
+        self.assertIn("La configuración del guard cambió durante el trabajo de un agente (", out)
+        for path in paths:
+            self.assertIn(path, out)
+        self.assertIn("): detengo el job. Revisa el cambio y reinicia atta work.", out)
+
+    def test_unchanged_wiring_runs_normally(self):
+        self.make_job()
+        out = self.once(Script(next=[nxt(SPAWN), nxt(WAIT)]))
+        self.assertEqual(len(self.claude_calls()), 1)
+        self.assertNotIn("configuración del guard", out)
+
+    def test_change_before_a_spawn_stops_the_job_and_launches_nothing(self):
+        self.make_job()
+        script = Script(next=[self.tamper_before_next(self.settings)])
+        out = self.once(script)
+        self.assertTripped(out, ".claude/settings.json")
+        self.assertNotIn("atta/config.json", out)
+        self.assertEqual(self.claude_calls(), [])
+        self.assertIn(f"{JID} detenido La configuración del guard cambió", self.log_text())
+        self.assertEqual(len(script.of("next")), 1)
+
+    def test_change_made_by_the_agent_stops_the_job_after_its_run(self):
+        self.make_job()
+        real = runner.run_agent
+
+        def tamper(root, *a, **kw):
+            result = real(root, *a, **kw)
+            (self.root / "atta" / "config.json").write_text('{"concurrency": 9}',
+                                                             encoding="utf-8")
+            return result
+
+        script = Script(next=[nxt(SPAWN), nxt(WAIT)])
+        with mock.patch.object(runner, "run_agent", tamper):
+            out = self.once(script)
+        self.assertTripped(out, "atta/config.json")
+        self.assertEqual(len(script.of("next")), 1)
+
+    def test_change_to_an_agent_file_or_a_new_agent_is_caught(self):
+        for n, target in enumerate((self.agent, self.agent.with_name("atta-nueva.md"))):
+            with self.subTest(target=target.name):
+                self.make_job(20 + n, f"Tarea {n}")
+                out = self.once(Script(next=[self.tamper_before_next(target)]))
+                self.assertTripped(out, f".claude/agents/{target.name}")
+
+    def test_once_tripped_no_job_launches_agents_until_restart(self):
+        self.make_job()
+        self.make_job(13, "Otra tarea")
+        conductor = work.Conductor(self.root, self.store)
+        script = Script(next=[self.tamper_before_next(self.settings), nxt(SPAWN)])
+        with mock.patch.object(work, "run_spine", script):
+            summary = conductor.run_pass()
+            self.assertEqual(self.claude_calls(), [])
+            self.assertEqual(len(summary), 2)
+            for outcome in summary.values():
+                self.assertTripped(outcome, ".claude/settings.json")
+            conductor.stopped.clear()
+            conductor.run_pass()                  # same conductor: still nothing launched
+            self.assertEqual(self.claude_calls(), [])
+        restarted = work.Conductor(self.root, self.store)   # baseline = the new content
+        with mock.patch.object(work, "run_spine", Script(next=[nxt(SPAWN), nxt(WAIT)])):
+            restarted.run_pass()
+        self.assertEqual(len(self.claude_calls()), 1)
+
+    def test_missing_files_count_consistently(self):
+        self.settings.unlink()
+        self.agent.unlink()
+        self.make_job()
+        self.once(Script(next=[nxt(SPAWN), nxt(WAIT)]))
+        self.assertEqual(len(self.claude_calls()), 1)
+        self.make_job(13, "Otra tarea")
+        out = self.once(Script(next=[self.tamper_before_next(self.settings, "{}")]))
+        self.assertTripped(out, ".claude/settings.json")
+
+    def test_deleting_a_watched_file_is_a_change(self):
+        self.make_job()
+        script = Script(next=[lambda rest: (self.agent.unlink(), nxt(SPAWN))[1]])
+        out = self.once(script)
+        self.assertTripped(out, ".claude/agents/atta-cortadora.md")
+
+    def test_other_files_do_not_trip_it(self):
+        self.make_job()
+        script = Script(next=[self.tamper_before_next(self.root / "atta" / "checks.json"),
+                              nxt(WAIT)])
+        out = self.once(script)
+        self.assertNotIn("configuración del guard", out)
+
+
 class ScriptedTests(WorkBase):
     # ------------------------------------------------------------ queue
     def test_pass_is_marked_active_during_the_queue_phase(self):  # S5, L12 blocker 1
