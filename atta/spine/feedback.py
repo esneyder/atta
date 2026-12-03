@@ -27,6 +27,8 @@ from .lock import job_lock
 
 OK, REFUSED = 0, 2
 TARGET = "build"
+# Per-job lock dir that serialises whole submissions (see `submit`).
+GATE_DIR = ".feedback"
 ACCEPTS = ("needs-human",)
 _FILE = re.compile(r"feedback-([0-9]+)\.md\Z")
 
@@ -100,21 +102,34 @@ def submit(jobs, jid: str, text: str) -> tuple[Path, str, dict]:
     stage, nothing written), and lets LockTimeout, machine.Refused and StoreError through."""
     job_dir = jobs.job_dir(jid)
     with job_lock(job_dir):
-        job = jobs.load(jid)
-        stage = job["stage"]
-        if stage not in ACCEPTS:
-            note = _INSTEAD.get(stage)
-            raise NotWaiting(note.format(jid=jid) if note else
-                             f"El job {jid} está en {stage}: no espera feedback de una persona "
-                             "(solo needs-human).")
-        machine.check(job, TARGET)
-        path = write_next(job_dir, text)
-    try:
-        new = machine.advance(jobs, jid, TARGET)
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
+        _waiting(jobs.load(jid), jid)  # refuse early: a wrong stage leaves the job dir untouched
+    # One submission at a time per job, from check to advance: the job lock is released before
+    # `machine.advance` (it takes it again), so without this gate two concurrent answers could
+    # both pass the stage check and race on which one moves the job.
+    gate = job_dir / GATE_DIR
+    gate.mkdir(exist_ok=True)
+    with job_lock(gate):
+        with job_lock(job_dir):
+            job = jobs.load(jid)
+            stage = _waiting(job, jid)
+            machine.check(job, TARGET)
+            path = write_next(job_dir, text)
+        try:
+            new = machine.advance(jobs, jid, TARGET)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
     return path, stage, new
+
+
+def _waiting(job, jid) -> str:
+    stage = job["stage"]
+    if stage not in ACCEPTS:
+        note = _INSTEAD.get(stage)
+        raise NotWaiting(note.format(jid=jid) if note else
+                         f"El job {jid} está en {stage}: no espera feedback de una persona "
+                         "(solo needs-human).")
+    return stage
 
 
 def cmd_feedback(args, cfg, jobs) -> int:
