@@ -70,16 +70,31 @@ def stop(p):
         pass
 
 
-def wait_http(url, timeout=20):
+# Loopback only: never through a proxy from the environment or the system settings.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def wait_http(url, timeout=60, proc=None):
+    """True once `url` answers 200; False on timeout or when `proc` exits first (CI runners can be
+    slow to start a process, so the budget is generous)."""
     end = time.time() + timeout
     while time.time() < end:
+        if proc is not None and proc.poll() is not None:
+            return False
         try:
-            with urllib.request.urlopen(url, timeout=2) as r:
+            with _DIRECT.open(url, timeout=2) as r:
                 if r.status == 200:
                     return True
         except OSError:
-            time.sleep(0.1)
+            time.sleep(0.2)
     return False
+
+
+def _tail(path, limit=2000):
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")[-limit:]
+    except OSError:
+        return ""
 
 
 CHROME = find_chrome()
@@ -106,7 +121,8 @@ class BoardBrowserTest(unittest.TestCase):
             srv = subprocess.Popen(
                 [sys.executable, str(REPO / "atta/bin/board.py"), "--jobs-dir", str(jobs),
                  "--port", str(sport), "--quiet"],
-                cwd=str(REPO), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                cwd=str(REPO), env=env, stdout=subprocess.DEVNULL,
+                stderr=open(scratch / "board.err", "w", encoding="utf-8"))
             cls.procs.append(srv)
             args = [CHROME, "--headless=new", f"--remote-debugging-port={cport}",
                     f"--user-data-dir={scratch / 'chrome'}", "--no-first-run",
@@ -114,8 +130,9 @@ class BoardBrowserTest(unittest.TestCase):
             if hasattr(os, "geteuid") and os.geteuid() == 0:
                 args.insert(1, "--no-sandbox")
             cls.procs.append(subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-            if not wait_http(f"http://127.0.0.1:{sport}/api/jobs"):
-                raise RuntimeError("board server did not start")
+            if not wait_http(f"http://127.0.0.1:{sport}/api/jobs", proc=srv):
+                raise RuntimeError(f"board server did not start (exit {srv.poll()}): "
+                                   + _tail(scratch / "board.err"))
             if not wait_http(f"http://127.0.0.1:{cport}/json/version"):
                 raise RuntimeError("Chrome did not expose its debugging port")
             node_env = dict(os.environ, ATTA_URL=f"http://127.0.0.1:{sport}/",
