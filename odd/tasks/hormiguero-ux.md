@@ -15,12 +15,13 @@ Rama: `feat/hormiguero-ux` (desde `develop`). PR contra `develop`.
 
 | ID | Specs | Tarea | Estado | Commit |
 |---|---|---|---|---|
-| T1 | S2 | Sincronizar el sistema de diseño | pendiente | |
-| T2 | S3 | Auditoría del hormiguero en Chrome | pendiente | |
-| T3 | S4 | Direcciones en `design/hormiguero-v2/` | pendiente | |
-| T4 | S5 | Implementar la dirección elegida + pruebas de navegador | pendiente (espera la elección del usuario) | |
+| T1 | S2 | Sincronizar el sistema de diseño | hecho | 2f97ef9 |
+| T2 | S3 | Auditoría del hormiguero en Chrome | hecho (28 hallazgos) | 2f97ef9 |
+| T3 | S4 | Direcciones en `design/hormiguero-v2/` | hecho (L2, L3: elegidas B + C) | 4197845 |
+| T4 | S5 | Implementar dos vistas (Mesa = B, Camino = C) con detalle, Responder y lector compartidos + pruebas de navegador (L3) | en curso | |
 
 ## Log
 
 - **L1** (usuario) S1 citado arriba; sobre el plan de U5 (sincronizar, auditar, 2-3 direcciones, implementar la elegida): «si dale» y «Sí, sincronizar y seguir». `gentle_design list`: existe `design/hormiguero/` (01 camino de hormigas, 02 mesa de operación, 03 mapa de la colonia, 04 terminal); `design/system.md` desactualizado respecto de `atta/board/board.css`. PR #57 (✕ del panel) mergeado.
 - **L2** (T3, S4) Diseño `design/hormiguero-v2/` (`design.json`, feature `odd/tasks/hormiguero-ux.md`), tres direcciones de 1440×900 con adaptación propia a 1024×768 y 390×844, tema claro/oscuro y estados de demostración (conductor, servidor caído): `01-bandeja-primero.html` (A · Bandeja primero: lo que te necesita arriba con acción en la fila, camino debajo), `02-mesa-dividida.html` (B · Mesa dividida: lista densa + panel de detalle permanente con Responder), `03-camino-enfocado.html` (C · Camino enfocado: carriles, riel plegable y lector de altura completa). Cada una resuelve los hallazgos de `audit.md` anotados en su `tradeoff`. Pendiente: que el usuario elija una (T4); al entregarla se registrará aquí la elegida y que las otras son alternativas.
+- **L3** (usuario) Sobre las direcciones de `design/hormiguero-v2/`: «esta genial ese diseno. [...] me gustan la B y C». Sobre qué sumar de C a la base B (lector de altura completa, vista «Camino» alternativa, riel de atención plegable): «me gusta todo. podemos tener las dos vistas ?». Siguiente paso: «Implementar directamente». Decisión: el hormiguero tiene **dos vistas** que se alternan y comparten el mismo detalle: **Mesa** (B: lista densa agrupada «Te necesitan / En el camino / Cerrados», filtros por etapa con conteo, panel de detalle fijo con Responder) y **Camino** (C: 7 carriles por etapa con riel de atención plegable); el **lector de altura completa** de C (pestañas Lectura, Línea de tiempo, Modelos y costo) es el modo de lectura de ambas. Capturas de las tres direcciones en `/Users/esneyder/Downloads/Atta disenos`. Corrección de contenido: ningún ejemplo debe hablar de «presupuesto» o tope de costo (Atta no tiene tope).
