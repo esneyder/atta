@@ -12,36 +12,53 @@
 <script src="board.js" defer></script>
 </head>
 <body>
-<a class="skip" href="#board">Saltar al camino de hormigas</a>
-<header class="top">
+<a class="skip" href="#board">Saltar a los jobs</a>
+<header class="top" id="top">
   <img class="logo logo-claro" src="atta-logo.svg" alt="Atta" width="96" height="38">
   <img class="logo logo-oscuro" src="atta-logo-oscuro.svg" alt="Atta" width="96" height="38">
   <div class="ctx">
     <h1>El hormiguero</h1>
     <span class="meta">Integra en <code id="branch">develop</code> · responde a la colonia</span>
   </div>
-  <div class="spacer"></div>
-  <span class="chip conductor" id="conductor-chip" hidden></span>
-  <span class="meta live" id="live">Buscando jobs…</span>
-  <button class="btn" id="theme" type="button" aria-pressed="false">Tema oscuro</button>
+  <div class="hd-ctl">
+    <div class="projects" id="projects" hidden></div>
+    <div class="vswitch" role="group" aria-label="Vista del hormiguero">
+      <button class="btn" id="view-mesa" type="button" data-view="mesa" aria-pressed="true">Mesa</button>
+      <button class="btn" id="view-camino" type="button" data-view="camino" aria-pressed="false">Camino</button>
+    </div>
+    <span class="chip conductor" id="conductor-chip" hidden></span>
+    <span class="chip live" id="live">Buscando jobs…</span>
+    <button class="btn" id="retry" type="button" hidden>Reintentar</button>
+    <button class="btn theme-btn" id="theme" type="button" aria-pressed="false">Tema oscuro</button>
+  </div>
 </header>
 <p class="sr" role="status" id="announce"></p>
 
+<div id="strips">
+  <div class="strip stop" id="conductor-banner" role="region" aria-label="Estado del conductor" hidden></div>
+  <div class="strip warn" id="conn-strip" role="group" aria-label="Estado de la conexión" hidden></div>
+</div>
 <section class="stats" aria-label="Cifras de la colonia">
   <div class="stat"><span class="meta">Jobs activos</span><b><span id="s-active">—</span> <span class="meta" id="s-human"></span></b></div>
   <div class="stat"><span class="meta">Merge rate</span><b><span id="s-rate">—</span> <span class="meta" id="s-closed"></span></b></div>
   <div class="stat"><span class="meta">Costo total</span><b class="mono" id="s-cost">—</b></div>
-  <div class="stat"><span class="meta">p50 por etapa</span><ul class="p50" id="s-p50"></ul></div>
+  <details class="stat p50d"><summary class="meta">p50 por etapa</summary><ul class="p50" id="s-p50"></ul></details>
 </section>
 
-<div id="alerts"></div>
-<div class="banner" id="conductor-banner" role="region" aria-label="Estado del conductor" hidden></div>
-<p class="meta swipe">Desliza para recorrer las 7 columnas →</p>
-<main class="board" id="board" tabindex="-1" aria-label="Camino de hormigas: jobs por etapa"></main>
+<p class="app-msg" id="app-msg" role="status" hidden></p>
+<main class="shell" id="board" data-view="mesa" data-detail="closed" tabindex="-1" aria-label="Jobs del hormiguero">
+  <div class="view v-mesa" id="v-mesa">
+    <nav class="stagebar" id="stagebar" aria-label="Filtrar por etapa"></nav>
+    <section class="list" id="list" aria-labelledby="list-h"><h2 class="sr" id="list-h">Jobs</h2><div id="list-in"></div></section>
+  </div>
+  <div class="view v-camino" id="v-camino" data-rail="open" hidden>
+    <aside class="rail" id="rail" aria-label="Lo que te necesita"></aside>
+    <section class="lanes" id="lanes" aria-labelledby="lanes-h"><h2 class="lanes-h" id="lanes-h">Camino de hormigas</h2><div id="lanes-in"></div></section>
+  </div>
+  <section class="detail" id="detail" aria-label="Detalle del job"></section>
+</main>
 <p class="warnings meta" id="warnings" hidden></p>
 
-<div class="d-handle" id="d-handle" role="separator" aria-orientation="vertical" aria-label="Ajustar el ancho del panel (flechas izquierda y derecha)" tabindex="0" hidden></div>
-<aside class="drawer" id="drawer" role="dialog" aria-modal="false" aria-labelledby="d-title" hidden></aside>
 <div class="reader-backdrop" id="reader" hidden></div>
 </body>
 </html>

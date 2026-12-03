@@ -2103,8 +2103,26 @@ atta-board --jobs-dir tests/fixtures/jobs    # jobs de ejemplo, desde un checkou
 
 Abre <http://127.0.0.1:8765/>.
 
-- **Responder a la colonia**: cuando un job espera a una persona, la cabecera fija de su detalle
-  muestra la pregunta de la colonia y un cuadro «Responder» con el botón «Enviar»:
+- **Dos vistas** que se alternan con «Mesa | Camino» en la cabecera (se recuerda la elegida; por
+  defecto, Mesa) y comparten los mismos datos, el job seleccionado, el detalle, el cuadro
+  «Responder» y el lector:
+  - **Mesa**: lista densa agrupada en «Te necesitan» (`needs-human`, `needs-info` «te pregunta»,
+    `awaiting-merge` «te toca mergear» y los jobs que el conductor detuvo), «En el camino» y
+    «Cerrados» (plegado), con filtros por etapa y su conteo. Con 1100 px o más el detalle queda fijo
+    a la derecha; con menos, lista y detalle son dos pantallas («Volver a la lista»).
+  - **Camino**: 7 carriles por etapa con tarjetas y un riel «Te necesitan» (Responder / Leer) que se
+    pliega a 64 px con el conteo y atajos `#n`. Elegir una tarjeta abre el detalle (✕ para cerrar).
+  - **Lector de altura completa** («Leer», o «Ver completo» en un artefacto): pestañas Lectura
+    (Markdown seguro, con anterior/siguiente, selector de archivo y texto plano), Línea de tiempo (por
+    etapa y ronda, con el rol de cada artefacto) y Modelos y costo (modelo por etapa y costo del
+    job). Esc lo cierra.
+- **Estado de la colonia y de la conexión**: chip del conductor (en marcha / en pausa / detenido) y
+  aviso cuando está detenido o en pausa. Si `/api/jobs` falla se ve «Sin conexión · datos de hace N s»
+  con «Reintentar»; lo que escribes en «Responder» sin conexión queda como borrador y no se envía.
+  Cada fila o tarjeta muestra «sin avance» y la nota del conductor («Detenido por el conductor: …»,
+  «El guard negó un comando: …»).
+- **Responder a la colonia**: cuando un job espera a una persona, su detalle muestra la pregunta de
+  la colonia y un cuadro «Responder» con el botón «Enviar»:
   - `needs-human`: la pregunta sale del último artefacto que escaló (el `## Summary` de
     `decision.md`, el aviso de tiempo agotado o el `build.md` con `STATUS: BLOCKED`). Tu texto se
     guarda como `atta feedback` (`feedback-<k>.md`) y el job vuelve a `build`; el conductor lo toma
@@ -2117,12 +2135,13 @@ Abre <http://127.0.0.1:8765/>.
   - En cualquier otra etapa no hay cuadro y el servidor responde `409`. Si algo falla (por ejemplo
     `gh`), muestra el mensaje y puedes reintentar; el texto no se pierde. El cuadro conserva lo que
     escribes aunque la página se actualice.
-- **Camino de hormigas**: un tablero kanban por etapa. La hormiga camina en la columna donde hay
-  trabajo corriendo.
+- **Camino de hormigas**: la hormiga camina en el carril donde hay trabajo corriendo. Un job que
+  espera a una persona queda en el carril de la etapa que lo escaló (`from_stage`); `awaiting-merge`,
+  en la Reina.
 - **Estados**: en curso ◐ (ocre chicamocha), aprobado ✓ (verde hoja), te necesita ⚑ (rojizo culona).
   Siempre con ícono y palabra, nunca solo color.
-- **Detalle del job**: clic en una tarjeta (o `#job=<id>` en la URL) muestra rondas, veredictos,
-  modelos, tiempo por etapa, costo y los artefactos con su `## Summary`.
+- **Detalle del job**: clic en una fila o tarjeta (o `#job=<id>` en la URL) muestra rondas,
+  veredictos, modelos, tiempo por etapa, costo y los artefactos con su `## Summary`.
 - **Estadísticas**: jobs activos, los que te necesitan, tasa de merge, costo total y mediana de
   tiempo por etapa. Junto a la mediana de una etapa, «· bloqueado X» es la mediana de la espera
   por `BLOCKED-BY` entre los jobs que esperaron en esa etapa (F4.x); el detalle del job también
@@ -2134,7 +2153,7 @@ Abre <http://127.0.0.1:8765/>.
 
 | Ruta | Devuelve |
 |---|---|
-| `GET /api/jobs` | Todos los jobs con etapa, rondas, veredictos, tiempos y estadísticas globales; `jobs[].blocked` y `stats.blocked` son la espera por `BLOCKED-BY` por etapa (segundos), fuera de los tiempos |
+| `GET /api/jobs` | Todos los jobs con etapa (`from_stage`: la etapa de la que vienen, o `null`), rondas, veredictos, tiempos y estadísticas globales; `jobs[].blocked` y `stats.blocked` son la espera por `BLOCKED-BY` por etapa (segundos), fuera de los tiempos |
 | `GET /api/jobs/<id>/files` | Artefactos `.md` del job con su primera línea y su `## Summary` |
 | `GET /api/jobs/<id>/file?path=<ruta>` | Contenido de un artefacto `.md` del job, como texto plano |
 | `POST /api/jobs/<id>/reply` | La única escritura: `{"text": "..."}` con el header `X-Atta-Token`; responde `{"ok": true, ...}` o `{"error": "..."}` en español (`400` cuerpo inválido, `403` token u origen, `404` job, `409` etapa o un job sin la URL de su issue, `413`, `415`, `502` si falla `gh` o el issue que ve `gh` no es el del job) |

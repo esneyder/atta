@@ -174,6 +174,12 @@ class BoardApiTests(ServerMixin, unittest.TestCase):
         self.assertEqual(j["models"][-1], {"stage": "build", "model": "anthropic/claude-sonnet-4.5",
                                            "tier": "T2"})
 
+    def test_from_stage_is_the_stage_a_job_came_from(self):  # T4: the view files it in that lane
+        by_id = self.jobs()[1]
+        self.assertEqual(by_id[ESCALATED]["from_stage"], "approve")  # approve -> needs-human
+        self.assertEqual(by_id[IN_REVIEW]["from_stage"], "gate")     # gate -> review
+        self.assertEqual(by_id[MERGED]["from_stage"], "merging")     # merging -> merged
+
     def test_global_stats(self):
         stats = self.jobs()[0]["stats"]
         self.assertEqual(stats["active"], 2)
@@ -717,8 +723,8 @@ class StalledBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
         j = self.by_id()[IN_REVIEW]
         self.assertNotIn("stall", j)
         self.assertEqual(list(j), [
-            "id", "issue", "title", "pr", "pr_url", "issue_url", "branch", "stage", "stage_since", "started",
-            "ended", "column", "state", "risk", "surfaces", "intake_decision", "decision",
+            "id", "issue", "title", "pr", "pr_url", "issue_url", "branch", "stage", "stage_since",
+            "from_stage", "started", "ended", "column", "state", "risk", "surfaces", "intake_decision", "decision",
             "human_reason", "counters", "round", "rounds", "latest", "durations", "blocked",
             "elapsed_s", "cost_usd", "tier", "models", "warnings"])
 
@@ -729,8 +735,11 @@ class StalledBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
 
     def test_board_js_and_css_show_the_marker(self):
         js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
-        self.assertEqual(js.count("j.stall.message"), 4)  # card, drawer box and the sticky header «sin avance» chip title
-        self.assertEqual(js.count('"⚠ " + j.stall.message'), 2)
+        # One chip for rows and cards («⚠ sin avance», the message as its title) and the full
+        # message in the detail box (the Mesa/Camino redesign replaced the card and drawer copies).
+        self.assertEqual(js.count("j.stall.message"), 2)
+        self.assertIn('title: j.stall.message }, "⚠ sin avance")', js)
+        self.assertEqual(js.count('"⚠ " + j.stall.message'), 1)
         css = (BOARD_DIR / "board.css").read_text(encoding="utf-8")
         self.assertIn(".stall {", css)
 
@@ -1033,9 +1042,13 @@ class BoardViewContractTests(unittest.TestCase):
 
     def test_page_hooks(self):
         html = self.read("index.html")
-        for hook in ('id="d-handle"', 'id="reader"', 'id="conductor-banner"',
-                     'id="conductor-chip"'):
+        # The resizable drawer (d-handle) became the fixed detail pane; the view switch, the
+        # connection state and the two views are the new hooks.
+        for hook in ('id="reader"', 'id="conductor-banner"', 'id="conductor-chip"',
+                     'id="view-mesa"', 'id="view-camino"', 'id="detail"', 'id="v-mesa"',
+                     'id="v-camino"', 'id="conn-strip"', 'id="retry"', 'id="projects"'):
             self.assertIn(hook, html)
+        self.assertNotIn('id="d-handle"', html)
         self.assertIn('data-slot": "reply"', self.read("board.js"))
 
     def test_drawer_list_has_no_inner_scroll_box(self):

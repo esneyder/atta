@@ -1,0 +1,28 @@
+{
+  "title": "Hormiguero v2",
+  "brief": "Rediseño del hormiguero (tablero de la colonia de agentes de Atta) para una sola persona que sigue el pipeline y responde cuando la colonia la necesita. Resuelve los hallazgos de design/hormiguero-v2/audit.md: el tablero ya no se queda sin altura, lo que te necesita tiene un lugar acotado, el estado del servidor y del conductor se ve, y el móvil tiene su propio patrón. Prepara un filtro de proyecto para el tablero único de U2.",
+  "feature": "odd/tasks/hormiguero-ux.md",
+  "artboards": [
+    {
+      "file": "01-bandeja-primero.html",
+      "title": "A · Bandeja primero",
+      "tradeoff": "Lo que te necesita (incluye needs-info, merge y detenidos) sube a una bandeja compacta con acción en la fila: Responder en línea o Abrir PR, con tope de altura y scroll propio; el camino de 7 columnas queda debajo con cabeceras fijas y el detalle entra en un panel que empuja en vez de tapar. Resuelve H-01, H-03, H-04, H-05, H-06, H-07, M-08, M-10, M-14, M-15, M-16, M-17, M-18, B-19, B-25, B-26 y parte de H-02 (a 390 px la bandeja va primero y el camino pasa a pestañas por etapa). Cede: el panorama del pipeline pierde altura frente a la bandeja (≈470 de 900 px a 1440; a 1024 las columnas se estrechan y el detalle ocupa toda la pantalla), y con muchos pendientes la bandeja hace scroll interno.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "02-mesa-dividida.html",
+      "title": "B · Mesa dividida",
+      "tradeoff": "Lista densa a la izquierda (te necesitan, en el camino, cerrados) y panel de detalle permanente a la derecha, sin cajón superpuesto; el cuadro Responder vive en el cuerpo del panel (no en una cabecera fija), con la pregunta una sola vez, y las etapas son filtros con conteo. Resuelve H-01, H-02, H-03, H-04, H-05, H-06, H-07, M-08, M-09, M-10, M-11, M-12, M-13, M-14, M-15, M-16, M-17, M-18, B-20, B-21, B-22 y encaja el filtro por proyecto. Cede: se pierde la lectura espacial del camino (no hay columnas; la etapa es un dato por fila y un filtro), es el más cercano a una bandeja de correo y comparar muchas etapas a la vez cuesta más; a 390 px lista y detalle son dos pantallas con «Volver a la lista».",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "03-camino-enfocado.html",
+      "title": "C · Camino enfocado",
+      "tradeoff": "El camino se vuelve siete carriles horizontales que fluyen en cualquier ancho; lo que te necesita vive en un riel plegable a 64 px (con conteo y atajos #n) y la lectura de artefactos Markdown ocupa una columna de altura completa con pestañas de lectura, línea de tiempo y modelos y costo. Resuelve H-01, H-02, H-03, H-04, H-05, H-07, M-08, M-09, M-10, M-13, M-14, M-17, M-18, B-21, B-22; el conductor detenido se ve en el chip y en una franja de una línea. Cede: menos tarjetas visibles a la vez que en columnas, hay más scroll vertical en el centro con el lector abierto, y el cuadro Responder se separa del detalle porque vive en el riel; a 390 px el riel pasa a una barra superior y la lectura ocupa toda la pantalla.",
+      "width": 1440,
+      "height": 900
+    }
+  ]
+}
