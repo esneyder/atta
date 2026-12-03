@@ -1,0 +1,146 @@
+"""`atta feedback <job> <texto>`: the human's answer to a job that waits for a person (S2).
+
+It does what `/atta <text>` used to make the LLM do by hand: write the text, unchanged, to
+`atta/jobs/<job>/feedback-<k>.md` (k = next free number, 1, 2, …) and move the job to `build`
+like `atta advance <job> build`. Only `needs-human` takes feedback: `needs-info` waits for the
+issue author (answer on the issue) and `awaiting-merge` waits for the PR review/merge.
+
+The text is stored byte for byte: no newline is added or removed (a heredoc on stdin already
+ends with one). The text is read as UTF-8; anything else is refused.
+
+Ordering: the number is taken and the file created exclusively under the job lock, after the
+stage check; the lock is released and `machine.advance` runs (it takes the same lock, which is
+not re-entrant). If the advance is refused or fails, the file this call created is removed, so
+a failed feedback never leaves a `feedback-<k>.md` for a job that did not move. Two concurrent
+calls never share a `k`; the second one then finds the job already in `build` and is refused.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+from . import machine
+from .ids import sanitize_id
+from .lock import job_lock
+
+OK, REFUSED = 0, 2
+TARGET = "build"
+ACCEPTS = ("needs-human",)
+_FILE = re.compile(r"feedback-([0-9]+)\.md\Z")
+
+_INSTEAD = {
+    "needs-info": "El job {jid} espera a quien abrió el issue: responde en el issue de GitHub "
+                  "y luego corre `atta refresh {jid}`.",
+    "awaiting-merge": "El job {jid} espera que una persona revise y mergee el PR; "
+                      "`atta feedback` no aplica en awaiting-merge.",
+}
+
+
+def _refuse(message: str):
+    from .cli import Refusal
+    return Refusal(message)
+
+
+def _read_text(args) -> str:
+    if args.from_file is not None:
+        if args.texto:
+            raise _refuse("Usa el texto o --from-file, no los dos.")
+        path = Path(args.from_file)
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            raise _refuse(f"No se pudo leer {path}: {exc.strerror or exc}.") from exc
+    elif args.texto == ["-"]:
+        stream = sys.stdin
+        raw = stream.buffer.read() if hasattr(stream, "buffer") else stream.read().encode("utf-8")
+    elif args.texto:
+        raw = " ".join(args.texto).encode("utf-8")
+    else:
+        raise _refuse("Falta el texto: pásalo como argumento, con `-` (stdin) o con --from-file.")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _refuse("El texto no es UTF-8 válido.") from None
+    if not text.strip():
+        raise _refuse("El texto está vacío: no hay nada que registrar.")
+    return text
+
+
+def _next_free(job_dir: Path) -> int:
+    used = [int(m.group(1)) for p in job_dir.glob("feedback-*.md")
+            if (m := _FILE.match(p.name))]
+    return max(used, default=0) + 1
+
+
+def write_next(job_dir: Path, text: str) -> Path:
+    """Create `feedback-<k>.md` (k next free) with `text` unchanged, exclusively; return it."""
+    k = _next_free(job_dir)
+    while True:
+        path = job_dir / f"feedback-{k}.md"
+        try:
+            with open(path, "xb") as fh:
+                fh.write(text.encode("utf-8"))
+            return path
+        except FileExistsError:
+            k += 1
+
+
+class NotWaiting(Exception):
+    """The job is not in a stage that takes a person's feedback; nothing was written."""
+
+
+def submit(jobs, jid: str, text: str) -> tuple[Path, str, dict]:
+    """Write `text` to the next `feedback-<k>.md` of a `needs-human` job and move it to
+    `TARGET`; return (file, previous stage, new job). The single path for the CLI and the board.
+
+    `machine.advance` takes the same (non re-entrant) job lock, so the lock is released before
+    it; if the advance fails, the file this call wrote is removed. Raises NotWaiting (wrong
+    stage, nothing written), and lets LockTimeout, machine.Refused and StoreError through."""
+    job_dir = jobs.job_dir(jid)
+    with job_lock(job_dir):
+        job = jobs.load(jid)
+        stage = job["stage"]
+        if stage not in ACCEPTS:
+            note = _INSTEAD.get(stage)
+            raise NotWaiting(note.format(jid=jid) if note else
+                             f"El job {jid} está en {stage}: no espera feedback de una persona "
+                             "(solo needs-human).")
+        machine.check(job, TARGET)
+        path = write_next(job_dir, text)
+    try:
+        new = machine.advance(jobs, jid, TARGET)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path, stage, new
+
+
+def cmd_feedback(args, cfg, jobs) -> int:
+    from .cli import _voice_line
+    jid = sanitize_id(args.job)
+    jobs.load(jid)  # unknown job: StoreError → exit 2
+    text = _read_text(args)
+    try:
+        path, stage, new = submit(jobs, jid, text)
+    except NotWaiting as exc:
+        raise _refuse(str(exc))
+    print(f"Feedback guardado en {path.name}. {_voice_line(new, stage, TARGET, cfg)}")
+    return OK
+
+
+def register(subparsers) -> None:
+    p = subparsers.add_parser(
+        "feedback", help="Responde a un job que espera a una persona (needs-human).",
+        description="Guarda el texto, sin cambios, en atta/jobs/<job>/feedback-<k>.md (k es el "
+                    "siguiente número libre) y mueve el job a build, igual que "
+                    "`atta advance <job> build`. Solo vale para jobs en needs-human; needs-info "
+                    "se responde en el issue. El texto va como argumento, con `-` (stdin) o con "
+                    "--from-file <archivo>; debe ser UTF-8 y no estar vacío.",
+        epilog="Códigos de salida: 0 ok, 2 rechazado (etapa, texto vacío, job inexistente o id "
+               "inválido).")
+    p.add_argument("job", help="id del job")
+    p.add_argument("texto", nargs="*", help="texto del feedback, o `-` para leerlo de stdin")
+    p.add_argument("--from-file", metavar="<archivo>", help="lee el texto de un archivo UTF-8")
+    p.set_defaults(func=cmd_feedback)

@@ -95,10 +95,11 @@ Shell commands: denied
     write method (`-X/--request/--method/-Method PUT|POST|PATCH|DELETE`, or
     `-d/--data*/--json/-F/-T/--post-data` implying one);
   - Atta's configuration commands, unless they get `ask` (next section);
-  - orchestrator-only Atta commands (F4 T4, A3 T3): `atta model-failed` and `atta work` (the
-    autonomous conductor: `--once`, `--pause`, `--resume`, `--status`, any form; see next
-    section) when the hook payload carries a non-empty `agent_id`, which Claude Code sets only
-    for tool calls inside a subagent. The /atta driver (main session, no `agent_id`) runs it; a
+  - orchestrator-only Atta commands (F4 T4, A3 T3): `atta model-failed`, `atta work` (the
+    autonomous conductor: `--once`, `--pause`, `--resume`, `--status`, any form) and
+    `atta feedback` (the person's answer to the colony; see next section) when the hook
+    payload carries a non-empty `agent_id`, which Claude Code sets only for tool calls inside a
+    subagent. The /atta driver (main session, no `agent_id`) runs it; a
     payload without `agent_id` is treated as the main session, unless its `agent_type` starts
     with `atta-` (a headless `claude -p --agent atta-<rol>` run sends no `agent_id`): that is a
     subagent too, with the same restrictions;
@@ -320,6 +321,9 @@ _ATTA_DRIVER_ONLY = {
                      "en tu respuesta."),
     "work": ("Solo quien opera Atta arranca o controla el conductor (atta {subcmd}); un "
              "subagente no puede. Termina tu trabajo o informa en tu respuesta."),
+    # The person's answer to the colony: an agent writing it would answer itself as the human.
+    "feedback": ("Solo una persona responde a la colonia (atta {subcmd}); un subagente no "
+                 "puede. Termina tu trabajo o informa en tu respuesta."),
 }
 _PY_VALUED = {"-X", "-W"}
 

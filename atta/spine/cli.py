@@ -311,13 +311,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     # F2 commands live in their own modules; imported here to keep startup cheap
     # for the F1 commands and to avoid import cycles.
-    from . import (baseline, doctor, fallback, flow, guard, initcmd, memory, models, next as next_cmd,
+    from . import (baseline, doctor, fallback, feedback, flow, guard, initcmd, memory, models, next as next_cmd,
                    profiles, settings, work)
     initcmd.register(sub)
     baseline.register(sub)
     doctor.register(sub)
     next_cmd.register(sub)
     fallback.register(sub)
+    feedback.register(sub)
     flow.register(sub)
     guard.register(sub)
     models.register(sub)

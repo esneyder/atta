@@ -1,4 +1,4 @@
-"""El hormiguero: a read-only HTTP board over the job store (arquitectura §4.1).
+"""El hormiguero: an HTTP board over the job store, read-only but for one reply (§4.1).
 
 Run it as the `atta-board` console script or `python atta/bin/board.py`. Jobs and config come
 from the project (spine/project.py: `--project`, $ATTA_PROJECT, git top level or cwd); the static
@@ -9,11 +9,22 @@ Serves the static view in `atta/board/` and a JSON API built from `job.json`,
 
     GET /                                   index.html
     GET /<asset>                            files directly inside atta/board/ (allowlist)
-    GET /api/jobs                           {jobs, stats, warnings, ...}
+    GET /api/jobs                           {jobs, stats, conductor, warnings, ...}
     GET /api/jobs/<id>/files                [{path, first_line, summary}]
     GET /api/jobs/<id>/file?path=<rel.md>   text of one .md artifact of that job
 
-No write endpoints. Every response carries `Cache-Control: no-store`. Paths are
+    POST /api/jobs/<id>/reply               {"text": "..."} + header X-Atta-Token: the only write
+
+The reply is the person's answer to a job that waits for them: `needs-human` -> the text goes to
+`feedback-<k>.md` and the job returns to `build` (what `atta feedback` does); `needs-info` ->
+the text is posted as a comment on the job's issue with `gh`. Any other stage is refused (409).
+It is guarded like a local admin endpoint: loopback listener with the Host check, a random token
+generated at start that only the served index.html carries (`<meta name="atta-token">`, never
+an API response or a log line), exact same-origin `Origin` (and `Sec-Fetch-Site` when sent),
+`Content-Type: application/json`, a body cap, and no CORS headers (the custom header also forces
+a preflight nobody answers). Every other POST/PUT/DELETE/PATCH is 405.
+
+Every response carries `Cache-Control: no-store`. Paths are
 matched against fixed patterns and allowlists, never joined from raw input.
 Every job dir, round dir and file must resolve to exactly where it was found
 (no symlink, NTFS junction or hardlink leads outside the job); anything else is
@@ -22,10 +33,12 @@ skipped with a warning and never read.
 
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import json
 import os
 import re
+import secrets
 import socket
 import stat
 import statistics
@@ -36,8 +49,10 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
-from . import project, stall
+from . import feedback, github, machine, project, stall, work
 from .ids import InvalidId, sanitize_id
+from .lock import LockTimeout
+from .store import JobStore, StoreError
 from .timeutil import from_iso, to_iso, utcnow
 
 ATTA_DIR = project.PACKAGE_DIR
@@ -83,6 +98,12 @@ _SAFE_MD = re.compile(r"(?:round-[1-9][0-9]{0,3}/)?[0-9A-Za-z][0-9A-Za-z._-]*\.m
 _ID = r"([0-9a-z][0-9a-z-]*)"
 _ROUTE_FILES = re.compile(rf"/api/jobs/{_ID}/files\Z")
 _ROUTE_FILE = re.compile(rf"/api/jobs/{_ID}/file\Z")
+_ROUTE_REPLY = re.compile(rf"/api/jobs/{_ID}/reply\Z")
+
+MAX_REPLY_BYTES = 64 * 1024
+TOKEN_HEADER = "X-Atta-Token"
+TOKEN_META = b'<meta name="atta-token" content="">'
+MAX_ERROR_CHARS = 300
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
        "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; "
@@ -373,6 +394,7 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
         "title": _str(raw.get("title")) or jid,
         "pr": _int(raw.get("pr")),
         "pr_url": _pr_url(raw.get("pr_url")),
+        "issue_url": _pr_url(raw.get("issue_url")),
         "branch": _str(raw.get("branch")),
         "stage": stage,
         "stage_since": _str(raw.get("stage_since")),
@@ -487,6 +509,27 @@ def _config(path: str | Path | None = None) -> dict:
     return cfg if isinstance(cfg, dict) else {}
 
 
+def conductor(root: Path) -> dict:
+    """State of `atta work` for the banner, decided like `atta work --status` (S7): running only
+    when status.json says so AND another process holds the conductor lock (work._lock_held, a
+    non-blocking probe that never creates the lock file). Read-only; a missing or unreadable
+    status file is a stopped conductor."""
+    wdir = work.work_dir(root)
+    status = work._read_json(wdir / work.STATUS_FILE) or {}
+    running = bool(status.get("running") and work._lock_held(wdir))
+    last = status.get("last_pass_at")
+    pid = status.get("pid")
+    out = {
+        "state": "stopped",
+        "last_pass_at": last if isinstance(last, str) else None,
+    }
+    if running:
+        out["state"] = "paused" if (wdir / work.PAUSE_FILE).exists() else "running"
+        if isinstance(pid, int) and not isinstance(pid, bool):
+            out["pid"] = pid
+    return out
+
+
 def jobs_payload(root: Path, now: datetime, config_file: str | Path | None = None) -> dict:
     cfg = _config(config_file)
     jobs, warnings = collect(root, now, cfg)
@@ -498,6 +541,7 @@ def jobs_payload(root: Path, now: datetime, config_file: str | Path | None = Non
         "max_rounds": max_rounds if max_rounds and max_rounds > 0 else 3,
         "jobs": jobs,
         "stats": stats(jobs),
+        "conductor": conductor(root),
         "warnings": warnings,
     }
 
@@ -549,6 +593,90 @@ def _host_names(host: str) -> frozenset:
     return LOOPBACK_NAMES | {own}
 
 
+# --- the reply ---------------------------------------------------------------
+
+def _reply_text(raw: bytes):
+    """The `text` of a reply body, or a one-item tuple (Spanish error) when it is not valid."""
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return ("El cuerpo no es JSON UTF-8 válido.",)
+    text = data.get("text") if isinstance(data, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return ("Escribe una respuesta: el texto no puede estar vacío.",)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return ("El texto no es UTF-8 válido.",)
+    if github.MARKER in text:
+        return ("El texto no puede incluir la marca interna de Atta.",)
+    return text
+
+
+def _gh_error(exc: Exception) -> str:
+    detail = " ".join(str(exc).split())[:MAX_ERROR_CHARS]
+    return f"No pude hablar con GitHub: {detail}"
+
+
+def reply_to_job(jobs: JobStore, jid: str, text: str) -> tuple[int, object]:
+    """Act on a person's answer by the job's stage, read now. (200, payload) or (status, message).
+
+    needs-human: the same steps as `atta feedback` (feedback.write_next under the job lock, then
+    machine.advance), rolling the file back when the advance fails. needs-info: a plain comment
+    on the issue through gh, run outside any lock and never signed as Atta.
+    """
+    try:
+        stage = jobs.load(jid).get("stage")
+    except StoreError:
+        return 404, "No existe ese job."
+    if stage == "needs-human":
+        return _reply_needs_human(jobs, jid, text)
+    if stage == "needs-info":
+        return _reply_needs_info(jobs, jid, text)
+    return 409, (f"El job no espera una respuesta tuya (etapa {stage}): solo needs-human "
+                 "y needs-info.")
+
+
+def _reply_needs_human(jobs: JobStore, jid: str, text: str) -> tuple[int, object]:
+    try:
+        path, _, new = feedback.submit(jobs, jid, text)  # same path as `atta feedback`
+    except feedback.NotWaiting:
+        return 409, "El job ya no espera una respuesta tuya: recarga la página."
+    except LockTimeout:
+        return 409, "El job está ocupado por otro proceso: intenta de nuevo en un momento."
+    except (machine.Refused, StoreError):
+        return 409, "El job no pudo volver a build: recarga la página."
+    return 200, {"ok": True, "file": path.name, "stage": new["stage"]}
+
+
+def _reply_needs_info(jobs: JobStore, jid: str, text: str) -> tuple[int, object]:
+    job = jobs.load(jid)
+    number = _int(job.get("issue"))
+    if number is None or number < 1:
+        return 409, "El job no tiene un issue de GitHub donde publicar la respuesta."
+    expected_url = _pr_url(job.get("issue_url"))
+    if not expected_url:
+        # gh resolves the repository from the server's directory: without the job's own issue
+        # URL there is no way to check the comment lands on the right repository.
+        return 409, ("El job no tiene la URL de su issue: responde directamente en GitHub y "
+                     "luego corre atta refresh.")
+    try:
+        operator = github.operator()
+        data = github.view_issue(number)
+        # gh resolves the repository from the server's directory: never post to another one.
+        if data.get("url") != expected_url:
+            return 502, "El issue de GitHub que ve gh no es el del job: no publiqué nada."
+        author = github.login_of(data.get("author"))
+        github.comment("issue", number, text)
+    except github.GhError as exc:
+        return 502, _gh_error(exc)
+    if author and operator and author.lower() == operator.lower():
+        return 200, {"ok": True, "issue": number, "stage": "needs-info"}
+    return 200, {"ok": True, "issue": number, "stage": "needs-info", "note": (
+        "Publiqué tu comentario, pero la Exploradora espera la respuesta de quien abrió el "
+        "issue: no la toma hasta que esa persona conteste.")}
+
+
 class BoardHandler(BaseHTTPRequestHandler):
     server_version = "AttaBoard"
     sys_version = ""
@@ -563,6 +691,7 @@ class BoardHandler(BaseHTTPRequestHandler):
     quiet = False
     check_host = True
     host_names = LOOPBACK_NAMES
+    token = ""
 
     def log_message(self, format, *args):  # noqa: A002 - stdlib signature
         if not self.quiet:
@@ -616,9 +745,99 @@ class BoardHandler(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
     def _refuse_write(self):
-        self._error(405, "El hormiguero es de solo lectura.", {"Allow": "GET, HEAD"})
+        self._error(405, "El hormiguero solo acepta responder a un job que espera a una persona.",
+                    {"Allow": "GET, HEAD"})
 
-    do_POST = do_PUT = do_DELETE = do_PATCH = _refuse_write
+    do_PUT = do_DELETE = do_PATCH = _refuse_write
+
+    def do_POST(self):  # noqa: N802 - stdlib naming
+        match = _ROUTE_REPLY.match(urlsplit(self.path).path)
+        if match is None:
+            self._refuse_write()
+            return
+        try:
+            self._reply(match.group(1))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:  # never leak a traceback (or the token) to the client
+            self.log_message("error interno en %s", self.command)
+            self._error(500, "Error interno del hormiguero.")
+
+    # --- the one write: POST /api/jobs/<id>/reply ---
+
+    def _length(self) -> int | None:
+        values = self.headers.get_all("Content-Length") or []
+        if len(values) == 1 and values[0].isascii() and values[0].isdigit():
+            return int(values[0])
+        return None
+
+    def _drain(self) -> None:
+        """Read (a bounded part of) the unread body so an early refusal is not a connection reset."""
+        length = self._length()
+        if not length:
+            return
+        try:
+            self.rfile.read(min(length, 2 * MAX_REPLY_BYTES))
+        except OSError:
+            pass
+
+    def _refuse_reply(self, status: int, message: str) -> None:
+        self._drain()
+        self._error(status, message)
+
+    def _same_origin(self, host: str) -> bool:
+        """`Origin` is the one origin this server is reached at: http://<validated Host>."""
+        origins = self.headers.get_all("Origin") or []
+        if len(origins) != 1 or origins[0].lower() != f"http://{host}".lower():
+            return False
+        site = self.headers.get_all("Sec-Fetch-Site")
+        return site is None or (len(site) == 1 and site[0].strip().lower() == "same-origin")
+
+    def _token_ok(self) -> bool:
+        values = self.headers.get_all(TOKEN_HEADER) or []
+        if len(values) != 1 or not self.token:
+            return False
+        return hmac.compare_digest(values[0].encode("utf-8"), self.token.encode("utf-8"))
+
+    def _reply(self, jid: str) -> None:
+        if not self.check_host:
+            self._refuse_reply(403, "Responder solo está disponible cuando el hormiguero escucha "
+                                    "en esta máquina.")
+            return
+        if not self._host_ok():
+            self._refuse_reply(400, "Host no permitido.")
+            return
+        if not self._same_origin(self.headers["Host"]):
+            self._refuse_reply(403, "Origen no permitido.")
+            return
+        if not self._token_ok():
+            self._refuse_reply(403, "Falta el token del hormiguero: recarga la página.")
+            return
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json" or len(self.headers.get_all("Content-Type") or []) != 1:
+            self._refuse_reply(415, "El cuerpo debe ser application/json.")
+            return
+        length = self._length()
+        if length is None or "Transfer-Encoding" in self.headers:
+            self._refuse_reply(400, "Falta un Content-Length válido.")
+            return
+        if length > MAX_REPLY_BYTES:
+            self._refuse_reply(413, "La respuesta es demasiado larga (máximo 64 KiB).")
+            return
+        job_dir = _job_dir(self.jobs_dir, jid)
+        if job_dir is None:
+            self._refuse_reply(404, "No existe ese job.")
+            return
+        raw = self.rfile.read(length)
+        text = _reply_text(raw)
+        if isinstance(text, tuple):
+            self._error(400, text[0])
+            return
+        status, payload = reply_to_job(JobStore(self.jobs_dir), job_dir.name, text)
+        if status == 200:
+            self._json(200, payload)
+        else:
+            self._error(status, payload)
 
     def _route(self) -> None:
         if not self._host_ok():
@@ -627,7 +846,7 @@ class BoardHandler(BaseHTTPRequestHandler):
         parts = urlsplit(self.path)
         raw = parts.path
         if raw in ("/", "/index.html"):
-            self._static("index.html")
+            self._static("index.html", inject_token=True)
         elif raw == "/api/jobs":
             self._json(200, jobs_payload(self.jobs_dir, self.now(), self.config_file))
         elif raw.startswith("/api/"):
@@ -637,12 +856,17 @@ class BoardHandler(BaseHTTPRequestHandler):
         else:
             self._error(404, "No existe.")
 
-    def _static(self, name: str) -> None:
+    def _static(self, name: str, inject_token: bool = False) -> None:
         path = self.static.get(name)
         if path is None:
             self._error(404, "No existe.")
             return
-        self._send(200, path.read_bytes(), CONTENT_TYPES[path.suffix])
+        body = path.read_bytes()
+        if inject_token and self.token:
+            # The only place the token is ever written: the page's own meta tag.
+            body = body.replace(TOKEN_META, TOKEN_META.replace(
+                b'content=""', b'content="' + self.token.encode("ascii") + b'"'), 1)
+        self._send(200, body, CONTENT_TYPES[path.suffix])
 
     def _api(self, raw: str, query: str) -> None:
         match = _ROUTE_FILES.match(raw) or _ROUTE_FILE.match(raw)
@@ -693,6 +917,8 @@ def make_server(jobs_dir: str | Path = DEFAULT_JOBS_DIR, host: str = DEFAULT_HOS
         # A foreign Host header on a loopback server means DNS rebinding: refuse it.
         "check_host": is_loopback(host),
         "host_names": _host_names(host),
+        # Random per server start; known only to the index.html this server serves.
+        "token": secrets.token_urlsafe(32),
     })
     server_cls = _BoardServer6 if ":" in host else _BoardServer
     return server_cls((host, port), handler)
@@ -703,7 +929,8 @@ def build_parser():
 
     parser = argparse.ArgumentParser(
         prog="atta-board",
-        description="El hormiguero: tablero de solo lectura de los jobs de Atta.",
+        description="El hormiguero: tablero de los jobs de Atta; solo lee, salvo responder a un "
+                    "job que espera a una persona.",
     )
     parser.add_argument("--project", metavar="<carpeta>",
                         help=f"raíz del proyecto (por defecto ${project.ENV_VAR}, la raíz git de "
