@@ -118,11 +118,12 @@ class BoardBrowserTest(unittest.TestCase):
             sport, cport = free_port(), free_port()
             env = dict(os.environ, ATTA_GH=str(REPO / "tests/fakegh/fakegh.py"),
                        FAKEGH_STATE=str(scratch / "gh.json"))
+            cls.err = open(scratch / "board.err", "w", encoding="utf-8")
             srv = subprocess.Popen(
                 [sys.executable, str(REPO / "atta/bin/board.py"), "--jobs-dir", str(jobs),
                  "--port", str(sport), "--quiet"],
                 cwd=str(REPO), env=env, stdout=subprocess.DEVNULL,
-                stderr=open(scratch / "board.err", "w", encoding="utf-8"))
+                stderr=cls.err)
             cls.procs.append(srv)
             args = [CHROME, "--headless=new", f"--remote-debugging-port={cport}",
                     f"--user-data-dir={scratch / 'chrome'}", "--no-first-run",
@@ -152,6 +153,8 @@ class BoardBrowserTest(unittest.TestCase):
         for p in reversed(cls.procs):
             stop(p)
         cls.procs = []
+        if getattr(cls, "err", None):
+            cls.err.close()
         try:
             cls.tmp.cleanup()
         except OSError:
