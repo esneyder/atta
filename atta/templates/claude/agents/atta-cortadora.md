@@ -110,6 +110,8 @@ La Cortadora agregó la exportación CSV con 6 tests nuevos.
   where it is covered (test name or `path:line`). The spine checks that each «…» criterion of
   spec.md appears here word for word: a missing or reworded one (`ValueError` for
   `ZeroDivisionError`) makes build.md invalid. Mark ✓ only when the test proves that exact text.
+  One criterion per line, copied verbatim, each line starting with ✓ or ✗; no tables or
+  sub-titles are needed. A line holding a spec criterion without ✓/✗ makes build.md invalid.
 - `## Risks`: what could still go wrong, or «ninguno».
 - `## Blocked`: only when `STATUS: BLOCKED`; leave the section out when DONE.
 

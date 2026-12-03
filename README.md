@@ -256,7 +256,10 @@ No gasta rondas de build.
 
 **Contrato de `build.md`.** Un `round-N/build.md` con `STATUS: DONE` debe traer, en este orden,
 `## Summary`, `## Changes`, `## Tests` (no vacío), `## Acceptance` (cada criterio en su línea con
-✓ o ✗; una línea con sangría continúa la anterior) y `## Risks`. Si falta algo, o si algún
+✓ o ✗; una línea con sangría continúa la anterior; las líneas en blanco, los subtítulos `###` y las
+líneas sin ✓/✗ que no traen ningún criterio de `spec.md` se toleran, incluso con un «…» que no es un
+criterio; una línea sin marca que sí trae uno es un problema y el reintento cita su número y su texto)
+y `## Risks`. Si falta algo, o si algún
 criterio está en ✗, el job no publica ni va al Filtro: `atta next` lanza a la Cortadora **una vez
 más** en la misma ronda (sin tocar contadores) con una nota que dice qué falta o qué criterios
 quedan abiertos, y guarda ese reintento en `job.json` (`build_retry`). Si el `build.md` reescrito
