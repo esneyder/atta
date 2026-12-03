@@ -720,8 +720,8 @@ hasta que cambie su etapa (alguien lo movió) o reinicies el conductor; `atta wo
 muestra como «detenido (misma etapa): reinicia el conductor o mueve el job».
 
 **Integridad del cableado del guard.** Al arrancar, el conductor guarda una huella (hash del
-contenido) de `.claude/settings.json`, de cada archivo de `.claude/agents/` y de `atta/config.json`
-del checkout principal (un archivo ausente cuenta como «ausente»). Antes de cada `spawn` o
+contenido) de `.claude/settings.json`, `.claude/settings.local.json` (que puede apagar los hooks), de
+cada `.md` de `.claude/agents/` y de `atta/config.json` del checkout principal (un archivo ausente cuenta como «ausente»). Antes de cada `spawn` o
 `spawn-group` y después de cada corrida de agentes la recalcula: si algo cambió, detiene ese job con
 «La configuración del guard cambió durante el trabajo de un agente (<rutas>): detengo el job. Revisa
 el cambio y reinicia atta work.», lo registra en el log y **no lanza más agentes de ningún job**
@@ -2157,8 +2157,9 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
 - el guard no es un sandbox: acceso a la red, instalar paquetes y programas arbitrarios quedan
   fuera de su alcance (corre `atta work` con un usuario dedicado, un contenedor o una VM);
 - nombres armados en tiempo de ejecución (`'.cl'+'aude'`, `cd atta && sed -i x config.json`): la
-  regla de `.claude/` y `atta/config.json` lee el texto del comando; el respaldo es la verificación
-  de integridad del conductor;
+  regla de `.claude/` y `atta/config.json` lee el texto del comando. La verificación de integridad
+  del conductor detecta después un cambio en el cableado, pero no uno que el agente haga y deshaga
+  dentro de la misma corrida, ni cambios en `atta/checks.json`;
 - escrituras de otros programas fuera de esos nombres: `cp`, `mv`, `sed -i`, `rm`, `install`, `git apply`, hard links;
 - otros intérpretes (`python -c`, `node -e`, `perl -e`, `ruby -e`) y scripts desde archivo
   (`bash deploy.sh`, `pwsh -File x.ps1`, `python x.py`, `make`): su contenido no se lee;

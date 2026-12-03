@@ -222,7 +222,7 @@ pausa de --interval segundos (60 por defecto, mínimo 10) y otra vuelta
   es la frontera de lo que cubre (un agente headless con `agent_type` `atta-*` cuenta como
   subagente; un subagente no puede nombrar `.claude/`, `atta/config.json` ni `atta/checks.json` en
   un comando), y el conductor se detiene si el cableado del guard (`.claude/settings.json`,
-  `.claude/agents/`, `atta/config.json`) cambia mientras corre. **No es un sandbox**: red,
+  `.claude/settings.local.json`, `.claude/agents/`, `atta/config.json`) cambia mientras corre. **No es un sandbox**: red,
   instalar paquetes y programas arbitrarios quedan fuera; se recomienda un usuario dedicado, un
   contenedor o una VM. Un
   agente que se cuelga lo detiene el límite de su etapa y `atta next` decide el reintento.

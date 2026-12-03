@@ -164,7 +164,8 @@ Guard wiring and protected config in shell commands (subagents only)
   read those files with the Read tool, which this rule does not touch). Not matched: a name that
   is only part of a longer one (`.claudeignore`, `x.claude`, `atta/config.jsonl`). Names built at
   run time (`'.cl'+'aude'`, `cd atta && sed -i x config.json`) are not seen: the conductor's
-  integrity check (work.py) is the backstop. The main session is not affected.
+  integrity check (work.py) detects a wiring change afterwards (not one made and undone within
+  a single agent run, nor `atta/checks.json`). The main session is not affected.
 
 Known limits (best effort, not detected)
   - the guard is not a sandbox: network access, installing packages and arbitrary programs are

@@ -146,6 +146,30 @@ class IntegrityTests(WorkBase):
         self.write_config(concurrency=2)
         self.set_plan(default={"json": ok_json()})
 
+    def test_settings_local_is_part_of_the_wiring(self):  # gap 1: it can disable hooks
+        fp = work.wiring_fingerprint(self.root)
+        local = self.root / ".claude" / "settings.local.json"
+        local.write_text('{"disableAllHooks": true}', encoding="utf-8")
+        self.assertEqual(work._changed(fp, work.wiring_fingerprint(self.root)),
+                         [".claude/settings.local.json"])
+
+    def test_only_agent_markdown_files_count(self):  # a .DS_Store never trips the conductor
+        fp = work.wiring_fingerprint(self.root)
+        (self.root / ".claude" / "agents" / ".DS_Store").write_bytes(b"\x00")
+        self.assertEqual(work.wiring_fingerprint(self.root), fp)
+        (self.root / ".claude" / "agents" / "nuevo.md").write_text("x", encoding="utf-8")
+        self.assertIn(".claude/agents/nuevo.md", work.wiring_fingerprint(self.root))
+
+    def test_fingerprint_ignores_everything_else(self):
+        fp = work.wiring_fingerprint(self.root)
+        for rel in ("atta/checks.json", ".claude/commands/atta.md", "atta/jobs/x/job.json",
+                    "atta/jobs/.work/status.json", ".worktrees/x/.claude/settings.json",
+                    ".worktrees/x/atta/config.json"):
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x", encoding="utf-8")
+        self.assertEqual(work.wiring_fingerprint(self.root), fp)
+
     def tamper_before_next(self, path, text="changed"):
         def go(rest):
             path.parent.mkdir(parents=True, exist_ok=True)

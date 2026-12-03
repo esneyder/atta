@@ -31,7 +31,8 @@ Rules per job (`drive`), the same as the skill (S4):
     revisión» the job is not asked again this pass.
 
 Integrity of the guard wiring: when the conductor starts it records the content hashes of
-`.claude/settings.json`, every file under `.claude/agents/` and `atta/config.json` of the main
+`.claude/settings.json`, `.claude/settings.local.json` (it can disable hooks), every `.md` under
+`.claude/agents/` and `atta/config.json` of the main
 checkout (a missing file counts as «missing»). Before every spawn and after every agent run it
 recomputes them; any difference stops that job with a message naming the changed paths and, from
 then on, no job of this conductor launches another agent until it is restarted (the wiring is
@@ -118,10 +119,13 @@ def wiring_fingerprint(root) -> dict[str, str]:
     """Content hash (or «missing» / «unreadable») of every file the guard depends on, keyed by
     its path relative to `root` with `/` separators."""
     root = Path(root)
-    paths = [root / ".claude" / "settings.json", root / "atta" / "config.json"]
+    # settings.local.json counts too: it can disable the hooks (and with them the guard).
+    paths = [root / ".claude" / "settings.json", root / ".claude" / "settings.local.json",
+             root / "atta" / "config.json"]
     try:
         agents = root / ".claude" / "agents"
-        paths += [p for p in agents.rglob("*") if not p.is_dir()]
+        # Only agent definitions: a stray file (.DS_Store) must not stop the conductor.
+        paths += [p for p in agents.rglob("*.md") if not p.is_dir()]
     except OSError:
         pass
     found = {}
