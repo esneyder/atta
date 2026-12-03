@@ -1887,7 +1887,8 @@ la base también corta en el primer fallo, los checks posteriores no aparecen: s
   base en un PR aparte y mézclalo en `develop`; después, en este orden: `atta advance <job> gate`,
   `git -C <worktree> fetch origin`, `git -C <worktree> merge --no-edit origin/develop` (el worktree
   del job aún trae la base en rojo) y `atta gate <job> --worktree <worktree> --base origin/develop`.
-  El reporte `## Base en rojo` y el texto del paso traen esos cuatro comandos con las rutas reales.
+  El reporte `## Base en rojo` y el texto del paso traen esos cuatro comandos con las rutas reales,
+  con la ruta del worktree entre comillas dobles para copiarlos tal cual (espacios o rutas de Windows).
 - **Falla un check que en la base pasa** (o uno nuevo) → `KIND: code`, como siempre (vuelve a
   `build` y gasta ronda). El reporte suma `## Ya fallaban en la base` con los checks de la base que
   también fallaron, y el prompt de la Cortadora los nombra: arregla solo los fallos nuevos.

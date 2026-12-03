@@ -70,11 +70,13 @@ def base_red_steps(job_id: str, worktree: str, base_ref: str) -> list[str]:
     """U8: the commands that get a job out of a base stop, in the order that works: advance first
     (a gate that passes while the job is still in needs-human cannot be advanced afterwards), then
     bring the fixed base into the job's branch (the worktree still carries the red base), then
-    the Filtro."""
+    the Filtro. The worktree path goes in double quotes so the lines paste as they are into bash,
+    zsh, cmd and PowerShell, with spaces («AI Generator») or Windows backslashes."""
+    wt = f'"{worktree}"'
     return [f"atta advance {job_id} gate",
-            f"git -C {worktree} fetch origin",
-            f"git -C {worktree} merge --no-edit {base_ref}",
-            f"atta gate {job_id} --worktree {worktree} --base {base_ref}"]
+            f"git -C {wt} fetch origin",
+            f"git -C {wt} merge --no-edit {base_ref}",
+            f"atta gate {job_id} --worktree {wt} --base {base_ref}"]
 
 
 def gate_base_stopped(reason: str | None = None, job: dict | None = None,

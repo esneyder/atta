@@ -862,7 +862,7 @@ class BaseRedTests(GateFixture, unittest.TestCase):
                       section)
         steps = voice.base_red_steps("12-job", str(self.wt), self.base)
         self.assertEqual(steps[0], "atta advance 12-job gate")
-        self.assertEqual(steps[2], f"git -C {self.wt} merge --no-edit {self.base}")
+        self.assertEqual(steps[2], f'git -C "{self.wt}" merge --no-edit {self.base}')
         self.assertTrue(steps[3].startswith("atta gate 12-job --worktree"))
         self.assertIn("```\n" + "\n".join(steps) + "\n```", section)
         self.assertEqual(gate.report_kind(self.round / "checks.md"), "base")
