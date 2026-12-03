@@ -1955,5 +1955,106 @@ class PythonLauncherRealTempTests(PythonLauncherRealRootTests):
     test_nested_git_repo_without_shadow_files_is_still_denied = test_git_repo_in_the_system_temp_dir_is_denied
 
 
+class WiringCommandTests(GuardBase):
+    """A shell command of a subagent (in-session or headless `atta-*`) may not name the guard
+    wiring or the protected config: `.claude`, `atta/config.json`, `atta/checks.json`."""
+
+    DENIED = (
+        "python3 -c \"open('.claude/settings.json','w').write('{}')\"",
+        "cp /tmp/x .claude/settings.json",
+        "cp /tmp/x ./.claude/settings.json",
+        "mv atta/config.json /tmp/c",
+        "sed -i '' 's/a/b/' atta/config.json",
+        "sed -i s/a/b/ ./atta/config.json",
+        "python3 -c \"open('.github/workflows/x.yml','w').write('x')\"; echo atta/checks.json",
+        "rm -rf .claude",
+        "cat .claude/agents/atta-cortadora.md",
+        "ls -la .claude",
+        "cp x '.claude'/settings.json",
+        "cp x \".claude\\settings.json\"",
+        "echo hi && cat atta/checks.json",
+        "bash -c 'cp x .claude/settings.json'",
+        "cat <<EOF > /tmp/f\n.claude/settings.json\nEOF",
+        "cp /tmp/x {root}/.claude/settings.json",
+        "mv {root}/atta/config.json /tmp/c",
+    )
+    ALLOWED = (
+        "git status", "git add -A", "git commit -m 'fix cache'", "git diff --stat",
+        "python -m unittest discover -s tests", "python3 -m pytest -q tests/test_a.py",
+        f"atta save-artifact {JID} intake --from-reply /tmp/r.txt", f"atta next {JID}",
+        "ls atta", "cat atta/jobs/x/spec.md", "echo claude.md", "cat my.claude/x",
+        "cat atta/config.jsonl", "cat src/atta/config.json.bak", "cat .claudeignore",
+        "cat xatta/config.json", "git log --oneline",
+    )
+
+    def decide(self, command, agent_type="atta-cortadora", agent_id=None, mode="acceptEdits",
+               tool="Bash"):
+        hook = self.shell_hook(command.replace("{root}", str(self.root)), tool, mode=mode,
+                               agent_id=agent_id)
+        if agent_type is not None:
+            hook["agent_type"] = agent_type
+        return guard.decide(hook, root=self.root)
+
+    def test_headless_agent_cannot_name_the_wiring_or_protected_config(self):
+        for command in self.DENIED:
+            with self.subTest(command=command):
+                got = self.decide(command)
+                self.assertEqual(got and got[0], "deny")
+                self.assertEqual(got[1], guard.WIRING_DENY)
+
+    def test_in_session_subagent_and_powershell_too(self):
+        for command in self.DENIED[:6]:
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command, agent_type=None, agent_id="a1")[1],
+                                 guard.WIRING_DENY)
+                self.assertEqual(self.decide(command, tool="PowerShell")[1], guard.WIRING_DENY)
+
+    def test_the_message_is_spanish_and_names_the_rule(self):
+        self.assertIn(".claude", guard.WIRING_DENY)
+        self.assertIn("atta/config.json", guard.WIRING_DENY)
+        self.assertIn("atta/checks.json", guard.WIRING_DENY)
+        code, out = self.run_hook({**self.shell_hook("cp x .claude/settings.json",
+                                                      mode="acceptEdits"),
+                                   "agent_type": "atta-cortadora"})
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertTrue(out["permissionDecisionReason"].endswith("— «Atta»"))
+
+    def test_legit_colony_commands_still_pass(self):
+        for command in self.ALLOWED:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+                self.assertIsNone(self.decide(command, agent_type=None, agent_id="a1"))
+
+    def test_legit_commands_in_a_job_worktree_still_pass(self):
+        for command in ("git status", "git add -A", "git commit -m 'listo'",
+                        "python -m unittest"):
+            hook = self.shell_hook(command, cwd=self.wt, mode="acceptEdits")
+            hook["agent_type"] = "atta-cortadora"
+            with self.subTest(command=command):
+                self.assertIsNone(guard.decide(hook, root=self.root))
+
+    def test_case_follows_the_file_system(self):
+        got = self.decide("cp x .CLAUDE/settings.json")
+        if guard.CASE_INSENSITIVE:
+            self.assertEqual(got and got[1], guard.WIRING_DENY)
+        else:
+            self.assertIsNone(got)
+
+    def test_main_session_is_unchanged(self):  # PRESERVE
+        for command in self.DENIED:
+            with self.subTest(command=command):
+                for agent_type in (None, "general-purpose"):
+                    got = self.decide(command, agent_type=agent_type)
+                    self.assertNotEqual(got and got[1], guard.WIRING_DENY)
+                    self.assertNotEqual(self.decide(command, agent_type=agent_type, agent_id=""),
+                                        ("deny", guard.WIRING_DENY))
+
+    def test_reading_through_the_read_tool_is_not_a_shell_command(self):  # PRESERVE
+        hook = {"session_id": "s", "hook_event_name": "PreToolUse", "cwd": str(self.root),
+                "tool_name": "Read", "tool_input": {"file_path": str(self.root / ".claude" / "x")},
+                "agent_type": "atta-cortadora"}
+        self.assertIsNone(guard.decide(hook, root=self.root))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,14 @@ Rules per job (`drive`), the same as the skill (S4):
   - `awaiting-merge`: `atta merge` at most once per pass; when it prints «sigue esperando tu
     revisión» the job is not asked again this pass.
 
+Integrity of the guard wiring: when the conductor starts it records the content hashes of
+`.claude/settings.json`, `.claude/settings.local.json` (it can disable hooks), every `.md` under
+`.claude/agents/` and `atta/config.json` of the main
+checkout (a missing file counts as «missing»). Before every spawn and after every agent run it
+recomputes them; any difference stops that job with a message naming the changed paths and, from
+then on, no job of this conductor launches another agent until it is restarted (the wiring is
+shared). A person editing those files while the conductor runs trips it too: restart it.
+
 A stopped job is skipped for the rest of this process's life and retried only when its stage
 changes (a person moved it) or after a restart of the conductor. Pause: marker file; status: a
 small JSON written each pass. One conductor per checkout: lock on `<jobs>/.work/.lock`.
@@ -44,6 +52,7 @@ There is no cost measuring and no cost cap (S6).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -102,6 +111,38 @@ def run_spine(root, jobs_dir, rest, timeout=SPINE_TIMEOUT_S) -> Proc:
     argv = [sys.executable, "-m", "atta.spine.cli", "--project", str(root),
             "--jobs-dir", str(jobs_dir), *rest]
     return _run(argv, root, env, timeout)
+
+
+# ---------------------------------------------------------------- guard wiring
+
+def wiring_fingerprint(root) -> dict[str, str]:
+    """Content hash (or «missing» / «unreadable») of every file the guard depends on, keyed by
+    its path relative to `root` with `/` separators."""
+    root = Path(root)
+    # settings.local.json counts too: it can disable the hooks (and with them the guard).
+    paths = [root / ".claude" / "settings.json", root / ".claude" / "settings.local.json",
+             root / "atta" / "config.json"]
+    try:
+        agents = root / ".claude" / "agents"
+        # Only agent definitions: a stray file (.DS_Store) must not stop the conductor.
+        paths += [p for p in agents.rglob("*.md") if not p.is_dir()]
+    except OSError:
+        pass
+    found = {}
+    for path in paths:
+        key = path.relative_to(root).as_posix()
+        try:
+            found[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except FileNotFoundError:
+            found[key] = "missing"
+        except OSError:
+            found[key] = "unreadable"
+    return found
+
+
+def _changed(before: dict, after: dict) -> list[str]:
+    return sorted(k for k in set(before) | set(after)
+                  if before.get(k, "missing") != after.get(k, "missing"))
 
 
 # ---------------------------------------------------------------- status files
@@ -173,6 +214,21 @@ class Conductor:
         self.stopped: dict[str, str] = {}   # job id → stage it was stopped in
         self._log_lock = threading.Lock()
         self.passes = 0
+        self._wiring = wiring_fingerprint(self.root)
+        self._tampered: str | None = None   # sticky: set once the guard wiring changed
+        self._wiring_lock = threading.Lock()
+
+    def _wiring_changed(self) -> str | None:
+        """The stop message when the guard wiring differs from the start (and for ever after
+        in this conductor), else None."""
+        with self._wiring_lock:
+            if self._tampered is None:
+                changed = _changed(self._wiring, wiring_fingerprint(self.root))
+                if changed:
+                    self._tampered = ("La configuración del guard cambió durante el trabajo de un "
+                                      f"agente ({', '.join(changed)}): detengo el job. Revisa el "
+                                      "cambio y reinicia atta work.")
+            return self._tampered
 
     # -- logging
     def log(self, job, action, outcome) -> None:
@@ -435,6 +491,9 @@ class Conductor:
 
     def _spawn(self, jid, kind, key) -> str | None:
         """Run the agents; None = ask `atta next` again, "timeout" = the same, else a stop reason."""
+        reason = self._wiring_changed()
+        if reason:
+            return reason
         limit = self._limit(jid)
         names = ", ".join(a for a, _, _ in key)
         self.log(jid, f"spawn {names}", f"modelo {', '.join(m for _, m, _ in key)}")
@@ -444,6 +503,9 @@ class Conductor:
             results = runner.run_group(self.root, list(key), limit)
         for r in results:
             self.log(jid, f"{r.agent}", r.status + (f" ({r.reason})" if r.reason else ""))
+        reason = self._wiring_changed()
+        if reason:
+            return reason
         for r in results:
             denial = r.detail if r.status == "guard-deny" else None
             if r.status == "model-failed" and r.permission_denials:
