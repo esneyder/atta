@@ -541,6 +541,12 @@ Reglas que aplica la espina:
   hallazgo `- [blocker|major|minor] …` y una línea `PREVENTION:`. Una revisión inválida se reintenta
   **una vez** en `round-N/review-<r>-retry.md`; si el reintento también es inválido, el job va a
   `needs-human`.
+- Si un reviewer termina sin crear su `review-<r>.md` (por ejemplo contesta la revisión solo en su
+  respuesta), `atta next` lo relanza **una vez**, solo a él, con un prompt distinto que le pide crear
+  el archivo con la herramienta Write; si sigue sin archivo, el job va a `needs-human` sin gastar
+  ronda. El conductor (`atta work`) guarda la respuesta de todo agente que termina bien en
+  `<jobs>/.work/replies/<job>/<UTC>-<agente>.txt` (las últimas 20 por job, fuera de la carpeta del
+  job) y pone la ruta en `work.log`.
 - Si `atta next` repite el mismo `spawn` justo después de que el agente terminó, el agente no escribió
   su artefacto: `/atta` detiene ese job y lo reporta en lugar de relanzarlo.
 - Si el Agent tool falla por **cuota, rate limit o red** (nunca por contexto), `/atta` corre

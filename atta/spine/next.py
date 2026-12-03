@@ -33,7 +33,7 @@ finished; a single spawn in a stage that already holds such a list, the Refutado
 joins it). `machine.advance` moves it to the event
 that leaves the stage and clears it. Its only other writes are the `refute` event (below),
 job.json `build_retry` (build.md contract, below), `build_missing_retry` (missing build.md,
-below), on low risk the rule's decision.md and
+below), `review_missing_retry` (reviewers that ran without writing their review, below), on low risk the rule's decision.md and
 `reina_rule` event (Reina determinista, below) and clearing an agent's `model_failures` when
 its fallback chain is spent (below), and what timeouts.py writes for a stage timeout (above).
 
@@ -123,6 +123,14 @@ in the same round (no counter changes) with a note naming what is missing or whi
 and the mtime of the report it judged); when the rewritten report (another mtime) is still
 malformed or still has a ✗, the job goes to needs-human.
 
+Missing review: when a reviewer already ran in this review entry (`pending_agent` at or after
+`stage_since`) and its `round-N/review-<r>.md` is still not fresh, `atta next` spawns only the
+missing reviewers once more (their clock restarts) with a prompt that names the file and says to
+create it with the Write tool (a review only in the reply does not count), and records them in
+job.json `review_missing_retry` ({round, since, reviewers}). If one is still missing afterwards
+the action is label needs-human, comment (job folder `review-missing.md`) and advance to
+needs-human, with no round spent. Reviews that exist are never relaunched.
+
 Missing build.md: when the Cortadora already ran in this build entry (`pending_agent` of the
 Cortadora at or after `stage_since`) and `round-N/build.md` is still not fresh, `atta next` spawns
 her once more with a prompt that names the file, says to write it with the Write tool (never from
@@ -199,6 +207,7 @@ REFUTE_FILE, REFUTE_RETRY_FILE = "refute.md", "refute-retry.md"
 _PREVENTION = re.compile(r"^PREVENTION:", re.M)
 BUILD_FILE = "build.md"
 BUILD_MISSING_FILE = "build-missing.md"
+REVIEW_MISSING_FILE = "review-missing.md"
 BUILD_SECTIONS = ("Summary", "Changes", "Tests", "Acceptance", "Risks")
 _HEADING = re.compile(r"^##[ \t]+(.+?)[ \t]*$")
 _ACCEPT_MARK = re.compile(r"^(?:[-*][ \t]+)?([✓✗])")
@@ -611,7 +620,7 @@ def _table(cfg: dict, models) -> mdl.Table:
 
 _INTERNAL = ("tier", "chain_tier", "avoid", "build_retry", "refute", "rule_decision",
              "rule_fallback", "model_reset", "restart", "build_missing_retry", "timeout_spawn",
-             "write_note")
+             "write_note", "review_missing_retry")
 
 
 def _public(action: dict) -> dict:
@@ -678,7 +687,11 @@ def _with_fallbacks(c: _Ctx, action: dict) -> dict:
             if moved is None:
                 return _spent(c, spawn)
             agents.append(moved)
-        return dict(action, agents=agents)
+        group = dict(action, agents=agents)
+        if isinstance(action.get("timeout_spawn"), dict):
+            plain = [_failover(c, a) or a for a in action["timeout_spawn"]["agents"]]
+            group["timeout_spawn"] = dict(action["timeout_spawn"], agents=plain)
+        return group
     return action
 
 
@@ -969,7 +982,7 @@ def _gate_config_retry(c: _Ctx) -> dict | None:
     return action
 
 
-def _reviewer_spawn(c: _Ctx, spec: dict, out: Path, again: bool = False) -> dict:
+def _reviewer_spawn(c: _Ctx, spec: dict, out: Path, again: bool = False, note: str = "") -> dict:
     agent = _reviewer_agent(spec["reviewer"])
     role = agent[len("atta-"):]
     tier, escalate = c.stage(role, tier=spec["tier"], reviewer=spec["reviewer"])
@@ -979,8 +992,9 @@ def _reviewer_spawn(c: _Ctx, spec: dict, out: Path, again: bool = False) -> dict
     spawn = {"agent": agent, "model": model,
              "tier": c.tier(role, tier=tier, escalate=escalate, model=model),
              "prompt": (f"{c.head()} Round: {c.round}. Worktree: {c.worktree}. Base: {c.base}. "
-                        f"Lenses: {', '.join(spec['lenses'])}. {DATA_NOTE} Write your review "
-                        f"to {out} and nothing else.{c.lessons(diff=True)}")}
+                        f"Lenses: {', '.join(spec['lenses'])}. {DATA_NOTE} Create your review at "
+                        f"{out} with the Write tool (a review only in your final reply does "
+                        f"not count) and nothing else.{note}{c.lessons(diff=True)}")}
     if cortadora is not None:
         spawn["avoid"] = [cortadora]  # internal: a T4 fallback skips it too (see _public)
     if again:
@@ -988,15 +1002,83 @@ def _reviewer_spawn(c: _Ctx, spec: dict, out: Path, again: bool = False) -> dict
     return spawn
 
 
+def _reviewer_launched(c: _Ctx, spec: dict) -> bool:
+    """True when `atta next` already launched this reviewer in this review entry (job.json
+    `pending_agent` of the review stage at or after `stage_since`, on a model that did not fail
+    by quota, rate limit or network: that one is a fallback, not a missing review)."""
+    agent = _reviewer_agent(spec["reviewer"])
+    failed = list(fallback.failed_models(c.job, agent) or ())
+    pending = c.job.get("pending_agent")
+    for entry in pending if isinstance(pending, list) else [pending]:
+        if (isinstance(entry, dict) and entry.get("stage") == "review"
+                and entry.get("agent") == agent and isinstance(entry.get("at"), str)
+                and entry.get("model") not in failed):
+            try:
+                if from_iso(entry["at"]) >= from_iso(c.job["stage_since"]):
+                    return True
+            except (TypeError, ValueError):
+                continue
+    return False
+
+
+def _review_missing_done(c: _Ctx) -> list:
+    """The reviewers whose one retry for a missing review already ran in this round and review
+    entry (job.json `review_missing_retry`)."""
+    retry = c.job.get("review_missing_retry")
+    if (isinstance(retry, dict) and retry.get("round") == c.round
+            and retry.get("since") == c.job["stage_since"]
+            and isinstance(retry.get("reviewers"), list)):
+        return list(retry["reviewers"])
+    return []
+
+
+def _review_missing_human(c: _Ctx, spec: dict) -> dict:
+    """A reviewer ran twice without writing its review: needs-human, no round spent."""
+    name = spec["reviewer"]
+    note = c.dir / REVIEW_MISSING_FILE
+    role = "soldado" if _reviewer_agent(name) == "atta-soldado" else "jardineras"
+    return dict(_run(
+        "label", c.jid, "add", c.cfg["labels"]["needs_human"],
+        then=[["atta", "comment", c.jid, "--role", role, "--file", str(note)],
+              ["atta", "advance", c.jid, "needs-human"]]),
+        # Internal (stripped by _public): `atta next` writes this file before printing.
+        write_note={"path": str(note), "text": (
+            f"La reviewer {name} terminó dos veces sin escribir round-{c.round}/review-{name}.md; "
+            "revisa su transcripción: puede haber contestado la revisión solo en su respuesta o "
+            "la escritura pudo ser negada. Atta no la lanza otra vez ni gasta una ronda. Deja tu "
+            "feedback con /atta.\n")})
+
+
+def _review_missing(c: _Ctx, spec: dict, out: Path) -> dict:
+    """The review file is not fresh. Never launched in this entry: the plain spawn. Launched
+    already: one more spawn that names the file and how to write it (restart: its clock starts
+    again), then needs-human."""
+    if not _reviewer_launched(c, spec):
+        return _reviewer_spawn(c, spec, out)
+    if spec["reviewer"] in _review_missing_done(c):
+        return _review_missing_human(c, spec)
+    return _reviewer_spawn(c, spec, out, again=True, note=(
+        f" You already ran in this round but {out} was not created. Create {out} with the "
+        "Write tool, at exactly that path; a review in your reply does not count."))
+
+
 def _review(c: _Ctx) -> dict:
     if c.worktree is None:
         return _run("worktree", c.jid)
-    pending, changes, broken = [], [], False
+    pending, changes, broken, retried, plain = [], [], False, [], []
     for spec in (c.job.get("agents") or {}).get("reviewers") or []:
         primary = c.round_dir / f"review-{spec['reviewer']}.md"
         retry = c.round_dir / f"review-{spec['reviewer']}-retry.md"
         if not c.fresh(primary):
-            pending.append(_reviewer_spawn(c, spec, primary))
+            missing = _review_missing(c, spec, primary)
+            if missing.get("action") == "run":
+                return missing
+            pending.append(missing)
+            if missing.get("restart"):  # (only the missing-review retry restarts a primary)
+                retried.append(spec["reviewer"])
+                plain.append(_reviewer_spawn(c, spec, primary))
+            else:
+                plain.append(missing)
             continue
         used, verdict = primary, _review_ok(primary)
         if verdict is None:
@@ -1010,7 +1092,15 @@ def _review(c: _Ctx) -> dict:
         if verdict == "CHANGES":
             changes.append((spec, used))
     if pending:
-        return {"action": "spawn-group", "agents": pending}
+        group = {"action": "spawn-group", "agents": pending}
+        if retried:
+            # Internal (stripped by _public): `atta next` records it (review_missing_retry).
+            group["review_missing_retry"] = {
+                "round": c.round, "since": c.job["stage_since"],
+                "reviewers": _review_missing_done(c) + retried}
+            # A stage timeout of a first launch relaunches the plain group, not this retry.
+            group["timeout_spawn"] = {"action": "spawn-group", "agents": plain}
+        return group
     if broken:
         return _run("advance", c.jid, "needs-human")
     judged = [(spec, path, _serious_findings(path)) for spec, path in changes]
@@ -1399,6 +1489,16 @@ def record_build_missing_retry(jobs, jid: str, stage: str, retry: dict) -> None:
         jobs.save(job)
 
 
+def record_review_missing_retry(jobs, jid: str, stage: str, retry: dict) -> None:
+    """Store the retry for missing reviews in job.json `review_missing_retry`, under the lock."""
+    with job_lock(jobs.job_dir(jid)):
+        job = jobs.load(jid)
+        if job["stage"] != stage:
+            return
+        job["review_missing_retry"] = dict(retry)
+        jobs.save(job)
+
+
 def record_refute(jobs, jid: str, stage: str, outcome: dict) -> None:
     """Append the `refute` event (G4) once per round and stage entry, under the job lock."""
     job_dir = jobs.job_dir(jid)
@@ -1537,6 +1637,8 @@ def cmd_next(args, cfg, jobs) -> int:
         record_build_retry(jobs, job["id"], job["stage"], raw["build_retry"])
     if raw["action"] == "spawn" and "build_missing_retry" in raw:
         record_build_missing_retry(jobs, job["id"], job["stage"], raw["build_missing_retry"])
+    if raw["action"] == "spawn-group" and "review_missing_retry" in raw:
+        record_review_missing_retry(jobs, job["id"], job["stage"], raw["review_missing_retry"])
     if raw["action"] == "run" and "write_note" in raw:
         try:
             _write_atomic(Path(raw["write_note"]["path"]), raw["write_note"]["text"])

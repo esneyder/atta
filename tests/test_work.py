@@ -293,6 +293,108 @@ class ScriptedTests(WorkBase):
         self.assertIsNone(self.store.load(jid)["cost_usd"])
         self.assertEqual(self.job_bytes(jid), before)
 
+    # ------------------------------------------------------------ saved replies
+    def test_a_reply_that_cannot_be_encoded_never_stops_the_job(self):
+        self.make_job(stage="build")
+        res = runner.Result("atta-cortadora", "ok", reply="hola \ud83d fin")
+        script = Script(next=[nxt(SPAWN), nxt(WAIT)])
+        with mock.patch.object(runner, "run_agent", lambda *a, **k: res):
+            out = self.once(script)
+        self.assertNotIn("detenido", out)
+        self.assertEqual(len(script.of("next")), 2)
+
+    def test_reply_names_never_leave_the_replies_folder(self):
+        self.assertEqual(work._safe_name("../../etc/passwd"), ".._.._etc_passwd")
+        self.assertEqual(work._safe_name(""), "_")
+        for dots in (".", "..", "..."):
+            with self.subTest(name=dots):
+                self.assertNotIn(work._safe_name(dots), (".", ".."))
+                self.assertFalse(set(work._safe_name(dots)) <= {"."})
+
+    def replies(self, jid=JID):
+        folder = self.jobs_dir / ".work" / "replies" / jid
+        return sorted(folder.iterdir()) if folder.is_dir() else []
+
+    def test_an_ok_reply_is_saved_outside_the_job_dir_and_its_path_logged(self):
+        jid = self.make_job(stage="review")
+        before = self.job_bytes(jid)
+        before_files = sorted(p.name for p in self.store.job_dir(jid).iterdir())
+        self.set_plan(default={"json": ok_json("VERDICT: PASS\n\nTodo bien.\n")})
+        self.once(Script(next=[nxt(SPAWN), nxt(WAIT)]))
+        saved = self.replies(jid)
+        self.assertEqual(len(saved), 1)
+        self.assertTrue(saved[0].name.endswith("-atta-cortadora.txt"), saved[0].name)
+        self.assertEqual(saved[0].read_text(encoding="utf-8"), "VERDICT: PASS\n\nTodo bien.\n")
+        self.assertRegex(saved[0].name, r"^\d{8}T\d{12}Z-")
+        self.assertIn(f"{jid} atta-cortadora ok respuesta guardada en {saved[0]}", self.log_text())
+        self.assertEqual(self.job_bytes(jid), before)
+        self.assertEqual(sorted(p.name for p in self.store.job_dir(jid).iterdir()), before_files)
+
+    def test_group_replies_are_saved_one_per_agent(self):
+        jid = self.make_job(stage="review")
+        group = {"action": "spawn-group", "agents": [
+            {"agent": "atta-soldado", "model": "haiku", "prompt": "a"},
+            {"agent": "atta-jardinera-code", "model": "haiku", "prompt": "b"}]}
+        self.set_plan(**{"atta-soldado": {"json": ok_json("uno")},
+                         "atta-jardinera-code": {"json": ok_json("dos")}})
+        self.once(Script(next=[nxt(group), nxt(WAIT)]))
+        got = {p.name.split("Z-", 1)[1]: p.read_text(encoding="utf-8") for p in self.replies(jid)}
+        self.assertEqual(got, {"atta-soldado.txt": "uno", "atta-jardinera-code.txt": "dos"})
+
+    def test_only_the_last_replies_of_a_job_are_kept(self):
+        jid = self.make_job(stage="build")
+        folder = self.jobs_dir / ".work" / "replies" / jid
+        folder.mkdir(parents=True)
+        for n in range(work.KEEP_REPLIES + 5):
+            (folder / f"2020010{1 + n // 100}T{n:012d}Z-atta-cortadora.txt").write_text(
+                f"old {n}", encoding="utf-8")
+        other = self.jobs_dir / ".work" / "replies" / JID2
+        other.mkdir(parents=True)
+        (other / "x.txt").write_text("otro job", encoding="utf-8")
+        self.set_plan(default={"json": ok_json("nueva")})
+        self.once(Script(next=[nxt(SPAWN), nxt(WAIT)]))
+        kept = self.replies(jid)
+        self.assertEqual(len(kept), work.KEEP_REPLIES)
+        self.assertEqual(kept[-1].read_text(encoding="utf-8"), "nueva")
+        self.assertNotIn("old 0", [p.read_text(encoding="utf-8") for p in kept])
+        self.assertEqual(len(self.replies(JID2)), 1)  # other jobs untouched
+
+    def test_empty_replies_and_failed_runs_are_not_saved(self):
+        jid = self.make_job(stage="build")
+        self.set_plan(default={"json": ok_json("   ")})
+        self.once(Script(next=[nxt(SPAWN), nxt(WAIT)]))
+        self.assertEqual(self.replies(jid), [])
+        self.assertNotIn("respuesta guardada", self.log_text())
+        self.set_plan(default={"json": ok_json("se rompió", is_error=True), "exit": 1})
+        self.once(Script(next=[nxt(SPAWN), nxt(WAIT)]))
+        self.assertEqual(self.replies(jid), [])
+
+    def test_a_failure_to_save_is_logged_and_the_job_goes_on(self):
+        jid = self.make_job(stage="build")
+        (self.jobs_dir / ".work").mkdir(parents=True, exist_ok=True)
+        (self.jobs_dir / ".work" / "replies").write_text("un archivo", encoding="utf-8")
+        self.set_plan(default={"json": ok_json("hola")})
+        script = Script(next=[nxt(SPAWN), nxt(WAIT)])
+        out = self.once(script)
+        self.assertIn(f"{jid} respuesta no pude guardar la respuesta de atta-cortadora", out)
+        self.assertIn(f"{jid} atta-cortadora ok", out)
+        self.assertEqual(len(script.of("next")), 2)  # not stopped
+
+    def test_a_different_retry_prompt_after_a_missing_review_relaunches(self):
+        self.make_job(stage="review")
+        first = {"action": "spawn-group", "agents": [
+            {"agent": "atta-jardinera-code", "model": "haiku", "prompt": "escribe tu revisión"}]}
+        retry = {"action": "spawn-group", "agents": [
+            {"agent": "atta-jardinera-code", "model": "haiku",
+             "prompt": "escribe tu revisión. Ya corriste pero no se creó el archivo"}]}
+        self.set_plan(default={"json": ok_json("VERDICT: PASS (solo en la respuesta)")})
+        script = Script(next=[nxt(first), nxt(retry), nxt(WAIT)])
+        out = self.once(script)
+        self.assertEqual(len(self.claude_calls()), 2)
+        self.assertEqual(len(script.of("next")), 3)
+        self.assertNotIn("detenido", out)
+        self.assertEqual(len(self.replies()), 2)
+
     # ------------------------------------------------------------ queue
     def test_pass_is_marked_active_during_the_queue_phase(self):  # S5, L12 blocker 1
         seen = {}
