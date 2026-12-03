@@ -760,10 +760,11 @@ una conversación de planeación en gentle-ai (Pi) en un issue con ese formato: 
 prescribir la implementación, 2 a 4 criterios verificables (los textos exactos entre «…», que la
 Guía copia tal cual), lo que queda fuera de alcance y las dependencias.
 
-- Vive en `atta/templates/pi/skills/atta-ticket/` (`SKILL.md` y la plantilla `assets/ticket.md`).
-- Para usarlo en todos tus repositorios, cópialo a tu carpeta de skills de Pi:
-  `cp -R atta/templates/pi/skills/atta-ticket ~/.pi/agent/skills/` (en Windows,
-  `%USERPROFILE%\.pi\agent\skills\`). Se activa con frases como «crear ticket para atta».
+- Vive en su propio repositorio, [esneyder/atta-skills](https://github.com/esneyder/atta-skills),
+  y funciona en Pi / gentle-ai y en Claude Code. Para instalarlo, clónalo y copia la carpeta de la
+  skill a tu carpeta de skills: `cp -R atta-skills/skills/atta-ticket ~/.pi/agent/skills/` (o
+  `~/.claude/skills/`; en Windows, `%USERPROFILE%\.pi\agent\skills\`). Se activa con frases como
+  «crear ticket para atta».
 - Nunca crea el issue sin mostrarte el borrador y recibir un sí explícito, y **nunca lo encola
   por su cuenta**: la label `atta` (o `labels.queue`) solo la pone si se lo pides, porque ese gesto
   es el que autoriza a la fábrica a trabajar y gastar.

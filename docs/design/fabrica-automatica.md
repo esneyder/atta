@@ -1,6 +1,6 @@
 # Fábrica automática: del plan en gentle-ai al tablero y a la colonia
 
-Estado: **motor hecho (A3, P3)**: el conductor `atta work` ya corre (rama `feat/a3-conductor`, `odd/tasks/a3-conductor.md`). P1 (skill de tickets) hecha: `atta/templates/pi/skills/atta-ticket/` (README §5.6). Siguen como propuesta, sin implementar: P2 (disparador por tablero), P5 (varios checkouts y servicio por sistema operativo) y P4. Complementa a [arquitectura.md](arquitectura.md).
+Estado: **motor hecho (A3, P3)**: el conductor `atta work` ya corre (rama `feat/a3-conductor`, `odd/tasks/a3-conductor.md`). P1 (skill de tickets) hecha: skill `atta-ticket` en [esneyder/atta-skills](https://github.com/esneyder/atta-skills) (README §5.6). Siguen como propuesta, sin implementar: P2 (disparador por tablero), P5 (varios checkouts y servicio por sistema operativo) y P4. Complementa a [arquitectura.md](arquitectura.md).
 
 ## 1. Objetivo
 
