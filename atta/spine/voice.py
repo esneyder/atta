@@ -66,6 +66,44 @@ def gate_config_stopped(reason: str | None = None) -> str:
     return f"{text} {reason}" if reason else text
 
 
+def base_red_steps(job_id: str, worktree: str, base_ref: str) -> list[str]:
+    """U8: the commands that get a job out of a base stop, in the order that works: advance first
+    (a gate that passes while the job is still in needs-human cannot be advanced afterwards), then
+    bring the fixed base into the job's branch (the worktree still carries the red base), then
+    the Filtro. The worktree path goes in double quotes so the lines paste as they are into bash,
+    zsh, cmd and PowerShell, with spaces («AI Generator») or Windows backslashes."""
+    wt = f'"{worktree}"'
+    return [f"atta advance {job_id} gate",
+            f"git -C {wt} fetch origin",
+            f"git -C {wt} merge --no-edit {base_ref}",
+            f"atta gate {job_id} --worktree {wt} --base {base_ref}"]
+
+
+def gate_base_stopped(reason: str | None = None, job: dict | None = None,
+                      integration_branch: str = "develop") -> str:
+    """U8: the Filtro stopped because every failing check also fails on the base the job started
+    from (gate → needs-human, no round spent)."""
+    text = ("El Filtro se detuvo: la base está en rojo, no el código del job, y no gasta ronda.")
+    if reason:
+        text += f" {reason}"
+    jid = (job or {}).get("id")
+    if jid and (job or {}).get("worktree"):
+        steps = base_red_steps(jid, job["worktree"], f"origin/{integration_branch}")
+        text += (f" Arregla la base en un PR aparte y mézclalo en {integration_branch}; después, "
+                 "en este orden: " + "; ".join(f"{n}) `{c}`" for n, c in enumerate(steps, 1))
+                 + ".")
+    else:
+        text += (" Arregla la base en un PR aparte; después corre el Filtro otra vez con "
+                 "`atta advance <job> gate`, trae la base arreglada a la rama del job "
+                 "(`git merge origin/<rama base>` en su worktree) y `atta gate`.")
+    return text
+
+
+def gate_base_retry() -> str:
+    """U8: the person fixed the base; the Filtro runs again in the same round."""
+    return "La base ya está arreglada: el Filtro vuelve a correr en la misma ronda."
+
+
 def gate_config_retry() -> str:
     """T9: the configuration is fixed; the Filtro runs again in the same round."""
     return "La configuración ya está lista: el Filtro vuelve a correr en la misma ronda."
@@ -218,10 +256,17 @@ def for_transition(job: dict, frm: str, to: str, integration_branch: str = "deve
         if isinstance(failure, dict) and failure.get("kind") == "config":
             reason = failure.get("reason")
             return gate_config_stopped(reason if isinstance(reason, str) else None)
+        if isinstance(failure, dict) and failure.get("kind") == "base":
+            reason = failure.get("reason")
+            return gate_base_stopped(reason if isinstance(reason, str) else None, job,
+                                     integration_branch)
         return rounds_exhausted(job["gate_rounds"])
     if frm == "spec-review" and to == "needs-human":
         return vigia_revise_cap(int(job.get("spec_reviews") or 0))
     if frm == "needs-human" and to == "gate":
+        failure = job.get("gate_failure")
+        if isinstance(failure, dict) and failure.get("kind") == "base":
+            return gate_base_retry()
         return gate_config_retry()
     if frm == "approve" and to == "merging":
         return reina_approved(job["pr"])

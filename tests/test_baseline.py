@@ -171,6 +171,56 @@ class CheckTests(BaselineBase):
         self.assertFalse((self.jobs_dir / ".baseline").exists())
 
 
+class PerCheckResultsTests(BaselineBase):
+    """U8: the cache keeps the outcome of each check, and `failing_checks` reads it."""
+
+    def failing(self, cfg=None, sha=None):
+        return baseline.failing_checks(self.root, cfg or self.cfg, sha or self.sha,
+                                       jobs_dir=self.jobs_dir)
+
+    def test_the_cache_stores_pass_or_fail_per_check_in_run_order(self):
+        self.set_checks([{"name": "lint", "run": f'{PY} "{self.script}"', "shell": SHELL},
+                         {"name": "tests", "run": f'{PY} "{self.script}"', "shell": SHELL}])
+        self.set_plan(1, 1)  # lint red on attempt 1 and 2 (fail-fast: tests never ran)
+        result = self.check()
+        self.assertEqual(result["checks"], {"lint": "fail"})
+        cached = json.loads(self.cache_file().read_text(encoding="utf-8"))
+        self.assertEqual(cached["checks"], {"lint": "fail"})
+        self.assertEqual(self.failing(), ["lint"])
+
+    def test_a_green_base_has_no_failing_checks(self):
+        self.check()
+        self.assertEqual(json.loads(self.cache_file().read_text(encoding="utf-8"))["checks"],
+                         {"tests": "pass"})
+        self.assertEqual(self.failing(), [])
+
+    def test_the_retry_outcome_is_the_one_kept(self):
+        self.set_plan(1, 0)
+        self.check()
+        self.assertEqual(self.failing(), [])
+
+    def test_unknown_when_nothing_is_cached_or_the_sha_differs(self):
+        self.assertIsNone(self.failing())
+        self.check()
+        self.assertIsNone(self.failing(sha="f" * 40))
+        self.assertIsNone(baseline.failing_checks(self.root, self.cfg, None,
+                                                  jobs_dir=self.jobs_dir))
+
+    def test_an_old_cache_file_without_checks_is_unknown(self):
+        self.check()
+        data = json.loads(self.cache_file().read_text(encoding="utf-8"))
+        del data["checks"]
+        self.cache_file().write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.check()["result"], "pass")  # still a valid cached result
+        self.assertIsNone(self.failing())
+
+    def test_unknown_when_the_mode_is_off(self):
+        self.set_plan(1, 1)
+        self.check()
+        self.assertEqual(self.failing(), ["tests"])
+        self.assertIsNone(self.failing(cfg_with("off")))
+
+
 class RedBaseFlow(BaselineBase):
     """origin/develop is red: the check fails twice."""
 

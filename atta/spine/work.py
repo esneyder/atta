@@ -18,8 +18,11 @@ Rules per job (`drive`), the same as the skill (S4):
   - `spawn` / `spawn-group` → `runner.run_agent` / `run_group` in the main checkout with the stage
     limit of `timeouts.limits(cfg)`. `ok` from the Exploradora → `atta save-artifact <job> intake
     --from-reply <temp file>` (exit 2: stop). `model-failed` → `atta model-failed` once per failed
-    agent (exit 2: stop), unless the same result carries a guard denial (then it is a guard-deny).
-    `guard-deny` → stop, the guard's message logged verbatim. `error` → stop. `timeout` → just ask
+    agent (exit 2: stop), also when the same result carries a guard denial.
+    `guard-deny` (U7) is a warning, not a stop: one line «aviso del guard: <message>» per denied
+    agent (the guard's message verbatim, also kept in status.json for the board), then the run is
+    handled as `ok` (the Exploradora's reply is saved) and `atta next` is asked again; the
+    repeated-spawn rule below stops the job only if the agent wrote nothing. `error` → stop. `timeout` → just ask
     `atta next` (the spine's `timeouts.handle` decides the retry; not counted as a repeated spawn).
   - the same spawn / spawn-group asked again right after those agents finished, with nothing in
     between, means they wrote nothing → stop. A different model or prompt is a new action.
@@ -40,7 +43,9 @@ shared). A person editing those files while the conductor runs trips it too: res
 
 A stopped job is skipped for the rest of this process's life and retried only when its stage
 changes (a person moved it) or after a restart of the conductor. Pause: marker file; status: a
-small JSON written each pass. One conductor per checkout: lock on `<jobs>/.work/.lock`.
+small JSON written each pass: the per-job outcome (`summary`), the reason of every stopped job
+(`stopped`: {job: {text, at}}) and the last `GUARD_KEEP` guard warnings per job (`guard`: {job:
+[{at, agent, text}]}), which the board shows. One conductor per checkout: lock on `<jobs>/.work/.lock`.
 Stopping: SIGINT/SIGTERM (POSIX) only set a flag; workers finish their current step (the `then`
 of a `run` included), start no new `atta next`, and the main thread waits on per-worker Events
 (never `join`: CPython <= 3.12 loses a live thread when a signal lands in it), then writes the
@@ -76,6 +81,7 @@ LOG_FILE = "work.log"
 STATUS_FILE = "status.json"
 HOLDER_FILE = "holder.json"
 PAUSE_FILE = "paused"
+GUARD_KEEP = 5                      # guard warnings kept per job in status.json
 MIN_INTERVAL_S = 10
 DEFAULT_INTERVAL_S = 60
 SPINE_TIMEOUT_S = 3600
@@ -214,6 +220,8 @@ class Conductor:
         self.signalled = False              # set by the signal handler (no locks there)
         self._held: dict[str, dict] = {}    # job id → {"slots": Semaphore, "held": bool}
         self.stopped: dict[str, str] = {}   # job id → stage it was stopped in
+        self.stop_notes: dict[str, dict] = {}   # job id → {text, at} (why it was stopped)
+        self.guard_notes: dict[str, list] = {}  # job id → last GUARD_KEEP {at, agent, text}
         self._log_lock = threading.Lock()
         self.passes = 0
         self._wiring = wiring_fingerprint(self.root)
@@ -302,6 +310,7 @@ class Conductor:
                     summary[jid] = "detenido (misma etapa): reinicia el conductor o mueve el job"
                     continue
                 del self.stopped[jid]
+                self.stop_notes.pop(jid, None)
                 self.log(jid, "reintento", f"la etapa cambió a {stage}")
             active.append(jid)
         slots = threading.Semaphore(max(int(self._cfg.get("concurrency") or 1), 1))
@@ -353,7 +362,9 @@ class Conductor:
     def _record(self, summary) -> None:
         status = _read_json(self.dir / STATUS_FILE) or {}
         status.update(last_pass_at=to_iso(utcnow()), passes=self.passes, summary=summary,
-                      pass_active=False)
+                      pass_active=False,
+                      stopped={j: dict(n) for j, n in self.stop_notes.items() if j in self.stopped},
+                      guard={j: list(n) for j, n in self.guard_notes.items()})
         try:
             _write_json(self.dir / STATUS_FILE, status)
         except OSError:
@@ -401,6 +412,7 @@ class Conductor:
                 kind, text = "stopped", f"error inesperado: {type(exc).__name__}: {exc}"
             if kind == "stopped":
                 self.stopped[jid] = self._stage(jid) or ""
+                self.stop_notes[jid] = {"text": text, "at": to_iso(utcnow())}
                 self.log(jid, "detenido", text)
             summary[jid] = f"{kind}: {text}" if text else kind
         finally:
@@ -409,6 +421,13 @@ class Conductor:
                 slots.release()
             self._held.pop(jid, None)
             finished.set()
+
+    def _guard_warning(self, jid, agent, message) -> None:
+        """U7: a guard denial is a warning: logged verbatim and kept (bounded) for the board."""
+        self.log(jid, agent, f"aviso del guard: {message}")
+        note = {"at": to_iso(utcnow()), "agent": agent, "text": message}
+        with self._log_lock:
+            self.guard_notes[jid] = (self.guard_notes.get(jid, []) + [note])[-GUARD_KEEP:]
 
     def _add_costs(self, jid, results) -> None:
         """U6: what each run cost (`claude -p` reports it) goes to the job's `cost_usd`, which the
@@ -521,20 +540,21 @@ class Conductor:
         if reason:
             return reason
         for r in results:
-            denial = r.detail if r.status == "guard-deny" else None
+            denial = (r.detail if r.status == "guard-deny" else r.guard) or None
             if r.status == "model-failed" and r.permission_denials:
                 try:
                     denial = runner._guard_denial(self.root, r.agent, r.permission_denials)
                 except Exception as exc:  # noqa: BLE001
                     return f"No se pudo consultar el guard sobre {r.agent}: {exc}"
             if denial:
-                return f"el guard denegó a {r.agent}: {denial}"
+                self._guard_warning(jid, r.agent, denial)
         for r in results:
             if r.status == "error":
                 return f"{r.agent} falló: {r.detail}"
         timed_out = False
         for r in results:
-            if r.status == "ok" and r.agent == "atta-exploradora":
+            if r.agent == "atta-exploradora" and (r.status == "ok"
+                                                  or (r.status == "guard-deny" and r.reply)):
                 reason = self._save_intake(jid, r.reply)
                 if reason:
                     return reason

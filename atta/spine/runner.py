@@ -81,6 +81,7 @@ class Result:
     returncode: int | None = None
     cost_usd: float | None = None
     permission_denials: tuple = ()
+    guard: str = ""           # the guard's message when it denied something on a run that failed
 
 
 def command() -> list[str]:
@@ -228,11 +229,12 @@ def classify(agent: str, returncode: int, stdout: str, stderr: str, root=None) -
     except Exception as exc:  # never `ok` when the guard could not be asked
         return Result(agent, "error", detail=f"No se pudo consultar el guard sobre una "
                       f"denegación ({type(exc).__name__}: {exc}).", **common)
+    if failed:  # a crashed run stays an error; the denial rides along (never `ok`, never a pass)
+        return Result(agent, "error", detail=(reply or stderr.strip()
+                                              or f"claude salió con código {returncode}"),
+                      guard=denied or "", **common)
     if denied:
         return Result(agent, "guard-deny", detail=denied, **common)
-    if failed:
-        return Result(agent, "error", detail=(reply or stderr.strip()
-                                              or f"claude salió con código {returncode}"), **common)
     return Result(agent, "ok", **common)
 
 
