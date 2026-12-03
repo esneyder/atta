@@ -696,6 +696,124 @@ class BuildMissingArtifactTest(NextBase):
         self.assertNotIn("already ran", action["prompt"])  # no pending → still the first spawn
 
 
+class ReviewMissingArtifactTest(NextBase):
+    """A reviewer finished without writing its review file: one retry of only that reviewer
+    (a different prompt, its clock restarted), then needs-human; never the same spawn twice."""
+
+    call_next = BuildContractTest.call_next
+    counters = BuildContractTest.counters
+
+    def setUp(self):
+        super().setUp()
+        self.routed(risk="high", reviewers=(CODE, SECURITY, UX))
+        self.with_worktree()
+        self.job.update(stage="review", pr=7)
+        self.jobs.save(self.job)
+        self.rd = self.dir / "round-1"
+
+    def agents(self, action):
+        return {a["agent"]: a for a in action["agents"]}
+
+    def test_first_prompt_names_the_write_tool(self):
+        action = self.call_next()
+        for spawn in action["agents"]:
+            self.assertIn("with the Write tool", spawn["prompt"])
+            self.assertIn("a review only in your final reply does not count", spawn["prompt"])
+            self.assertIn("and nothing else.", spawn["prompt"])
+        self.assertNotIn("review_missing_retry", self.job)
+
+    def test_launched_reviewer_without_its_file_gets_a_different_prompt_alone(self):
+        first = self.agents(self.call_next())
+        self.write("round-1/review-code.md", PASS)
+        self.write("round-1/review-security.md", PASS)
+        before = self.counters()
+        action = self.call_next()
+        self.assertEqual(action["action"], "spawn-group")
+        self.assertEqual([a["agent"] for a in action["agents"]], ["atta-jardinera-ux"])
+        prompt = action["agents"][0]["prompt"]
+        self.assertNotEqual(prompt, first["atta-jardinera-ux"]["prompt"])
+        self.assertIn(f"already ran in this round but {self.rd / 'review-ux.md'} was not "
+                      "created", prompt)
+        self.assertIn(f"Create {self.rd / 'review-ux.md'} with the Write tool", prompt)
+        self.assertIn("a review in your reply does not count", prompt)
+        self.assertEqual(self.job["review_missing_retry"],
+                         {"round": 1, "since": PAST, "reviewers": ["ux"]})
+        self.assertEqual(self.counters(), before)
+        self.assertEqual((self.rd / "review-code.md").read_text(encoding="utf-8"), PASS)
+        self.assertNotIn("review_missing_retry", action)
+        self.assertNotIn("restart", action["agents"][0])
+
+    def test_retry_restarts_the_pending_clock(self):
+        self.call_next()
+        pending = [dict(e, at=FUTURE) for e in self.job["pending_agent"]]
+        self.jobs.save(dict(self.job, pending_agent=pending))
+        self.write("round-1/review-code.md", PASS)
+        self.write("round-1/review-security.md", PASS)
+        self.call_next()
+        by_agent = {e["agent"]: e["at"] for e in self.job["pending_agent"]}
+        self.assertLess(by_agent["atta-jardinera-ux"], FUTURE)  # restarted: now
+        self.assertEqual(by_agent["atta-soldado"], FUTURE)  # not relaunched: untouched
+
+    def test_missing_again_after_the_retry_goes_to_needs_human(self):
+        self.call_next()
+        self.write("round-1/review-code.md", PASS)
+        self.write("round-1/review-security.md", PASS)
+        self.call_next()
+        before = self.counters()
+        action = self.call_next()
+        note = self.dir / "review-missing.md"
+        self.assertEqual(action, self.run_action(
+            "label", JID, "add", self.cfg["labels"]["needs_human"],
+            then=[["atta", "comment", JID, "--role", "jardineras", "--file", str(note)],
+                  ["atta", "advance", JID, "needs-human"]]))
+        text = note.read_text(encoding="utf-8")
+        self.assertIn("La reviewer ux terminó dos veces sin escribir round-1/review-ux.md", text)
+        self.assertEqual(self.counters(), before)
+        self.assertEqual(self.call_next(), action)  # asking again does not loop
+
+    def test_soldado_escalation_is_signed_by_the_soldado(self):
+        self.call_next()
+        self.write("round-1/review-code.md", PASS)
+        self.write("round-1/review-ux.md", PASS)
+        self.call_next()
+        action = self.call_next()
+        self.assertEqual(action["then"][0][3:5], ["--role", "soldado"])
+
+    def test_a_late_review_after_the_retry_goes_on(self):
+        self.call_next()
+        self.write("round-1/review-code.md", PASS)
+        self.write("round-1/review-security.md", PASS)
+        self.call_next()
+        self.write("round-1/review-ux.md", PASS)
+        self.assertEqual(self.call_next(), self.run_action("advance", JID, "approve"))
+
+    def test_retry_of_an_earlier_stage_entry_does_not_count(self):
+        self.call_next()
+        self.jobs.save(dict(self.jobs.load(JID), review_missing_retry={
+            "round": 1, "since": "2019-01-01T00:00:00Z", "reviewers": ["ux", "code", "security"]}))
+        action = self.call_next()
+        self.assertTrue(all("already ran" in a["prompt"] for a in action["agents"]))
+
+    def test_a_stage_timeout_relaunches_the_plain_group_not_the_retry(self):
+        self.call_next()
+        pending = [dict(e, at="2020-01-02T00:00:00Z") for e in self.job["pending_agent"]]
+        self.jobs.save(dict(self.job, pending_agent=pending))
+        self.write("round-1/review-code.md", PASS)
+        self.write("round-1/review-security.md", PASS)
+        action = self.call_next_with_stderr()
+        self.assertNotIn("already ran", action["agents"][0]["prompt"])
+        self.assertNotIn("review_missing_retry", self.job)
+
+    def call_next_with_stderr(self):
+        return BuildMissingArtifactTest.next_with_stderr(self)[0]
+
+    def test_a_reviewer_never_launched_gets_the_plain_spawn(self):
+        action = self.call_next()
+        self.assertEqual(len(action["agents"]), 3)
+        self.assertTrue(all("already ran" not in a["prompt"] for a in action["agents"]))
+        self.assertNotIn("review_missing_retry", self.job)
+
+
 class GateTest(NextBase):
     def setUp(self):
         super().setUp()

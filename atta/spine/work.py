@@ -26,6 +26,8 @@ Rules per job (`drive`), the same as the skill (S4):
   - `run` → argv, then each `then` command in order; `atta ...` runs as
     `python -m atta.spine.cli ...`. Exit 0 ok, 1 negative verdict (keep going, `then` included),
     2 or anything else stops the job and skips the remaining `then`.
+  - A reply of an agent that ended ok is kept in `<jobs>/.work/replies/<job>/<UTC>-<agent>.txt`
+    (the last 20 per job; never in the job folder) and its path goes on the agent's log line.
   - `wait` → logged, the job is left for this pass; `done` → finished.
   - `awaiting-merge`: `atta merge` at most once per pass; when it prints «sigue esperando tu
     revisión» the job is not asked again this pass.
@@ -57,6 +59,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -72,6 +75,8 @@ from .store import StoreError
 from .timeutil import to_iso, utcnow
 
 WORK_DIR = ".work"
+REPLIES_DIR = "replies"
+KEEP_REPLIES = 20
 LOG_FILE = "work.log"
 STATUS_FILE = "status.json"
 HOLDER_FILE = "holder.json"
@@ -148,6 +153,11 @@ def _changed(before: dict, after: dict) -> list[str]:
 
 
 # ---------------------------------------------------------------- status files
+
+def _safe_name(text) -> str:
+    """A file-name part: letters, digits, `.`, `_` and `-` only."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", str(text)) or "_"
+
 
 def work_dir(jobs_root) -> Path:
     return Path(jobs_root) / WORK_DIR
@@ -515,7 +525,10 @@ class Conductor:
         else:
             results = runner.run_group(self.root, list(key), limit)
         for r in results:
-            self.log(jid, f"{r.agent}", r.status + (f" ({r.reason})" if r.reason else ""))
+            line = r.status + (f" ({r.reason})" if r.reason else "")
+            if r.status == "ok" and r.reply.strip():
+                line += self._save_reply(jid, r)
+            self.log(jid, f"{r.agent}", line)
         self._add_costs(jid, results)
         reason = self._wiring_changed()
         if reason:
@@ -547,6 +560,27 @@ class Conductor:
             elif r.status == "timeout":
                 timed_out = True
         return "timeout" if timed_out else None
+
+    def _save_reply(self, jid, r) -> str:
+        """Keep the reply of an agent that ended ok under the conductor's own dir (never the job
+        dir), the last KEEP_REPLIES per job. Returns the text to add to the log line; a failure
+        to save is logged and never stops the job."""
+        try:
+            folder = self.dir / REPLIES_DIR / _safe_name(jid)
+            folder.mkdir(parents=True, exist_ok=True)
+            stamp = utcnow().strftime("%Y%m%dT%H%M%S%fZ")
+            path = folder / f"{stamp}-{_safe_name(r.agent)}.txt"
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(r.reply)
+            for old in sorted(p for p in folder.iterdir() if p.suffix == ".txt")[:-KEEP_REPLIES]:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+            return f" respuesta guardada en {path}"
+        except OSError as exc:
+            self.log(jid, "respuesta", f"no pude guardar la respuesta de {r.agent}: {exc}")
+            return ""
 
     def _save_intake(self, jid, reply) -> str | None:
         fd, name = tempfile.mkstemp(prefix=f"atta-reply-{jid}-", suffix=".txt")
