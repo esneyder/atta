@@ -301,6 +301,8 @@ Hallazgos del usuario al usar la versión con `atta work`, el hormiguero interac
 
 **Resueltos del mismo análisis:** permitir comandos a la Cortadora sin pedir aprobación (resuelto con `--allowedTools Bash` para los roles que declaran Bash, PR #52) y ver el costo (resuelto: `atta work` registra `total_cost_usd`, PR #60; `prices_usd_per_mtok` no hace falta para eso).
 
+**U12 (nota, la fila la agrega el PR #63):** `## Acceptance` de `build.md` tolera líneas en blanco, subtítulos `###` y líneas sin ✓/✗ que no traen un criterio de `spec.md` (#634 escaló por un subtítulo «Tabla «Caso | Esperado»…»); el reintento cita la línea y la regla rota. Hecho en `fix/build-acceptance-contract`.
+
 **Orden sugerido:** U6 (pequeño y medible) → U5 (merge de #57 y auditoría de UX) → U1 + U2 (una sola pieza: servicio por máquina y hormiguero unificado) → U4 (planeación ordenada en la skill y la cola) → U3 (diseño de producto cloud).
 
 ## 7. Decisiones
