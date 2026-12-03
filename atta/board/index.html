@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="atta-token" content="">
 <title>El hormiguero · Atta</title>
 <link rel="icon" type="image/svg+xml" href="atta-marca.svg">
 <link rel="stylesheet" href="tokens.css">
@@ -17,9 +18,10 @@
   <img class="logo logo-oscuro" src="atta-logo-oscuro.svg" alt="Atta" width="96" height="38">
   <div class="ctx">
     <h1>El hormiguero</h1>
-    <span class="meta">Integra en <code id="branch">develop</code> · solo lectura</span>
+    <span class="meta">Integra en <code id="branch">develop</code> · responde a la colonia</span>
   </div>
   <div class="spacer"></div>
+  <span class="chip conductor" id="conductor-chip" hidden></span>
   <span class="meta live" id="live">Buscando jobs…</span>
   <button class="btn" id="theme" type="button" aria-pressed="false">Tema oscuro</button>
 </header>
@@ -33,10 +35,13 @@
 </section>
 
 <div id="alerts"></div>
+<div class="banner" id="conductor-banner" role="region" aria-label="Estado del conductor" hidden></div>
 <p class="meta swipe">Desliza para recorrer las 7 columnas →</p>
 <main class="board" id="board" tabindex="-1" aria-label="Camino de hormigas: jobs por etapa"></main>
 <p class="warnings meta" id="warnings" hidden></p>
 
+<div class="d-handle" id="d-handle" role="separator" aria-orientation="vertical" aria-label="Ajustar el ancho del panel (flechas izquierda y derecha)" tabindex="0" hidden></div>
 <aside class="drawer" id="drawer" role="dialog" aria-modal="false" aria-labelledby="d-title" hidden></aside>
+<div class="reader-backdrop" id="reader" hidden></div>
 </body>
 </html>

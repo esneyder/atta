@@ -558,12 +558,16 @@ independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
   de esa pregunta, `atta queue` muestra el job como `wait`; cuando comenta, sale `resume` y `/atta run`
   corre `atta refresh <job>`, que vuelve a leer el issue (con la respuesta) en `issue.md`, quita la
   label y devuelve el job a intake, donde la Exploradora decide otra vez. También puedes correr
-  `atta refresh <job>` a mano.
+  `atta refresh <job>` a mano. Sin abrir el issue: en el hormiguero (sección 12) el cuadro
+  «Responder» del job publica tu respuesta como comentario del issue (solo cuenta como la
+  respuesta del autor si quien opera Atta, el usuario de `gh`, es quien abrió el issue).
 - **`needs-human`** (la Cortadora se bloqueó o terminó dos veces sin escribir `build.md`, se acabaron las rondas, una revisión salió inválida, la
-  Reina escaló o el merge falló): corre `/atta <tu respuesta>`. `/atta` copia tu texto, sin cambios, a
-  `atta/jobs/<job>/feedback-<k>.md` (`k` = 1, 2, …) y corre `atta advance <job> build`. La Cortadora
-  lee todo el feedback y las revisiones anteriores en la siguiente ronda. Si el job ya no tiene
-  arreglo: `atta advance <job> rejected`.
+  Reina escaló o el merge falló): responde con `atta feedback <job> "<tu respuesta>"`
+  (o `/atta <tu respuesta>`, que lo usa) o con el cuadro «Responder» del hormiguero. Cualquiera de
+  las tres copia tu texto, sin cambios, a `atta/jobs/<job>/feedback-<k>.md` (`k` = 1, 2, …) y
+  mueve el job a `build`, igual que `atta advance <job> build`. La Cortadora lee todo el feedback y
+  las revisiones anteriores en la siguiente ronda, y el conductor (`atta work`) lo toma en su
+  próxima vuelta. Si el job ya no tiene arreglo: `atta advance <job> rejected`.
 - **`awaiting-merge`** (la Reina aprobó, pero el riesgo supera `delivery.auto_merge_up_to`): es
   normal, no un error. El PR está listo (fuera de borrador, sincronizado con `develop` y con el
   Filtro pasado), con un comentario de la Reina y la label `atta:needs-review` en el issue. Revísalo
@@ -885,6 +889,17 @@ Mueve el job a otra etapa. Antes de moverlo valida, en este orden:
 
 Si todo pasa, escribe una línea en `events.jsonl`, actualiza `job.json` y muestra el mensaje del rol
 («La Exploradora aceptó el issue #12 (riesgo medio).»). Si no, sale con `2` y no cambia nada.
+
+#### `feedback <job> <texto> | - | --from-file <archivo>`
+
+Tu respuesta a un job que espera a una persona, sin pasar por un LLM: guarda el texto, byte a byte,
+en `atta/jobs/<job>/feedback-<k>.md` (`k` es el siguiente número libre) y mueve el job a `build`
+como `atta advance <job> build`. El texto va como argumento, con `-` (stdin, útil para varias
+líneas) o con `--from-file`; debe ser UTF-8 y no estar vacío. Solo vale en `needs-human`:
+`needs-info` se responde en el issue (y `atta refresh`) y `awaiting-merge` se revisa y mergea en el
+PR; ambos salen con `2`, igual que un job inexistente, un id inválido o un texto vacío, sin cambiar
+nada. Si el avance falla, el archivo recién creado se borra. Como `work`, solo lo corre una persona:
+el guard lo deniega dentro de un subagente.
 
 #### `route <job>`
 
@@ -1969,6 +1984,20 @@ atta-board --jobs-dir tests/fixtures/jobs    # jobs de ejemplo, desde un checkou
 
 Abre <http://127.0.0.1:8765/>.
 
+- **Responder a la colonia**: cuando un job espera a una persona, la cabecera fija de su detalle
+  muestra la pregunta de la colonia y un cuadro «Responder» con el botón «Enviar»:
+  - `needs-human`: la pregunta sale del último artefacto que escaló (el `## Summary` de
+    `decision.md`, el aviso de tiempo agotado o el `build.md` con `STATUS: BLOCKED`). Tu texto se
+    guarda como `atta feedback` (`feedback-<k>.md`) y el job vuelve a `build`; el conductor lo toma
+    en su próxima vuelta. Confirma: «Respuesta guardada: el conductor la toma en su próxima vuelta.»
+  - `needs-info`: la pregunta es el `## Questions` de la Exploradora (`intake.md`). Tu texto se
+    publica como comentario del issue con `gh` (sin la marca de Atta: es tu respuesta). Si quien
+    opera `gh` es quien abrió el issue, `atta queue` lo cuenta como su respuesta y el conductor corre
+    `atta refresh`; si no, el comentario se publica igual y el hormiguero avisa que la Exploradora
+    espera la respuesta del autor del issue.
+  - En cualquier otra etapa no hay cuadro y el servidor responde `409`. Si algo falla (por ejemplo
+    `gh`), muestra el mensaje y puedes reintentar; el texto no se pierde. El cuadro conserva lo que
+    escribes aunque la página se actualice.
 - **Camino de hormigas**: un tablero kanban por etapa. La hormiga camina en la columna donde hay
   trabajo corriendo.
 - **Estados**: en curso ◐ (ocre chicamocha), aprobado ✓ (verde hoja), te necesita ⚑ (rojizo culona).
@@ -1982,19 +2011,31 @@ Abre <http://127.0.0.1:8765/>.
 - **Tema** claro u oscuro con el botón de arriba; respeta *reducir movimiento*.
 - Se actualiza cada 5 s y se pausa cuando la pestaña no está visible.
 
-### API (solo lectura)
+### API (lectura, y una sola escritura)
 
 | Ruta | Devuelve |
 |---|---|
 | `GET /api/jobs` | Todos los jobs con etapa, rondas, veredictos, tiempos y estadísticas globales; `jobs[].blocked` y `stats.blocked` son la espera por `BLOCKED-BY` por etapa (segundos), fuera de los tiempos |
 | `GET /api/jobs/<id>/files` | Artefactos `.md` del job con su primera línea y su `## Summary` |
 | `GET /api/jobs/<id>/file?path=<ruta>` | Contenido de un artefacto `.md` del job, como texto plano |
+| `POST /api/jobs/<id>/reply` | La única escritura: `{"text": "..."}` con el header `X-Atta-Token`; responde `{"ok": true, ...}` o `{"error": "..."}` en español (`400` cuerpo inválido, `403` token u origen, `404` job, `409` etapa o un job sin la URL de su issue, `413`, `415`, `502` si falla `gh` o el issue que ve `gh` no es el del job) |
 
 ### Seguridad del dashboard
 
 - Escucha solo en `127.0.0.1` por defecto. Con `--host 0.0.0.0` avisa: «escucha fuera de esta
   máquina; el tablero no tiene autenticación.»
-- Solo lectura: cualquier método de escritura responde `405`.
+- El hormiguero ya no es estrictamente de solo lectura: tiene **exactamente una** acción de escritura,
+  responder a un job que espera a una persona (`POST /api/jobs/<id>/reply`). Cualquier otro método
+  de escritura o ruta responde `405`. Esa acción se protege así:
+  - solo con el servidor en loopback y con el `Host` validado (con `--host 0.0.0.0` no responde);
+  - un token aleatorio generado al arrancar, que solo lleva el `index.html` que sirve el propio
+    servidor (nunca una respuesta de `/api` ni el log), comparado en tiempo constante;
+  - `Origin` obligatorio e igual al origen del servidor (`Sec-Fetch-Site`, si viene, `same-origin`);
+  - `Content-Type: application/json`, cuerpo de hasta 64 KiB y texto UTF-8 no vacío;
+  - sin cabeceras CORS: una página de otro origen no puede leer ni escribir (el header propio
+    `X-Atta-Token` fuerza una consulta previa que el servidor nunca autoriza);
+  - el id del job pasa por el mismo validador que las lecturas, y el texto nunca llega a un shell:
+    va a un archivo o a `gh` por stdin.
 - Cada lectura queda confinada a la carpeta de su job (se rechazan `..`, rutas absolutas, symlinks,
   junctions de Windows y hardlinks) y solo se sirven archivos `.md`.
 - Valida el header `Host` (contra *DNS rebinding*), usa Content-Security-Policy estricta y muestra
@@ -2036,7 +2077,7 @@ UTF-8 en todos los sistemas. El color se adapta a la terminal: truecolor, 256 o 
 | Ocultar el diff | Validación estricta de `--base`, sin objetos `git replace`, worktree limpio |
 | Bucles infinitos de rondas | Tope por contador y tope global que el feedback no reinicia |
 | Ids que escapan de su carpeta | Ids sanitizados (`[0-9a-z-]`, sin `..` ni separadores) |
-| Fugas por el dashboard | Confinamiento por ruta resuelta, solo lectura, solo `127.0.0.1` |
+| Fugas por el dashboard | Confinamiento por ruta resuelta, lectura salvo una única respuesta protegida por token y `Origin`, solo `127.0.0.1` |
 
 ### 14.2 El guard (`atta guard`)
 

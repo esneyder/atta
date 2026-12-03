@@ -15,9 +15,9 @@ Spanish; relay them as they are.
 
 - Never decide the pipeline yourself. The next step of a job is always the output of
   `atta next <job>`, executed exactly as printed. Do not skip, reorder, retry or invent steps.
-- Never create, edit or delete files under `atta/jobs/` yourself. The only exception is a
-  human feedback file (`feedback-<k>.md`, see `/atta <text>`). Agents write their own
-  artifacts; the spine writes everything else.
+- Never create, edit or delete files under `atta/jobs/` yourself, not even a human feedback
+  file: `atta feedback` writes it (see `/atta <text>`). Agents write their own artifacts; the
+  spine writes everything else.
 - Never push, open or merge pull requests, change labels or comment on GitHub except through
   the `atta` commands that `atta next` prints. Never touch `main`.
 - Never post a comment yourself, not even a summary or a courtesy note. Every GitHub comment
@@ -174,7 +174,16 @@ denies it.
   (`intake.md`, `spec.md`, `round-*/checks.md`, `round-*/review-*.md`, `decision.md`).
   Read only; change nothing.
 - Human feedback for a job (an answer to the Reina's question, a correction for the
-  Cortadora): find the job (ask the human when more than one job could match). Write the
-  human's text, unchanged, to `atta/jobs/<job>/feedback-<k>.md`, where `k` is the next free
-  number (1, 2, ...). Then run `atta advance <job> build`. If it exits non-zero, show its
-  stderr. Then offer to continue with `/atta run`.
+  Cortadora): find the job (ask the human when more than one job could match). Pass the
+  human's text, unchanged, on stdin with a quoted heredoc:
+
+  ```bash
+  atta feedback <job> - <<'ATTA_FEEDBACK_END'
+  <the human's text, unchanged>
+  ATTA_FEEDBACK_END
+  ```
+
+  The spine writes it to `atta/jobs/<job>/feedback-<k>.md` (`k` the next free number) and moves
+  the job to `build`, like `atta advance <job> build`. If it exits non-zero, show its stderr
+  (it says what to do instead, for example a `needs-info` job is answered on the issue). Then
+  offer to continue with `/atta run`.

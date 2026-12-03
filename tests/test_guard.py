@@ -1742,6 +1742,35 @@ class ConductorCommandTests(GuardBase):
             DriverOnlyCommandTests.MESSAGE)
 
 
+class FeedbackCommandTests(GuardBase):
+    """Hormiguero T1: `atta feedback` is the person's answer to the colony; a colony agent must
+    never write it (it would answer itself as the human). Main session unchanged."""
+
+    MESSAGE = ("Solo una persona responde a la colonia (atta feedback); un subagente no puede. "
+               "Termina tu trabajo o informa en tu respuesta.")
+    FORMS = (f"atta feedback {JID} 'sí, sigue'", f"atta feedback {JID} -",
+             f"atta feedback {JID} --from-file /tmp/r.md",
+             f"python -m atta.spine.cli feedback {JID} ok",
+             f"atta feedback {JID} - <<'EOF'\nok\nEOF")
+
+    def test_subagent_is_denied_in_every_form(self):
+        for command in self.FORMS:
+            with self.subTest(command=command):
+                self.assertEqual(self.bash_reason(command, agent_id="a1b2"), self.MESSAGE)
+
+    def test_headless_atta_agent_is_denied(self):
+        for command in self.FORMS:
+            with self.subTest(command=command):
+                hook = self.shell_hook(command)
+                hook["agent_type"] = "atta-cortadora"
+                self.assertEqual(guard.decide(hook, root=self.root), ("deny", self.MESSAGE))
+
+    def test_main_session_is_unchanged(self):  # PRESERVE
+        for command in self.FORMS:
+            with self.subTest(command=command):
+                self.assertAllowed(self.bash_reason(command))
+
+
 class HeadlessAgentTests(GuardBase):
     """A3 T2: `claude -p --agent atta-<rol>` sends `agent_type` and no `agent_id` (spike L4);
     an Atta colony agent is a subagent, with the same answers an in-session subagent gets."""

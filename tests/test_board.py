@@ -12,12 +12,14 @@ import threading
 import time
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 from urllib.parse import quote
 
 import support  # noqa: F401
 from support import REPO_ROOT, TempDirMixin
 
-from atta.spine import board
+from atta.spine import board, flow, github, work
+from atta.spine.lock import job_lock
 
 FIXTURES = REPO_ROOT / "tests" / "fixtures" / "jobs"
 BOARD_DIR = REPO_ROOT / "atta" / "board"
@@ -715,7 +717,7 @@ class StalledBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
         j = self.by_id()[IN_REVIEW]
         self.assertNotIn("stall", j)
         self.assertEqual(list(j), [
-            "id", "issue", "title", "pr", "pr_url", "branch", "stage", "stage_since", "started",
+            "id", "issue", "title", "pr", "pr_url", "issue_url", "branch", "stage", "stage_since", "started",
             "ended", "column", "state", "risk", "surfaces", "intake_decision", "decision",
             "human_reason", "counters", "round", "rounds", "latest", "durations", "blocked",
             "elapsed_s", "cost_usd", "tier", "models", "warnings"])
@@ -727,7 +729,7 @@ class StalledBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
 
     def test_board_js_and_css_show_the_marker(self):
         js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
-        self.assertEqual(js.count("j.stall.message"), 3)
+        self.assertEqual(js.count("j.stall.message"), 4)  # card, drawer box and the sticky header «sin avance» chip title
         self.assertEqual(js.count('"⚠ " + j.stall.message'), 2)
         css = (BOARD_DIR / "board.css").read_text(encoding="utf-8")
         self.assertIn(".stall {", css)
@@ -809,3 +811,553 @@ class BlockedTimeBoardTests(TempDirMixin, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConductorBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
+    """S7: /api/jobs exposes the conductor like `atta work --status` decides it (lock liveness)."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(FIXTURES, self.tmp / "jobs")
+        self.jobs = self.tmp / "jobs"
+        self.work = self.jobs / ".work"
+        self.start(self.jobs)
+        self.addCleanup(self.stop)
+
+    def conductor(self):
+        return self.get_json("/api/jobs")["conductor"]
+
+    def write_status(self, **status):
+        self.work.mkdir(exist_ok=True)
+        (self.work / "status.json").write_text(json.dumps(status), encoding="utf-8")
+
+    def test_missing_status_file_is_stopped(self):
+        self.assertEqual(self.conductor(), {"state": "stopped", "last_pass_at": None})
+
+    def test_status_says_running_but_nobody_holds_the_lock_is_stopped(self):
+        self.write_status(running=True, pid=4242, last_pass_at="2025-06-06T11:59:00Z")
+        self.assertEqual(self.conductor(),
+                         {"state": "stopped", "last_pass_at": "2025-06-06T11:59:00Z"})
+
+    def test_running_when_the_lock_is_held(self):
+        self.write_status(running=True, pid=4242, last_pass_at="2025-06-06T11:59:00Z")
+        with job_lock(self.work):
+            self.assertEqual(self.conductor(), {"state": "running", "pid": 4242,
+                                                "last_pass_at": "2025-06-06T11:59:00Z"})
+
+    def test_paused_when_the_marker_exists_and_the_lock_is_held(self):
+        self.write_status(running=True, pid=4242, last_pass_at=None)
+        (self.work / work.PAUSE_FILE).write_text("", encoding="utf-8")
+        with job_lock(self.work):
+            self.assertEqual(self.conductor(),
+                             {"state": "paused", "pid": 4242, "last_pass_at": None})
+
+    def test_pause_marker_without_a_live_conductor_is_stopped(self):
+        self.write_status(running=False, last_pass_at="2025-06-06T11:00:00Z")
+        (self.work / work.PAUSE_FILE).write_text("", encoding="utf-8")
+        self.assertEqual(self.conductor()["state"], "stopped")
+
+    def test_unreadable_status_file_is_stopped(self):
+        self.work.mkdir()
+        (self.work / "status.json").write_text("{nope", encoding="utf-8")
+        self.assertEqual(self.conductor(), {"state": "stopped", "last_pass_at": None})
+
+    def test_reading_never_creates_the_lock_or_status_files(self):
+        self.conductor()
+        self.assertFalse(self.work.exists())
+
+    def test_work_dir_is_not_listed_as_a_job(self):
+        self.write_status(running=False)
+        ids = [j["id"] for j in self.get_json("/api/jobs")["jobs"]]
+        self.assertNotIn(".work", ids)
+        self.assertEqual(len(ids), 5)
+
+
+class IssueUrlAndReadOnlyTests(ServerMixin, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.start(FIXTURES)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.stop()
+
+    def test_issue_url_is_exposed(self):
+        jobs = {j["id"]: j for j in self.get_json("/api/jobs")["jobs"]}
+        self.assertEqual(jobs[MERGED]["issue_url"], "https://github.com/colonia/tienda/issues/31")
+
+    def test_only_https_issue_urls_reach_the_board(self):
+        for bad in ("javascript:alert(1)", "http://github.com/o/r/issues/1", 3, None):
+            with self.subTest(url=bad):
+                job = board.build_job("40-x", FIXTURES / "nope", {"issue_url": bad}, NOW)
+                self.assertIsNone(job["issue_url"])
+
+    def test_still_no_other_write_endpoints(self):
+        for method in ("POST", "PUT", "DELETE", "PATCH"):
+            for path in ("/api/jobs", f"/api/jobs/{MERGED}/file?path=spec.md",
+                         f"/api/jobs/{MERGED}/files", f"/api/jobs/{ESCALATED}/reply/x",
+                         f"/api/jobs/{ESCALATED}/feedback", "/", "/board.js"):
+                with self.subTest(method=method, path=path):
+                    status, headers, _ = self.request(path, method=method)
+                    self.assertEqual(status, 405)
+                    self.assertEqual(headers["allow"], "GET, HEAD")
+
+
+class BoardViewContractTests(unittest.TestCase):
+    def test_inline_code_regex_is_linear_on_unclosed_backticks(self):  # S5, L6 B1
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node no disponible")
+        line = next(l.strip() for l in self.read("board.js").splitlines()
+                    if l.strip().startswith("const INLINE = "))
+        script = (line + "\nconst t='x '+'`'.repeat(999)+'a'.repeat(999);"
+                  "const s=Date.now();for(let i=0;i<20;i++){const r=new RegExp(INLINE.source,'g');"
+                  "while(r.exec(t));}console.log(Date.now()-s);"
+                  "const m=new RegExp(INLINE.source,'g').exec('usa ``a`b`` y `c`');"
+                  "console.log(m[1]+'|'+m[2]);")
+        out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        elapsed, match = out.stdout.split()
+        self.assertLess(int(elapsed), 500)
+        self.assertEqual(match, "``|a`b")  # ordinary code spans still match
+
+    """The JS/CSS are checked in a real browser by hand; these pin the strings and hooks the
+    suite can see (S4-S7)."""
+
+    def read(self, name):
+        return (BOARD_DIR / name).read_text(encoding="utf-8")
+
+    def test_conductor_banner_text(self):
+        self.assertIn("El conductor está detenido: nadie va a detectar tus merges ni tomar "
+                      "trabajo nuevo. Arráncalo con atta work.", self.read("board.js"))
+
+    def test_view_has_exactly_one_write_call(self):
+        js = self.read("board.js")
+        self.assertEqual(js.count('method: "POST"'), 1)
+        self.assertIn('"/reply"', js)
+        for bad in ("method: 'POST'", '"PUT"', '"DELETE"', '"PATCH"', "XMLHttpRequest",
+                    "sendBeacon"):
+            self.assertNotIn(bad, js)
+
+    def test_page_carries_the_token_slot_and_no_longer_says_read_only(self):
+        html = self.read("index.html")
+        self.assertIn(board.TOKEN_META.decode(), html)
+        self.assertNotIn("solo lectura", html)
+
+    def test_page_hooks(self):
+        html = self.read("index.html")
+        for hook in ('id="d-handle"', 'id="reader"', 'id="conductor-banner"',
+                     'id="conductor-chip"'):
+            self.assertIn(hook, html)
+        self.assertIn('data-slot": "reply"', self.read("board.js"))
+
+    def test_drawer_list_has_no_inner_scroll_box(self):
+        self.assertNotIn("max-height: 320px", self.read("board.css"))
+
+
+FAKEGH = REPO_ROOT / "tests" / "fakegh" / "fakegh.py"
+ISSUE_URL = "https://github.com/colonia/tienda/issues/36"
+
+
+def tree(path):
+    """{relative path: bytes} of every file under `path` (the lock file is not state)."""
+    return {str(p.relative_to(path)): p.read_bytes() for p in sorted(path.rglob("*"))
+            if p.is_file() and p.name != ".lock"}
+
+
+class ReplyTests(ServerMixin, TempDirMixin, unittest.TestCase):
+    """S1, S3: the board's single write, POST /api/jobs/<id>/reply."""
+
+    def setUp(self):
+        super().setUp()
+        self.jobs_dir = self.tmp / "jobs"
+        shutil.copytree(FIXTURES, self.jobs_dir)
+        self.gh_state = self.tmp / "gh.json"
+        self.set_gh({"user": "ana", "issues": {"36": {
+            "number": 36, "url": ISSUE_URL, "author": {"login": "ana"}, "comments": []}}})
+        patcher = mock.patch.dict(os.environ, {"ATTA_GH": str(FAKEGH),
+                                               "FAKEGH_STATE": str(self.gh_state)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.start(self.jobs_dir)
+        self.addCleanup(self.stop)
+        self.token = self.server.RequestHandlerClass.token
+        self.origin = f"http://127.0.0.1:{self.port}"
+
+    def set_gh(self, state):
+        self.gh_state.write_text(json.dumps(state), encoding="utf-8")
+
+    def gh(self):
+        return json.loads(self.gh_state.read_text(encoding="utf-8"))
+
+    def set_stage(self, jid, stage):
+        path = self.jobs_dir / jid / "job.json"
+        job = json.loads(path.read_text(encoding="utf-8"))
+        job["stage"] = stage
+        path.write_text(json.dumps(job, indent=2) + "\n", encoding="utf-8")
+
+    def headers(self, **over):
+        h = {"Origin": self.origin, "X-Atta-Token": self.token,
+             "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"}
+        h.update(over)
+        return {k: v for k, v in h.items() if v is not None}
+
+    def post(self, jid, body=None, headers=None, raw=None):
+        payload = raw if raw is not None else json.dumps(
+            {"text": "Sí, usa el campo nuevo."} if body is None else body).encode("utf-8")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("POST", f"/api/jobs/{jid}/reply", body=payload,
+                         headers=self.headers() if headers is None else headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            return resp.status, {k.lower(): v for k, v in resp.getheaders()}, data
+        finally:
+            conn.close()
+
+    def assert_refused_untouched(self, status, jid=ESCALATED, **kw):
+        before = tree(self.jobs_dir / jid)
+        gh_before = self.gh()
+        got, headers, body = self.post(jid, **kw)
+        self.assertEqual(got, status, body)
+        self.assertEqual(headers["cache-control"], "no-store")
+        self.assertFalse(any(k.startswith("access-control-") for k in headers), headers)
+        error = json.loads(body.decode("utf-8"))
+        self.assertEqual(list(error), ["error"])
+        self.assertNotIn(self.token, body.decode("utf-8"))
+        self.assertEqual(tree(self.jobs_dir / jid), before)
+        self.assertEqual(self.gh(), gh_before)
+        return error["error"]
+
+    # --- success ---
+
+    def test_needs_human_reply_becomes_feedback_and_the_job_returns_to_build(self):
+        text = "Línea 1\n\n  con sangría y tilde: ñ ✓\nsin salto final"
+        status, headers, body = self.post(ESCALATED, {"text": text})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body), {"ok": True, "file": "feedback-1.md", "stage": "build"})
+        self.assertEqual(headers["cache-control"], "no-store")
+        self.assertFalse(any(k.startswith("access-control-") for k in headers))
+        job_dir = self.jobs_dir / ESCALATED
+        self.assertEqual((job_dir / "feedback-1.md").read_bytes(), text.encode("utf-8"))
+        job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+        self.assertEqual(job["stage"], "build")
+        last = json.loads((job_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual((last["from"], last["to"]), ("needs-human", "build"))
+        self.assertEqual(self.gh().get("calls", []), [])
+
+    def test_second_reply_gets_the_next_number(self):
+        (self.jobs_dir / ESCALATED / "feedback-3.md").write_text("viejo", encoding="utf-8")
+        status, _, body = self.post(ESCALATED)
+        self.assertEqual((status, json.loads(body)["file"]), (200, "feedback-4.md"))
+
+    def test_reply_is_the_board_stage_view_afterwards(self):
+        self.post(ESCALATED)
+        job = {j["id"]: j for j in self.get_json("/api/jobs")["jobs"]}[ESCALATED]
+        self.assertEqual(job["stage"], "build")
+
+    def needs_info(self, author="ana", operator="ana"):
+        self.set_stage(ESCALATED, "needs-info")
+        self.set_gh({"user": operator, "issues": {"36": {
+            "number": 36, "url": ISSUE_URL, "author": {"login": author}, "comments": []}}})
+
+    def test_needs_info_posts_a_plain_comment_the_author_answer_logic_accepts(self):
+        self.needs_info()
+        text = "Es para el flujo de pagos.\n\nGracias."
+        before = tree(self.jobs_dir / ESCALATED)
+        status, _, body = self.post(ESCALATED, {"text": text})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body), {"ok": True, "issue": 36, "stage": "needs-info"})
+        state = self.gh()
+        posts = [c for c in state["calls"] if c["argv"][:2] == ["issue", "comment"]]
+        self.assertEqual(posts, [{"argv": ["issue", "comment", "36", "--body-file", "-"],
+                                  "stdin": text}])
+        self.assertEqual(state["comments"], [{"on": "issue", "number": "36", "body": text}])
+        self.assertNotIn(github.MARKER, text)
+        self.assertEqual(tree(self.jobs_dir / ESCALATED), before)
+        # What `atta queue` would read next pass: the question, then this comment.
+        question = {"author": {"login": "ana"}, "body": github.sign("exploradora", "¿Para qué?")}
+        issue = {"author": {"login": "ana"}, "comments": [
+            question, {"author": {"login": "ana"}, "body": state["comments"][0]["body"]}]}
+        self.assertTrue(flow.author_answered(issue, "ana"))
+        self.assertFalse(flow.author_answered({"author": {"login": "ana"},
+                                               "comments": [question]}, "ana"))
+
+    def test_needs_info_by_someone_who_is_not_the_author_is_posted_with_a_note(self):
+        self.needs_info(author="bruno", operator="ana")
+        status, _, body = self.post(ESCALATED)
+        self.assertEqual(status, 200, body)
+        data = json.loads(body)
+        self.assertIs(data["ok"], True)
+        self.assertIn("quien abrió el issue", data["note"])
+        self.assertEqual(len(self.gh()["comments"]), 1)
+        issue = {"author": {"login": "bruno"}, "comments": [
+            {"author": {"login": "ana"}, "body": github.sign("exploradora", "¿Para qué?")},
+            {"author": {"login": "ana"}, "body": self.gh()["comments"][0]["body"]}]}
+        self.assertFalse(flow.author_answered(issue, "ana"))
+
+    def test_needs_info_gh_failure_is_502_and_changes_nothing(self):
+        self.needs_info()
+        state = self.gh()
+        state["fail"] = {"issue comment": "HTTP 500 boom"}
+        self.set_gh(state)
+        before = tree(self.jobs_dir / ESCALATED)
+        status, _, body = self.post(ESCALATED)
+        self.assertEqual(status, 502)
+        self.assertIn("boom", json.loads(body)["error"])
+        self.assertNotIn(self.token, body.decode("utf-8"))
+        self.assertEqual(tree(self.jobs_dir / ESCALATED), before)
+        self.assertNotIn("comments", self.gh())
+
+    def test_needs_info_never_posts_to_a_different_issue_than_the_jobs(self):
+        self.needs_info()
+        state = self.gh()
+        state["issues"]["36"]["url"] = "https://github.com/otro/repo/issues/36"
+        self.set_gh(state)
+        status, _, _ = self.post(ESCALATED)
+        self.assertEqual(status, 502)
+        self.assertNotIn("comments", self.gh())
+
+    def test_needs_info_without_a_verifiable_issue_url_does_not_post(self):  # S3, L6 A1
+        for bad in (None, "http://github.com/otro/repo/issues/36"):
+            with self.subTest(issue_url=bad):
+                self.needs_info()
+                path = self.jobs_dir / ESCALATED / "job.json"
+                job = json.loads(path.read_text(encoding="utf-8"))
+                job["issue_url"] = bad
+                path.write_text(json.dumps(job), encoding="utf-8")
+                status, _, _ = self.post(ESCALATED)
+                self.assertEqual(status, 409)
+                self.assertNotIn("comments", self.gh())
+
+    def test_text_with_the_atta_marker_is_refused(self):
+        self.needs_info()
+        error = self.assert_refused_untouched(
+            400, body={"text": f"{github.MARKER}\nhola"})
+        self.assertIn("marca", error)
+
+    # --- refusals: nothing is written ---
+
+    def test_token_missing_or_wrong_is_403(self):
+        for headers in (self.headers(**{"X-Atta-Token": None}),
+                        self.headers(**{"X-Atta-Token": "x" * 43}),
+                        self.headers(**{"X-Atta-Token": ""}),
+                        self.headers(**{"X-Atta-Token": self.token + "x"}),
+                        self.headers(**{"X-Atta-Token": self.token[:-1]}),
+                        self.headers(**{"X-Atta-Token": "ñ" * 43})):
+            with self.subTest(token=headers.get("X-Atta-Token")):
+                self.assert_refused_untouched(403, headers=headers)
+
+    def test_token_in_the_body_or_the_url_is_not_accepted(self):
+        self.assert_refused_untouched(403, body={"text": "hola", "token": self.token},
+                                      headers=self.headers(**{"X-Atta-Token": None}))
+
+    def test_origin_must_be_exactly_this_server(self):
+        for origin in (None, "null", "http://evil.example", "https://127.0.0.1:%d" % self.port,
+                       f"http://127.0.0.1:{self.port + 1}", f"http://localhost:{self.port}",
+                       f"{self.origin}/", f"{self.origin}.evil.example", ""):
+            with self.subTest(origin=origin):
+                self.assert_refused_untouched(403, headers=self.headers(Origin=origin))
+
+    def test_sec_fetch_site_when_present_must_be_same_origin(self):
+        for site in ("cross-site", "same-site", "none", ""):
+            with self.subTest(site=site):
+                self.assert_refused_untouched(403, headers=self.headers(**{"Sec-Fetch-Site": site}))
+
+    def test_without_sec_fetch_site_a_correct_request_works(self):
+        status, _, body = self.post(ESCALATED, headers=self.headers(**{"Sec-Fetch-Site": None}))
+        self.assertEqual(status, 200, body)
+
+    def test_content_type_must_be_json(self):
+        for ctype in (None, "text/plain", "application/x-www-form-urlencoded",
+                      "multipart/form-data; boundary=x", "application/jsonx"):
+            with self.subTest(ctype=ctype):
+                self.assert_refused_untouched(
+                    415, headers=self.headers(**{"Content-Type": ctype}))
+
+    def test_json_content_type_with_charset_is_fine(self):
+        status, _, _ = self.post(ESCALATED, headers=self.headers(
+            **{"Content-Type": "application/json; charset=utf-8"}))
+        self.assertEqual(status, 200)
+
+    def test_oversized_body_is_413(self):
+        big = json.dumps({"text": "a" * board.MAX_REPLY_BYTES}).encode("utf-8")
+        self.assert_refused_untouched(413, raw=big)
+
+    def test_body_at_the_cap_is_accepted(self):
+        pad = board.MAX_REPLY_BYTES - len(json.dumps({"text": ""}))
+        raw = json.dumps({"text": "a" * pad}).encode("utf-8")
+        self.assertEqual(len(raw), board.MAX_REPLY_BYTES)
+        status, _, body = self.post(ESCALATED, raw=raw)
+        self.assertEqual(status, 200, body)
+
+    def test_bad_bodies_are_400(self):
+        for raw in (b"", b"not json", b"{", b'{"text": "a"', b"[]", b'"x"', b"null", b"{}",
+                    b'{"text": 5}', b'{"text": null}', b'{"text": ""}', b'{"text": "  \\n "}',
+                    b'{"text": ["a"]}', b"\xff\xfe{}", b'{"text": "\xff"}', b'{"text": "\\ud800"}',
+                    b"[" * 50000):
+            with self.subTest(raw=raw[:30]):
+                self.assert_refused_untouched(400, raw=raw)
+
+    def test_missing_content_length_and_chunked_are_refused(self):
+        conn = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        try:
+            conn.sendall((f"POST /api/jobs/{ESCALATED}/reply HTTP/1.1\r\nHost: 127.0.0.1:{self.port}"
+                          f"\r\nOrigin: {self.origin}\r\nX-Atta-Token: {self.token}\r\n"
+                          "Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+                          '5\r\n{"a":1}\r\n0\r\n\r\n').encode())
+            self.assertIn(b" 400 ", conn.recv(65536).split(b"\r\n")[0] + b" ")
+        finally:
+            conn.close()
+        self.assertEqual(json.loads((self.jobs_dir / ESCALATED / "job.json").read_text(
+            encoding="utf-8"))["stage"], "needs-human")
+
+    def test_unknown_or_invalid_job_is_404(self):
+        for jid in ("99-no-existe", "x" * 300, "0"):
+            with self.subTest(jid=jid):
+                got, _, body = self.post(jid)
+                self.assertEqual(got, 404, body)
+                self.assertEqual(json.loads(body), {"error": "No existe ese job."})
+
+    def test_ids_that_are_not_ids_never_reach_a_job(self):
+        before = tree(self.jobs_dir)
+        for jid in ("..", "%2e%2e", "36-CIFRAR", ".work", "a/b", "%2fetc"):
+            with self.subTest(jid=jid):
+                self.assertEqual(self.post(jid)[0], 405)
+        self.assertEqual(tree(self.jobs_dir), before)
+
+    def test_unauthenticated_requests_cannot_tell_which_jobs_exist(self):
+        for jid in (ESCALATED, "99-no-existe"):
+            got, _, _ = self.post(jid, headers=self.headers(**{"X-Atta-Token": None}))
+            self.assertEqual(got, 403)
+
+    def test_other_stages_are_409(self):
+        for jid in (MERGED, REJECTED, GATE_FAILED, IN_REVIEW):
+            with self.subTest(jid=jid):
+                error = self.assert_refused_untouched(409, jid=jid)
+                self.assertIn("needs-human y needs-info", error)
+        for stage in ("awaiting-merge", "build", "merging", "intake"):
+            with self.subTest(stage=stage):
+                self.set_stage(ESCALATED, stage)
+                self.assert_refused_untouched(409)
+
+    def test_a_second_reply_to_the_same_needs_human_is_refused(self):
+        self.assertEqual(self.post(ESCALATED)[0], 200)
+        before = tree(self.jobs_dir / ESCALATED)
+        self.assertEqual(self.post(ESCALATED)[0], 409)
+        self.assertEqual(tree(self.jobs_dir / ESCALATED), before)
+
+    def test_foreign_host_is_refused_even_with_token_and_matching_origin(self):
+        before = tree(self.jobs_dir / ESCALATED)
+        for host in ("evil.example", f"evil.example:{self.port}", "127.0.0.1.evil.example"):
+            with self.subTest(host=host):
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+                try:
+                    headers = self.headers(Origin=f"http://{host}", Host=host)
+                    conn.request("POST", f"/api/jobs/{ESCALATED}/reply",
+                                 body=b'{"text": "hola"}', headers=headers)
+                    resp = conn.getresponse()
+                    resp.read()
+                    self.assertEqual(resp.status, 400)
+                finally:
+                    conn.close()
+        self.assertEqual(tree(self.jobs_dir / ESCALATED), before)
+
+    def test_non_loopback_server_does_not_accept_replies(self):
+        server = board.make_server(self.jobs_dir, host="0.0.0.0", port=0, quiet=True)
+        self.assertFalse(server.RequestHandlerClass.check_host)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        port = server.server_address[1]
+        try:
+            origin = f"http://127.0.0.1:{port}"
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.request("POST", f"/api/jobs/{ESCALATED}/reply", body=b'{"text": "hola"}',
+                         headers={"Origin": origin, "Content-Type": "application/json",
+                                  "X-Atta-Token": server.RequestHandlerClass.token})
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 403)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+        self.assertEqual(json.loads((self.jobs_dir / ESCALATED / "job.json").read_text(
+            encoding="utf-8"))["stage"], "needs-human")
+
+    def test_preflight_is_never_answered_with_allow_headers(self):
+        status, headers, _ = self.request(f"/api/jobs/{ESCALATED}/reply", method="OPTIONS", headers={
+            "Origin": "http://evil.example", "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "x-atta-token,content-type"})
+        self.assertGreaterEqual(status, 400)
+        self.assertFalse(any(k.startswith("access-control-") for k in headers), headers)
+
+    def test_get_on_the_reply_path_does_nothing(self):
+        before = tree(self.jobs_dir / ESCALATED)
+        status, _, _ = self.request(f"/api/jobs/{ESCALATED}/reply")
+        self.assertEqual(status, 404)
+        self.assertEqual(tree(self.jobs_dir / ESCALATED), before)
+
+    # --- the token ---
+
+    def test_token_is_only_in_index_html_and_never_in_any_other_response(self):
+        status, _, page = self.request("/")
+        self.assertEqual(status, 200)
+        self.assertIn(f'<meta name="atta-token" content="{self.token}">', page.decode("utf-8"))
+        self.assertGreaterEqual(len(self.token), 43)
+        self.assertRegex(self.token, r"\A[A-Za-z0-9_-]+\Z")
+        paths = ["/api/jobs", "/board.js", "/board.css", "/tokens.css", "/nope", "/api/nope",
+                 *[f"/api/jobs/{j}/files" for j in (MERGED, ESCALATED, IN_REVIEW)],
+                 f"/api/jobs/{ESCALATED}/file?path=spec.md", f"/api/jobs/{ESCALATED}/file"]
+        for path in paths:
+            with self.subTest(path=path):
+                _, headers, body = self.request(path)
+                self.assertNotIn(self.token.encode(), body)
+                self.assertNotIn(self.token, "".join(headers.values()))
+        status, _, page = self.request("/index.html")
+        self.assertIn(self.token, page.decode("utf-8"))
+
+    def test_token_is_not_logged(self):
+        server = board.make_server(self.jobs_dir, port=0, quiet=False)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        port = server.server_address[1]
+        token = server.RequestHandlerClass.token
+        try:
+            with mock.patch("sys.stderr") as err:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn.request("POST", f"/api/jobs/{ESCALATED}/reply", body=b"{}", headers={
+                    "X-Atta-Token": token, "Origin": f"http://127.0.0.1:{port}",
+                    "Content-Type": "application/json"})
+                conn.getresponse().read()
+                conn.close()
+                written = "".join(str(c.args[0]) for c in err.write.call_args_list)
+            self.assertNotIn(token, written)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+
+    def test_token_differs_per_server_start(self):
+        other = board.make_server(self.jobs_dir, port=0, quiet=True)
+        try:
+            self.assertNotEqual(other.RequestHandlerClass.token, self.token)
+        finally:
+            other.server_close()
+
+    def test_a_token_from_another_server_start_is_refused(self):
+        other = board.make_server(self.jobs_dir, port=0, quiet=True)
+        try:
+            stale = other.RequestHandlerClass.token
+        finally:
+            other.server_close()
+        self.assert_refused_untouched(403, headers=self.headers(**{"X-Atta-Token": stale}))
+
+    def test_failed_advance_removes_the_feedback_file(self):
+        from atta.spine import machine
+        before = tree(self.jobs_dir / ESCALATED)
+        with mock.patch.object(machine, "advance", side_effect=machine.Refused("no")):
+            status, _, _ = self.post(ESCALATED)
+        self.assertEqual(status, 409)
+        self.assertEqual(tree(self.jobs_dir / ESCALATED), before)
