@@ -54,6 +54,87 @@ class RunnerBase(TempDirMixin, unittest.TestCase):
 
 
 class InvocationTests(RunnerBase):
+    def write_agent(self, name, tools):
+        agents = self.root / ".claude" / "agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        (agents / f"{name}.md").write_text(
+            f"---\nname: {name}\ndescription: d\ntools: {tools}\nmodel: haiku\n---\n\nBody.\n",
+            encoding="utf-8")
+
+    def test_agent_declaring_bash_may_run_commands_without_prompts(self):  # S3
+        self.write_agent("atta-cortadora", "Read, Grep, Glob, Edit, Write, Bash")
+        self.run_one({"json": ok_json()})
+        (call,) = self.calls()
+        self.assertEqual(call["argv"], ["-p", "--agent", "atta-cortadora", "--model", "haiku",
+                                        "--allowedTools", "Bash",
+                                        "--output-format", "json", "--permission-mode",
+                                        "acceptEdits", "--no-session-persistence", "haz"])
+
+    def test_agent_without_bash_gets_no_allowed_tools(self):  # S3
+        self.write_agent("atta-cortadora", "Read, Grep, Glob, Write")
+        self.run_one({"json": ok_json()})
+        (call,) = self.calls()
+        self.assertNotIn("--allowedTools", call["argv"])
+
+    def test_bash_only_from_the_tools_line_of_the_frontmatter(self):  # S3
+        agents = self.root / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        (agents / "atta-cortadora.md").write_text(
+            "---\nname: atta-cortadora\ntools: Read, Write\n---\n\nNever run Bash here.\n",
+            encoding="utf-8")
+        self.run_one({"json": ok_json()})
+        self.assertNotIn("--allowedTools", self.calls()[0]["argv"])
+
+    def test_declares_bash_never_reads_outside_the_agents_folder(self):  # S3
+        (self.root / ".claude").mkdir()
+        (self.root / ".claude" / "evil.md").write_text("---\ntools: Bash\n---\n",
+                                                       encoding="utf-8")
+        for name in ("../evil", "atta-x/../../evil", "", "ATTA X"):
+            with self.subTest(name=name):
+                self.assertFalse(runner.declares_bash(self.root, name))
+
+    def test_bash_must_be_an_exact_token_of_the_tools_line(self):  # S3
+        for tools in ("Read, Bashful", "NotBash, Read", "bash", "Bash(git:*)", "Read Bash",
+                      "Bash2, Read", "Read, Write # Bash"):
+            with self.subTest(tools=tools):
+                self.write_agent("atta-cortadora", tools)
+                self.assertFalse(runner.declares_bash(self.root, "atta-cortadora"))
+        for tools in ("Bash", "Bash,Read", "  Read ,  Bash  ", "Read, Bash, Write"):
+            with self.subTest(tools=tools):
+                self.write_agent("atta-cortadora", tools)
+                self.assertTrue(runner.declares_bash(self.root, "atta-cortadora"))
+
+    def test_odd_agent_files_never_declare_bash(self):  # S3
+        agents = self.root / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        path = agents / "atta-cortadora.md"
+        cases = {"not utf-8": b"---\ntools: Bash\n---\n\xff\xfe",
+                 "empty": b"",
+                 "no front matter": b"tools: Bash\n",
+                 "front matter never closed, tools in body": b"---\nname: x\n---\ntools: Bash\n"}
+        for label, data in cases.items():
+            with self.subTest(label=label):
+                path.write_bytes(data)
+                self.assertFalse(runner.declares_bash(self.root, "atta-cortadora"))
+        path.unlink()
+        path.mkdir()                                    # a directory where the file should be
+        self.assertFalse(runner.declares_bash(self.root, "atta-cortadora"))
+        path.rmdir()
+        self.assertFalse(runner.declares_bash(self.root, "atta-cortadora"))   # missing
+
+    def test_the_prompt_is_never_swallowed_by_allowed_tools(self):  # S3
+        self.write_agent("atta-cortadora", "Read, Bash")
+        for prompt in ("haz", "-x", "Bash", "--output-format json"):
+            with self.subTest(prompt=prompt):
+                argv = runner.build_argv("atta-cortadora", "haiku", prompt, bash=True)
+                i = argv.index("--allowedTools")
+                self.assertEqual(argv[i + 1], "Bash")
+                self.assertTrue(argv[i + 2].startswith("--"), argv)   # the list ends at a flag
+                self.assertEqual(argv[-1].strip(), prompt)
+                self.assertEqual(argv.count("--allowedTools"), 1)
+        self.run_one({"json": ok_json()})
+        self.assertEqual(self.calls()[-1]["argv"][-1], "haz")
+
     def test_exact_argv_and_cwd(self):  # S2
         self.run_one({"json": ok_json()})
         (call,) = self.calls()

@@ -1,6 +1,6 @@
 # Fábrica automática: del plan en gentle-ai al tablero y a la colonia
 
-Estado: **motor hecho (A3, P3)**: el conductor `atta work` ya corre (rama `feat/a3-conductor`, `odd/tasks/a3-conductor.md`). Siguen como propuesta, sin implementar: P1 (skill de tickets), P2 (disparador por tablero), P5 (varios checkouts y servicio por sistema operativo) y P4. Complementa a [arquitectura.md](arquitectura.md).
+Estado: **motor hecho (A3, P3)**: el conductor `atta work` ya corre (rama `feat/a3-conductor`, `odd/tasks/a3-conductor.md`). P1 (skill de tickets) hecha: skill `atta-ticket` en [esneyder/atta-skills](https://github.com/esneyder/atta-skills) (README §5.6). Siguen como propuesta, sin implementar: P2 (disparador por tablero), P5 (varios checkouts y servicio por sistema operativo) y P4. Complementa a [arquitectura.md](arquitectura.md).
 
 ## 1. Objetivo
 
@@ -205,8 +205,9 @@ pausa de --interval segundos (60 por defecto, mínimo 10) y otra vuelta
 ```
 
 - **Runner**: Claude Code sin interfaz, uno por agente, no un `claude -p "/atta run"` que haga todo:
-  `claude -p --agent <rol> --model <modelo> --output-format json --permission-mode acceptEdits
-  --no-session-persistence`, en la raíz del proyecto y con el límite de la etapa
+  `claude -p --agent <rol> --model <modelo> [--allowedTools Bash] --output-format json
+  --permission-mode acceptEdits --no-session-persistence` (`--allowedTools Bash` solo para los roles
+  que declaran Bash), en la raíz del proyecto y con el límite de la etapa
   (`stage_timeouts_s`). Un `spawn-group` lanza sus reviewers en paralelo. Nunca `--bare`: saltaría el
   guard. El conductor aplica las reglas de `/atta run` (`odd/tasks/a3-conductor.md` S4): no decide
   nada del pipeline, lo decide `atta next`.
@@ -215,9 +216,15 @@ pausa de --interval segundos (60 por defecto, mínimo 10) y otra vuelta
 - **Interruptor**: `atta work --pause` y `--resume` (archivo `atta/jobs/.work/paused`); se consulta
   en cada vuelta. `atta work --status` muestra si corre, si está en pausa y el resumen de la última
   vuelta.
-- **Sin preguntas**: la fábrica trabaja sola. Los permisos quedaron resueltos: `acceptEdits` evita que
-  el agente se detenga a pedir permisos, y el guard de Atta sigue siendo la frontera de lo que los
-  agentes pueden hacer (un agente headless con `agent_type` `atta-*` cuenta como subagente). Un
+- **Sin preguntas**: la fábrica trabaja sola. Los permisos quedaron resueltos: `acceptEdits` aprueba
+  las ediciones y `--allowedTools Bash` los comandos de los roles que declaran Bash, así que el
+  agente no se detiene a pedir permisos y sus comandos corren **sin aprobación**. El guard de Atta
+  es la frontera de lo que cubre (un agente headless con `agent_type` `atta-*` cuenta como
+  subagente; un subagente no puede nombrar `.claude/`, `atta/config.json` ni `atta/checks.json` en
+  un comando), y el conductor se detiene si el cableado del guard (`.claude/settings.json`,
+  `.claude/settings.local.json`, `.claude/agents/`, `atta/config.json`) cambia mientras corre. **No es un sandbox**: red,
+  instalar paquetes y programas arbitrarios quedan fuera; se recomienda un usuario dedicado, un
+  contenedor o una VM. Un
   agente que se cuelga lo detiene el límite de su etapa y `atta next` decide el reintento.
 - **Sin tope de costo**: Atta no mide ni limita el gasto del conductor. Cada persona controla el
   costo y las cuotas de su cuenta por su lado; la telemetría existente (`events.jsonl`,
@@ -374,7 +381,7 @@ la v1:
 | Una máquina se cae a mitad de un job | El estado vive en la espina y se reanuda al volver; `atta work --status` muestra el último estado y el latido de varios checkouts llegará con P5 |
 | Un checkout roto detiene la máquina | El supervisor de P5 (por construir) lo salta con aviso y sigue con los demás |
 | La máquina entra en reposo o cierra la sesión | Servicio de usuario por sistema operativo y configuración de energía (sec. 3, P5) |
-| Runner sin interfaz bloqueado por permisos de herramientas | **Resuelto en A3**: `--permission-mode acceptEdits` más los hooks del guard; el límite de cada etapa detiene a un agente colgado. Sin medir: un deny del hook en vivo bajo `acceptEdits`, errores reales de cuota o red, y Windows |
+| Runner sin interfaz bloqueado por permisos de herramientas | **Resuelto en A3**: `--permission-mode acceptEdits`, `--allowedTools Bash` para los roles que declaran Bash (sin él, la Cortadora se bloqueaba pidiendo aprobación para `python` y `git`, issue #51 del sandbox) y los hooks del guard; el límite de cada etapa detiene a un agente colgado. Medido: un deny del hook en vivo bajo `acceptEdits` (el guard bloquea). Sin medir: errores reales de cuota o red, y Windows. Riesgo residual: el guard no es un sandbox (red, instalar paquetes, programas arbitrarios); el conductor verifica el cableado del guard antes y después de cada agente |
 | Cambio de contrato para quien usa labels | `source: "label"` por defecto; tests que fijan el comportamiento actual de `atta queue` |
 | `gh` sin scope `project` | `atta doctor` lo detecta y da el comando exacto |
 | Un workflow del proyecto mueve tarjetas a «Ready» por su cuenta | Revisión obligatoria de workflows antes de activar `source: "project"` (sección 3, P2) |
@@ -386,13 +393,13 @@ la v1:
 
 | Fase | Entrega | Riesgo | Depende de |
 |---|---|---|---|
-| A | P1: skill de tickets en gentle-ai | Bajo | — |
+| A ✅ | P1: skill de tickets en gentle-ai (`atta-ticket`, hecha) | Bajo | — |
 | B | P2: `trigger.source = project` en `atta queue` y sincronización de columnas | Medio (toca la cola) | — |
-| C | P3: conductor `atta work` con lock, pausa, runner sin preguntas (`acceptEdits` + guard) y límite por etapa. **Hecho (A3)**; falta correrlo en el sandbox, en Windows y con errores reales de `claude` | Alto (ejecución sin supervisión) | — |
+| C | P3: conductor `atta work` con lock, pausa, runner sin preguntas (`acceptEdits` + `--allowedTools Bash` + guard + verificación de integridad del cableado) y límite por etapa. **Hecho (A3)**; falta correrlo en el sandbox, en Windows y con errores reales de `claude` | Alto (ejecución sin supervisión) | — |
 | C2 | P5: `watch.json` con varios checkouts (supervisor `atta watch`), servicio por sistema operativo y latido local; primero una máquina, luego las demás | Alto (entorno y ejecución sin supervisión) | C |
 | D | P4: interfaz de tracker y adaptador de Linear | Medio | B |
 
-A y B son independientes. C ya está hecha y funciona con la cola por label; B (el disparador por tablero) se suma después. Quedan por hacer A (P1), B (P2) y C2 (P5), y D. C2 empieza
+A y B son independientes. C ya está hecha y funciona con la cola por label; B (el disparador por tablero) se suma después. A (P1) está hecha; quedan B (P2), C2 (P5) y D. C2 empieza
 con una sola máquina en primer plano; cuando trabaje una semana sin intervención, pasa a servicio,
 y solo después se suma la segunda máquina.
 

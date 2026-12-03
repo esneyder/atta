@@ -1,6 +1,6 @@
 """Headless agent runner for `atta work` (A3 T2, S2-S4). Stdlib only; does not decide the pipeline.
 
-`run_agent` runs `claude -p --agent <agent> --model <model> --output-format json
+`run_agent` runs `claude -p --agent <agent> --model <model> [--allowedTools Bash] --output-format json
 --permission-mode acceptEdits --no-session-persistence <prompt>` in `root` (stdin closed, with a
 timeout; never `--bare`, which skips the hooks and with them the guard). `claude` is
 `$ATTA_CLAUDE` when set (a path; a `.py` runs with this Python, how tests inject a fake) or
@@ -91,11 +91,41 @@ def command() -> list[str]:
     return [exe]
 
 
-def build_argv(agent: str, model: str, prompt: str) -> list[str]:
+_AGENT_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
+
+
+def declares_bash(root, agent: str) -> bool:
+    """Whether the installed agent `<root>/.claude/agents/<agent>.md` lists Bash in the `tools:`
+    line of its front matter. Only a plain agent name is looked up (never a path)."""
+    if not isinstance(agent, str) or not _AGENT_NAME.match(agent):
+        return False
+    try:
+        text = (Path(root) / ".claude" / "agents" / f"{agent}.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return False
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        key, _, value = line.partition(":")
+        if key.strip() == "tools":
+            return "Bash" in [t.strip() for t in value.split(",")]
+    return False
+
+
+def build_argv(agent: str, model: str, prompt: str, bash: bool = False) -> list[str]:
+    """`--permission-mode acceptEdits` only approves file edits: a headless run has nobody to
+    approve a shell command, so an agent that declares Bash also gets `--allowedTools Bash`.
+    The guard's PreToolUse hooks still run and deny what Atta forbids. The flag goes before
+    another option because `--allowedTools` takes a variadic list."""
     if prompt.startswith("-"):  # never argv-interpretable as a flag
         prompt = " " + prompt
-    return [*command(), "-p", "--agent", agent, "--model", model, "--output-format", "json",
-            "--permission-mode", "acceptEdits", "--no-session-persistence", prompt]
+    allowed = ["--allowedTools", "Bash"] if bash else []
+    return [*command(), "-p", "--agent", agent, "--model", model, *allowed,
+            "--output-format", "json", "--permission-mode", "acceptEdits",
+            "--no-session-persistence", prompt]
 
 
 def _is_windows() -> bool:
@@ -207,7 +237,7 @@ def classify(agent: str, returncode: int, stdout: str, stderr: str, root=None) -
 
 
 def run_agent(root, agent: str, model: str, prompt: str, timeout_s: float) -> Result:
-    argv = build_argv(agent, model, prompt)
+    argv = build_argv(agent, model, prompt, bash=declares_bash(root, agent))
     popen_kw = ({"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP",
                                           _CREATE_NEW_PROCESS_GROUP)}
                 if _is_windows() else {"start_new_session": True})

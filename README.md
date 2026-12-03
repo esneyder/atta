@@ -694,14 +694,24 @@ Sale `0` ok y `2` si ya hay otro conductor en el checkout o los argumentos no va
 **Cómo lanza a los agentes.** Cada `spawn` y `spawn-group` de `atta next` se ejecuta con
 
 ```text
-claude -p --agent <rol> --model <modelo> --output-format json --permission-mode acceptEdits --no-session-persistence "<prompt>"
+claude -p --agent <rol> --model <modelo> [--allowedTools Bash] --output-format json --permission-mode acceptEdits --no-session-persistence "<prompt>"
 ```
 
 en la raíz del proyecto, con el límite de tiempo de la etapa (`stage_timeouts_s`, sección 10). Los
 reviewers de un `spawn-group` corren en paralelo. Nunca usa `--bare`: saltaría los hooks y con ellos
-el guard. `acceptEdits` basta para que el agente no se detenga a pedir permisos, y el guard de
-Atta sigue siendo la frontera de lo que puede hacer (sección 14.2): un subagente headless se
-reconoce por su `agent_type` `atta-*`. La respuesta de la Exploradora se guarda con
+el guard. `acceptEdits` aprueba las ediciones de archivos y `--allowedTools Bash`, que solo reciben los
+roles que declaran Bash en el `tools:` de su agente (`.claude/agents/<rol>.md`), aprueba sus comandos;
+así ningún agente se detiene a pedir permisos (sin ese flag, la Cortadora quedaba bloqueada pidiendo
+aprobación para `python` o `git commit`). **Ojo:** un agente que declara Bash corre sus comandos
+**sin pedirte aprobación**; lo único que se interpone es el guard (sección 14.2), que bloquea lo que
+cubre: escrituras fuera del worktree del job, `git push` fuera de `atta/<id>`, `gh pr merge` y
+similares, comandos de despliegue, los comandos de configuración de Atta, y que un subagente nombre
+`.claude/`, `atta/config.json` o `atta/checks.json` en un comando. Un subagente headless se
+reconoce por su `agent_type` `atta-*`. **El guard no es un sandbox**: no controla el acceso a la red,
+la instalación de paquetes (`pip install`, `npm install`) ni los programas arbitrarios que un agente
+pueda lanzar. Por eso se recomienda correr `atta work` con un **usuario dedicado del sistema
+operativo** (sin acceso a tus llaves, credenciales ni otros proyectos) o dentro de un contenedor o
+una máquina virtual. La respuesta de la Exploradora se guarda con
 `atta save-artifact <job> intake --from-reply <archivo>`.
 
 **Qué detiene un job.** Las mismas reglas de `/atta run` (sección 5.2): `atta next` repite el mismo
@@ -712,6 +722,16 @@ cuota, rate limit o red el conductor corre `atta model-failed` (una vez por agen
 relanza con el siguiente modelo de la cadena (sección 5.4). Un job detenido **no se reintenta**
 hasta que cambie su etapa (alguien lo movió) o reinicies el conductor; `atta work --status` lo
 muestra como «detenido (misma etapa): reinicia el conductor o mueve el job».
+
+**Integridad del cableado del guard.** Al arrancar, el conductor guarda una huella (hash del
+contenido) de `.claude/settings.json`, `.claude/settings.local.json` (que puede apagar los hooks), de
+cada `.md` de `.claude/agents/` y de `atta/config.json` del checkout principal (un archivo ausente cuenta como «ausente»). Antes de cada `spawn` o
+`spawn-group` y después de cada corrida de agentes la recalcula: si algo cambió, detiene ese job con
+«La configuración del guard cambió durante el trabajo de un agente (<rutas>): detengo el job. Revisa
+el cambio y reinicia atta work.», lo registra en el log y **no lanza más agentes de ningún job**
+hasta que reinicies el conductor (el cableado es compartido). Si **tú** editas esos archivos
+(`atta settings set`, `atta models set`, `atta init`, edición a mano) con el conductor en marcha,
+también salta: es intencional; reinícialo para que tome la nueva configuración.
 
 **Un conductor por checkout.** El conductor toma un lock en `atta/jobs/.work/.lock` mientras vive.
 Un segundo `atta work` sale `2`: «Ya hay un conductor trabajando en este checkout (pid …, host …,
@@ -756,6 +776,24 @@ terminales nunca se marcan.
 - Rara vez (en un bucle cerrado, 239 de 40.000 intentos; 0 de 60 con la CLI real) dos sondas del lock
   que coinciden dan un falso «hay un conductor».
 - Tras una señal en la fase de cola, `--status` muestra el resumen vacío hasta la próxima vuelta.
+
+### 5.6 Escribir el issue con gentle-ai: skill `atta-ticket`
+
+La Exploradora acepta un issue cuando «terminado» no deja dudas. El skill `atta-ticket` convierte
+una conversación de planeación en gentle-ai (Pi) en un issue con ese formato: contexto sin
+prescribir la implementación, 2 a 4 criterios verificables (los textos exactos entre «…», que la
+Guía copia tal cual), lo que queda fuera de alcance y las dependencias.
+
+- Vive en su propio repositorio, [esneyder/atta-skills](https://github.com/esneyder/atta-skills),
+  y funciona en Pi / gentle-ai y en Claude Code. Para instalarlo, clónalo y copia la carpeta de la
+  skill a tu carpeta de skills: `cp -R atta-skills/skills/atta-ticket ~/.pi/agent/skills/` (o
+  `~/.claude/skills/`; en Windows, `%USERPROFILE%\.pi\agent\skills\`). Se activa con frases como
+  «crear ticket para atta».
+- Nunca crea el issue sin mostrarte el borrador y recibir un sí explícito, y **nunca lo encola
+  por su cuenta**: la label `atta` (o `labels.queue`) solo la pone si se lo pides, porque ese gesto
+  es el que autoriza a la fábrica a trabajar y gastar.
+- Si el pedido no cabe en un PR chico, propone dividirlo en varios issues enlazados con
+  `Depende de #n`.
 
 
 ---
@@ -2164,11 +2202,24 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
   `gh workflow run`, …);
 - escribir con `>`, `>>`, `tee`, `Out-File`, `Set-Content`, `Add-Content` o `Tee-Object` dentro del
   proyecto pero fuera del worktree de un job activo, en rutas protegidas o en `.git`. Fuera del
-  proyecto (carpetas temporales) se permite.
+  proyecto (carpetas temporales) se permite;
+- **solo para subagentes** (con `agent_id` o `agent_type` `atta-*`): cualquier comando de shell cuyo
+  texto nombre un componente de ruta `.claude` (`.claude/settings.json`, `./.claude/agents`,
+  `<raíz>/.claude`), `atta/config.json` o `atta/checks.json`. Cubre `cp`, `mv`, `sed -i`,
+  `python -c`, here-docs y `bash -c` que los nombren, y también un `cat .claude/x`: para leerlos
+  los agentes usan la herramienta Read, que esta regla no toca. No afecta `.claudeignore` ni
+  nombres más largos. La sesión principal no cambia. Si el cableado cambia igual por otra vía, el
+  conductor se detiene (sección 5.5).
 
 **Límites conocidos** (no se detectan):
 
-- escrituras de otros programas: `cp`, `mv`, `sed -i`, `rm`, `install`, `git apply`, hard links;
+- el guard no es un sandbox: acceso a la red, instalar paquetes y programas arbitrarios quedan
+  fuera de su alcance (corre `atta work` con un usuario dedicado, un contenedor o una VM);
+- nombres armados en tiempo de ejecución (`'.cl'+'aude'`, `cd atta && sed -i x config.json`): la
+  regla de `.claude/` y `atta/config.json` lee el texto del comando. La verificación de integridad
+  del conductor detecta después un cambio en el cableado, pero no uno que el agente haga y deshaga
+  dentro de la misma corrida, ni cambios en `atta/checks.json`;
+- escrituras de otros programas fuera de esos nombres: `cp`, `mv`, `sed -i`, `rm`, `install`, `git apply`, hard links;
 - otros intérpretes (`python -c`, `node -e`, `perl -e`, `ruby -e`) y scripts desde archivo
   (`bash deploy.sh`, `pwsh -File x.ps1`, `python x.py`, `make`): su contenido no se lee;
 - comandos armados en tiempo de ejecución: `X=push; git $X …`, expansión de llaves, globbing, alias o
