@@ -108,9 +108,10 @@ it is fixed it runs `atta advance <job> gate` and then `atta gate <job> …` in 
 build.md contract (G10, T7b): a fresh `round-N/build.md` with `STATUS: DONE` must have the
 sections `## Summary`, `## Changes`, `## Tests`, `## Acceptance` and `## Risks` in that order,
 a non-empty `## Tests` and a non-empty `## Acceptance` whose every criterion line starts with ✓ or ✗
-(indented lines continue the previous one; blank lines, `###` sub-headings and lines that hold no
-spec criterion are tolerated; a line that holds one without the mark is a problem naming its line). A malformed report, or one with any ✗, never goes to
-publish nor the gate: the Cortadora is spawned once more in the same round (no counter changes)
+(any indentation; blank lines, sub-headings and lines that hold no spec criterion are tolerated;
+a line, heading or indented one, that holds a criterion or splits one across lines without the
+mark is a problem naming its line; each criterion must be whole on one marked line). A malformed
+report, or one with any ✗, never goes to publish nor the gate: the Cortadora is spawned once more in the same round (no counter changes)
 with a note naming what is missing or which criteria are open; she rewrites the same build.md.
 `atta next` records that retry in job.json `build_retry` ({round, since, mtime}: the stage entry
 and the mtime of the report it judged); when the rewritten report (another mtime) is still
@@ -312,31 +313,33 @@ def build_section_map(text: str) -> dict[str, str]:
     return out
 
 
-_SUBHEADING = re.compile(r"^#{1,6}(?:[ \t]|$)")
+def _split_acceptance(lines: list[tuple[int, str]]) -> tuple[list[tuple[int, str]],
+                                                           list[tuple[int, str]]]:
+    """(marked, free) of an Acceptance body given as (build.md line number, raw line).
 
-
-def _top_lines(lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
-    """(line number, stripped text) of each top-level line of an Acceptance body: blank lines
-    are dropped and an indented line continues the previous one (so it is not listed)."""
-    items: list[tuple[int, str]] = []
-    for no, line in lines:
-        if not line.strip():
-            continue
-        if line[:1] in (" ", "\t") and items:
-            continue
-        items.append((no, line.strip()))
-    return items
+    `marked`: every line, at any indentation, that starts with ✓ or ✗ after its optional list
+    bullet (a heading `### ✗ …` does not). `free`: all other lines, stripped, with an empty
+    entry for each blank line (it breaks a run of lines)."""
+    marked: list[tuple[int, str]] = []
+    free: list[tuple[int, str]] = []
+    for no, raw in lines:
+        text = raw.strip()
+        if text and _ACCEPT_MARK.match(text):
+            marked.append((no, text))
+        else:
+            free.append((no, text))
+    return marked, free
 
 
 def _acceptance_items(body: str) -> list[str]:
-    """One entry per marked (✓/✗) criterion line; an indented line continues the previous one.
-    Blank lines, `###` sub-headings and other lines without a mark are not criteria here."""
-    return [i for _, i in _top_lines(list(enumerate(body.splitlines(), 1)))
-            if _ACCEPT_MARK.match(i)]
+    """One entry per marked (✓/✗) line of an Acceptance body; the rest (blank lines, headings,
+    subtitles, notes) are not criteria."""
+    return [t for _, t in _split_acceptance(list(enumerate(body.splitlines(), 1)))[0]]
 
 
 def _acceptance_lines(text: str) -> list[tuple[int, str]]:
-    """(build.md line number, line) of the first `## Acceptance` body, like build_section_map."""
+    """(build.md line number, raw line) of the first `## Acceptance` body, like
+    build_section_map."""
     body: list[tuple[int, str]] = []
     inside = False
     for no, line in enumerate(text.splitlines(), 1):
@@ -347,7 +350,7 @@ def _acceptance_lines(text: str) -> list[tuple[int, str]]:
             inside = m.group(1) == "Acceptance"
         elif inside:
             body.append((no, line))
-    return _top_lines(body)
+    return body
 
 
 _QUOTED = re.compile(r"«([^«»]+)»")
@@ -372,15 +375,41 @@ def spec_criteria(spec: str) -> list[str]:
     return out
 
 
-def _carries_criterion(line: str, criteria: list[str]) -> bool:
-    """True when an Acceptance line without ✓/✗ is (or may be) a criterion that lost its mark.
-    With spec criteria: only when it holds one of them verbatim; a «quoted» fragment that is
-    not a spec criterion (a table title, a subtitle) is plain text. Without them (no spec, or
-    a spec with no «…» criteria) any «…» keeps counting, as before; lines without «…» never do."""
-    if criteria:
-        squashed = _squash(line)
-        return any(c in squashed for c in criteria)
-    return bool(_QUOTED.search(line))
+_SPAN_LINES = 5
+
+
+def _unmarked_criteria(free: list[tuple[int, str]], criteria: list[str]) -> list[tuple[int, str]]:
+    """The free (no ✓/✗) lines that hold a criterion, or the start of one broken across lines.
+    With spec criteria: a line counts when it holds one of them whole, or when it begins one
+    that ends within the next few consecutive non-blank free lines (`Tabla «Exporta los` /
+    `pedidos filtrados.» x`). Any other «quoted» fragment (the #634 subtitle «Caso | Esperado»,
+    a prefix like «Exporta los» with the criterion marked elsewhere), table header or note is
+    plain text. Without criteria (no spec, or a spec with no «…» criteria) any «…» counts, as
+    before; free lines with no «…» never do."""
+    hits: list[tuple[int, str]] = []
+    for i, (no, text) in enumerate(free):
+        if not text:
+            continue
+        if not criteria:
+            hit = bool(_QUOTED.search(text))
+        else:
+            hit = False
+            for c in criteria:
+                if c in _squash(text):
+                    hit = True
+                    break
+                for j in range(i + 1, min(i + _SPAN_LINES, len(free))):
+                    if not free[j][1]:
+                        break
+                    rest = _squash(" ".join(t for _, t in free[i + 1:j + 1]))
+                    if c in _squash(" ".join(t for _, t in free[i:j + 1])) and c not in rest:
+                        hit = True
+                        break
+                if hit:
+                    break
+        if hit:
+            hits.append((no, text))
+    return hits
 
 
 def check_build(text: str, spec: str = "") -> tuple[list[str], list[str]]:
@@ -406,21 +435,20 @@ def check_build(text: str, spec: str = "") -> tuple[list[str], list[str]]:
         problems.append("`## Tests` is empty: list the commands you ran and their real output")
     open_items: list[str] = []
     if "Acceptance" in body:
-        lines = [(no, i) for no, i in _acceptance_lines(text) if not _SUBHEADING.match(i)]
-        items = [i for _, i in lines if _ACCEPT_MARK.match(i)]
-        if not items:
+        marked, free = _split_acceptance(_acceptance_lines(text))
+        if not marked:
             problems.append("`## Acceptance` is empty: copy every acceptance criterion with ✓ "
                             "or ✗")
         criteria = spec_criteria(spec)
-        for no, line in lines:
-            if _ACCEPT_MARK.match(line) or not _carries_criterion(line, criteria):
-                continue
+        for no, line in _unmarked_criteria(free, criteria):
             problems.append(f"line {no} of {BUILD_FILE} (in `## Acceptance`) starts with neither "
-                            f"✓ nor ✗ but holds a criterion: \"{line}\". Start each criterion "
-                            "line with ✓ or ✗, copied verbatim")
-        open_items = [i for i in items if _ACCEPT_MARK.match(i).group(1) == "✗"]
-        accepted = _squash(body["Acceptance"])
-        problems.extend(f"{MISSING_CRITERION}: «{c}»" for c in criteria if c not in accepted)
+                            f"✓ nor ✗ but holds a criterion: {json.dumps(line, ensure_ascii=False)}"
+                            ". Start each criterion line with ✓ or ✗, copied verbatim")
+        open_items = [t for _, t in marked if _ACCEPT_MARK.match(t).group(1) == "✗"]
+        # A criterion is present only whole on one marked line, not squashed across the section.
+        squashed = [_squash(t) for _, t in marked]
+        problems.extend(f"{MISSING_CRITERION}: «{c}»" for c in criteria
+                        if not any(c in t for t in squashed))
     return problems, open_items
 
 

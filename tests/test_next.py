@@ -529,7 +529,7 @@ class BuildContractTest(NextBase):
                 text = self.acceptance("- ✓ «Exporta los pedidos filtrados.» — t::a", line)
                 problems, open_items = nxt.check_build(text, self.SPEC634)
                 self.assertEqual(open_items, [])
-                self.assertEqual(len(problems), 1)  # the verbatim text is there, the mark is not
+                self.assertEqual(len(problems), 2)  # the line has no mark, and no marked line holds it
                 self.assertTrue(problems[0].startswith("line 18 of build.md (in `## Acceptance`) "
                                                       "starts with neither ✓ nor ✗"))
                 self.assertIn(f'"{line}"', problems[0])
@@ -540,6 +540,43 @@ class BuildContractTest(NextBase):
         text = self.acceptance("- ✓ «Exporta los pedidos filtrados.» — t::a",
                                "- ✗ «Pagina.» — no")
         self.assertEqual(nxt.check_build(text, self.SPEC634), ([], ["- ✗ «Pagina.» — no"]))
+
+    def test_check_build_criterion_cannot_hide_in_heading_indent_or_split(self):
+        ok = "- ✓ «Exporta los pedidos filtrados.» — t::a"
+        hidden = {
+            "heading": (ok, "### «Pagina.»"),
+            "heading ✗": (ok, "### ✗ «Pagina.» — no"),
+            "h1": (ok, "# «Pagina.»"),
+            "indented under subtitle": (ok, "Casos:", "  - «Pagina.» — t::b"),
+            "indented ✗ under subtitle": (ok, "Casos:", "  - ✗ «Pagina.» — no"),
+            "indented ✗ under heading": (ok, "### Casos", "  - ✗ «Pagina.» — no"),
+            "split": ("- ✓ «Pagina.»", "Tabla «Exporta los", "pedidos filtrados.» resto"),
+            "split indented": ("- ✓ «Pagina.»", "Tabla «Exporta los", "  pedidos filtrados.» x"),
+            "split inside a continuation": ("- ✓ «Pagina.»", "  Tabla «Exporta los",
+                                            "  pedidos filtrados.» x"),
+        }
+        for name, lines in hidden.items():
+            with self.subTest(name):
+                problems, open_items = nxt.check_build(self.acceptance(*lines), self.SPEC634)
+                self.assertTrue(problems or open_items)
+
+    def test_check_build_tolerance_keeps_marked_duplicates_and_fragments(self):
+        ok = ("- ✓ «Exporta los pedidos filtrados.» — t::a", "- ✓ «Pagina.» — t::b")
+        self.assertEqual(nxt.check_build(self.acceptance(
+            *ok, "Tabla «Exporta los» de x", "| Caso | Esperado |", "#634 nota"),
+            self.SPEC634), ([], []))
+        self.assertEqual(nxt.check_build(self.acceptance(*ok, "- ✗ «Pagina.» — no"),
+                                         self.SPEC634), ([], ["- ✗ «Pagina.» — no"]))
+        # The #634 shape with the rows as indented ✓ lines under the subtitle: all present.
+        self.assertEqual(nxt.check_build(self.acceptance(
+            self.SUBTITLE, "  - ✓ «Exporta los pedidos filtrados.» — t::a",
+            "  - ✓ «Pagina.» — t::b"), self.SPEC634), ([], []))
+
+    def test_check_build_quotes_the_offending_line_escaped(self):
+        problems, _ = nxt.check_build(self.acceptance(
+            "- ✓ «Exporta los pedidos filtrados.» — t::a",
+            'Dice "Pagina." y «Pagina.» \\ fin'), self.SPEC634)
+        self.assertIn('holds a criterion: "Dice \\"Pagina.\\" y «Pagina.» \\\\ fin".', problems[0])
 
     def test_retry_prompt_quotes_the_offending_acceptance_line(self):
         self.write("spec.md", self.SPEC634)

@@ -258,7 +258,9 @@ No gasta rondas de build.
 `## Summary`, `## Changes`, `## Tests` (no vacío), `## Acceptance` (cada criterio en su línea con
 ✓ o ✗; una línea con sangría continúa la anterior; las líneas en blanco, los subtítulos `###` y las
 líneas sin ✓/✗ que no traen ningún criterio de `spec.md` se toleran, incluso con un «…» que no es un
-criterio; una línea sin marca que sí trae uno es un problema y el reintento cita su número y su texto)
+criterio. Una línea con ✓/✗ (con cualquier sangría) es un criterio; una sin marca (subtítulo `###`
+o con sangría incluidos) que trae uno, o que lo parte entre líneas, es un problema y el reintento cita
+su número y su texto. Un criterio cuenta como presente solo entero en una línea con ✓/✗)
 y `## Risks`. Si falta algo, o si algún
 criterio está en ✗, el job no publica ni va al Filtro: `atta next` lanza a la Cortadora **una vez
 más** en la misma ronda (sin tocar contadores) con una nota que dice qué falta o qué criterios
