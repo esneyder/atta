@@ -904,6 +904,20 @@ class IssueUrlAndReadOnlyTests(ServerMixin, unittest.TestCase):
 
 
 class BoardViewContractTests(unittest.TestCase):
+    def test_close_button_sits_above_the_sticky_header(self):
+        # The sticky .d-head (position: relative) comes after the ✕ in the DOM: without its own
+        # z-index the header took the button's clicks (checked in headless Chrome).
+        css = self.read("board.css")
+        rule = re.search(r"\.d-close \{([^}]*)\}", css).group(1)
+        self.assertRegex(rule, r"position:\s*absolute")
+        self.assertRegex(rule, r"z-index:\s*[1-9]")
+        self.assertRegex(css, r"\.d-head \{[^}]*position:\s*relative")
+
+    def test_reply_confirmation_is_shown_for_a_limited_time(self):
+        js = self.read("board.js")
+        self.assertIn("const REPLY_SHOWN_MS = 60000;", js)
+        self.assertIn("st.doneAt = Date.now();", js)
+
     def test_inline_code_regex_is_linear_on_unclosed_backticks(self):  # S5, L6 B1
         node = shutil.which("node")
         if not node:
