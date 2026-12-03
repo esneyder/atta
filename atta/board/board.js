@@ -857,13 +857,16 @@
     return { start: reply.ta.selectionStart, end: reply.ta.selectionEnd, scroll: reply.ta.scrollTop };
   }
 
+  const REPLY_SHOWN_MS = 60000;
   function fillReplySlot(j, typing) {
     const slot = $("reply-slot");
     if (!slot) return;
     const waiting = j.stage === "needs-human" || j.stage === "needs-info";
     if (reply && reply.jid !== j.id) reply = null;
-    // Ya enviada la respuesta, la confirmación se queda aunque el job cambie de etapa.
-    if (!waiting && !(reply && reply.done)) { reply = null; return; }
+    // Ya enviada la respuesta, la confirmación se queda un minuto aunque el job cambie de etapa;
+    // después el cuadro desaparece (la respuesta queda en la línea de tiempo como feedback-<k>.md).
+    const recent = reply && reply.done && Date.now() - (reply.doneAt || 0) < REPLY_SHOWN_MS;
+    if (!waiting && !recent) { reply = null; return; }
     if (waiting && (!reply || reply.key !== replyKey(j))) reply = newReply(j);
     slot.appendChild(reply.el);
     if (typing && reply.ta) {
@@ -960,6 +963,7 @@
     st.msg.textContent = text2;
     if (ok) {
       st.done = text2;
+      st.doneAt = Date.now();
       st.ta.disabled = true;
       st.msg.className = "reply-msg ok";
       $("announce").textContent = text2;
