@@ -262,15 +262,17 @@ criterio. Una línea con ✓/✗ (con cualquier sangría) es un criterio. Es un 
 número, su texto y la regla rota, toda otra línea (subtítulo `###` o con sangría incluidos) que trae un
 criterio de `spec.md` o lo parte entre líneas, que lleva ✗ ✘ ✖ ❌ o `[ ]` en cualquier parte (un
 criterio no cumplido nunca es una nota), o que es un ítem de lista (`-`, `*`, `+`, `1.`, `1)`) sin ✓/✗
-al inicio. Se toleran las líneas en blanco, los títulos, las filas de tabla y la prosa (como el subtítulo
+al inicio. Esto vale también para el ítem sin «…» de la Guía en una tabla, título, comentario o prosa. Se toleran
+las líneas en blanco, los títulos, las filas de tabla y la prosa (como el subtítulo
 de #634, aun con un «…» que no es un criterio). Un criterio cuenta como presente solo entero en una línea con ✓/✗)
 y `## Risks`. Si falta algo, o si algún
 criterio está en ✗, el job no publica ni va al Filtro: `atta next` lanza a la Cortadora **una vez
 más** en la misma ronda (sin tocar contadores) con una nota que dice qué falta o qué criterios
 quedan abiertos, y guarda ese reintento en `job.json` (`build_retry`). Si el `build.md` reescrito
 sigue mal, el job pasa a `needs-human`. Cada criterio entre «…» de la sección `## Acceptance` de
-`spec.md` tiene que aparecer **tal cual** (sin contar espacios) en el `## Acceptance` de `build.md`:
-si falta o está reescrito (`ValueError` donde el spec dice `ZeroDivisionError`), `build.md` es
+`spec.md` tiene que aparecer **tal cual** (sin contar espacios) en el `## Acceptance` de `build.md`
+(los ítems de lista sin «…» que agrega la Guía no son obligatorios, pero si aparecen tienen que ir en
+su propia línea con ✓ o ✗; puede faltarles el punto final o venir entre `**`): si falta o está reescrito (`ValueError` donde el spec dice `ZeroDivisionError`), `build.md` es
 inválido, con el mismo reintento y la nota «criterio de spec.md ausente o reescrito en `## Acceptance`
 (cópialo tal cual): «…»» (F4.x). En riesgo bajo, la regla de la Reina deja ese job a la Reina LLM.
 La espina no detecta un ✓ falso: la Reina lee el test detrás de cada ✓.

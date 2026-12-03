@@ -110,10 +110,12 @@ sections `## Summary`, `## Changes`, `## Tests`, `## Acceptance` and `## Risks` 
 a non-empty `## Tests` and a non-empty `## Acceptance` whose every criterion line starts with ✓ or ✗
 (any indentation). Tolerated: blank lines, headings, table rows and prose. A problem naming its
 line: any other line (heading or indented too) that holds a spec criterion or splits one across
-lines, carries ✗ ✘ ✖ ❌ or `[ ]`, or is an unmarked list item. Each criterion must be whole on
-one marked line. A malformed
-report, or one with any ✗, never goes to publish nor the gate: the Cortadora is spawned once more
-in the same round (no counter changes) with a note naming what is missing or which criteria are open; she rewrites the same build.md.
+lines, carries ✗ ✘ ✖ ❌ or `[ ]`, or is an unmarked list item. Spec criteria are the «…» ones and
+the unquoted list items of spec.md's acceptance section (trailing period, surrounding `**` and
+whitespace may differ; with no spec, prose is told from a criterion only by the rules above). Each
+criterion must be whole on one marked line. A malformed report, or one with any ✗, never goes to
+publish nor the gate: the Cortadora is spawned once more in the same round (no counter changes)
+with a note naming what is missing or which criteria are open; she rewrites the same build.md.
 `atta next` records that retry in job.json `build_retry` ({round, since, mtime}: the stage entry
 and the mtime of the report it judged); when the rewritten report (another mtime) is still
 malformed or still has a ✗, the job goes to needs-human.
@@ -363,16 +365,67 @@ def _squash(text: str) -> str:
     return " ".join(text.split())
 
 
-def spec_criteria(spec: str) -> list[str]:
-    """The «…» criteria of spec.md's `## Acceptance…` section, whitespace-normalized, in order
-    (F4.x S4); the same text quoted elsewhere in spec.md (`## Out of scope`) does not count."""
+_SPEC_ITEM = re.compile(r"^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(.*)$")
+
+
+def _unquoted_criterion(text: str) -> str:
+    """An unquoted spec item as a criterion: whitespace squashed, surrounding emphasis
+    (`**`, `*`, `_`, backticks) and the trailing period dropped, so the Cortadora's `**x**` or
+    `x` without the period still matches (the match is a substring of the squashed line, case
+    sensitive). Everything else must be copied as it is."""
+    text = _squash(text).strip("*_` ")
+    return text[:-1].rstrip() if text.endswith(".") else text
+
+
+def quoted_spec_criteria(spec: str) -> list[str]:
+    """The «…» criteria of spec.md's `## Acceptance…` section, whitespace-normalized, in order:
+    the ones build.md must carry whole on a marked line."""
     out: list[str] = []
     for name, body in build_sections(spec):
         if name.lower().startswith("acceptance"):
             for m in _QUOTED.finditer(body):
-                criterion = _squash(m.group(1))
-                if criterion and criterion not in out:
-                    out.append(criterion)
+                c = _squash(m.group(1))
+                if c and c not in out:
+                    out.append(c)
+    return out
+
+
+def spec_criteria(spec: str) -> list[str]:
+    """The criteria of spec.md's `## Acceptance…` section, whitespace-normalized, in order: the
+    «…» ones (F4.x S4) and the unquoted list items (the Guía's «Added by the Guía» ones; see
+    `_unquoted_criterion`). Label lines («From the issue, verbatim:») and blank lines are not
+    criteria; a list item that holds a «…» counts only through its «…» text. The same text
+    quoted elsewhere in spec.md (`## Out of scope`) does not count."""
+    out: list[str] = []
+
+    def add(criterion: str) -> None:
+        if criterion and criterion not in out:
+            out.append(criterion)
+
+    for name, body in build_sections(spec):
+        if not name.lower().startswith("acceptance"):
+            continue
+        for m in _QUOTED.finditer(body):
+            add(_squash(m.group(1)))
+        item: list[str] = []
+        indent = 0
+
+        def flush() -> None:
+            if item and "«" not in " ".join(item):
+                add(_unquoted_criterion(" ".join(item)))
+            item.clear()
+
+        for line in body.splitlines():
+            m = _SPEC_ITEM.match(line)
+            if m:
+                flush()
+                indent = len(m.group(1))
+                item.append(m.group(2))
+            elif item and line.strip() and len(line) - len(line.lstrip()) > indent:
+                item.append(line.strip())
+            else:
+                flush()
+        flush()
     return out
 
 
@@ -457,8 +510,10 @@ def check_build(text: str, spec: str = "") -> tuple[list[str], list[str]]:
         problems.extend(msg for _, msg in _unmarked_problems(free, criteria))
         open_items = [t for _, t in marked if _ACCEPT_MARK.match(t).group(1) == "✗"]
         # A criterion is present only whole on one marked line, not squashed across the section.
+        # Only the «…» criteria must be present (F4.x, as before); the Guía's unquoted ones are
+        # checked where they appear (never unmarked or failed) but are not required (U12).
         squashed = [_squash(t) for _, t in marked]
-        problems.extend(f"{MISSING_CRITERION}: «{c}»" for c in criteria
+        problems.extend(f"{MISSING_CRITERION}: «{c}»" for c in quoted_spec_criteria(spec)
                         if not any(c in t for t in squashed))
     return problems, open_items
 

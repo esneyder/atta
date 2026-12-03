@@ -113,6 +113,8 @@ La Cortadora agregó la exportación CSV con 6 tests nuevos.
   One criterion per line, copied verbatim, each line starting with ✓ or ✗; no tables or
   sub-titles are needed. Keep each criterion whole on one line: a line (heading or indented
   too) holding a spec criterion without ✓/✗, or one split across lines, makes build.md invalid.
+  Criteria the Guía added without «…» are copied the same way, each on its own ✓/✗ line (never in
+  a table, heading or comment).
   So does any list item without ✓/✗ at its start, or any line carrying ✗ elsewhere. Plain prose
   lines (a subtitle) are fine.
 - `## Risks`: what could still go wrong, or «ninguno».

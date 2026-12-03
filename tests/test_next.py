@@ -478,12 +478,14 @@ class BuildContractTest(NextBase):
                 "2. «Dividir por cero lanza\n   ZeroDivisionError.»\n\n"
                 "Added by the Guía:\n\n3. Un test cubre la lista vacía.\n\n"
                 "## Out of scope\n\n- «Paginar la exportación.»\n")
-        line = "- ✓ «Dividir por cero lanza ZeroDivisionError.» — tests/test_a.py::test_z\n"
+        line = ("- ✓ «Dividir por cero lanza ZeroDivisionError.» — tests/test_a.py::test_z\n"
+                "- ✓ Un test cubre la lista vacía — tests/test_a.py::test_empty\n")
         complete = BUILD_OK.replace("## Risks", line + "\n## Risks")
         self.assertEqual(nxt.check_build(complete, spec), ([], []))
         missing = "criterio de spec.md ausente o reescrito en `## Acceptance` (cópialo tal cual)"
         cases = {
-            "missing": (BUILD_OK, "«Dividir por cero lanza ZeroDivisionError.»"),
+            "missing": (complete.replace(line.splitlines()[0] + "\n", ""),
+                        "«Dividir por cero lanza ZeroDivisionError.»"),
             "reworded": (complete.replace("ZeroDivisionError", "ValueError"),
                          "«Dividir por cero lanza ZeroDivisionError.»"),
             "other criterion missing": (complete.replace("Exporta los pedidos", "Exporta pedidos"),
@@ -492,6 +494,10 @@ class BuildContractTest(NextBase):
         for name, (text, criterion) in cases.items():
             with self.subTest(name):
                 self.assertEqual(nxt.check_build(text, spec), ([f"{missing}: {criterion}"], []))
+        # The Guía's unquoted item is not required (only «…» ones are, as on develop).
+        with self.subTest("unquoted item missing"):
+            self.assertEqual(nxt.check_build(
+                complete.replace(line.splitlines()[1] + "\n", ""), spec), ([], []))
         # Only the Acceptance section counts, not the same text elsewhere in build.md.
         elsewhere = BUILD_OK.replace("## Risks\n\n- ninguno",
                                      "## Risks\n\n- Dividir por cero lanza ZeroDivisionError.")
@@ -589,7 +595,8 @@ class BuildContractTest(NextBase):
                      f"  * {g}", f"3) {g}", f"+ ✘ {g}", f"Nota ✖ {g}"):
             for spec in (self.SPEC_GUIA, ""):
                 with self.subTest(line=line, spec=bool(spec)):
-                    problems, open_items = nxt.check_build(self.acceptance(ok, line), spec)
+                    problems, open_items = nxt.check_build(
+                        self.acceptance(ok, f"- ✓ {g}", line), spec)
                     self.assertTrue(problems or open_items)
         self.assertEqual(nxt.check_build(self.acceptance(ok, f"- ✓ {g}"), self.SPEC_GUIA),
                          ([], []))
@@ -599,20 +606,55 @@ class BuildContractTest(NextBase):
         for line in ("Casos de la tabla:", "### Casos", "| Caso | Esperado |", "|---|---|",
                      "<!-- nota -->", "```", self.SUBTITLE):
             with self.subTest(tolerated=line):
-                self.assertEqual(nxt.check_build(self.acceptance(ok, line), self.SPEC_GUIA),
-                                 ([], []))
+                self.assertEqual(
+                    nxt.check_build(self.acceptance(ok, f"- ✓ {g}", line), self.SPEC_GUIA),
+                    ([], []))
 
     def test_check_build_names_the_rule_each_unmarked_line_broke(self):
         g = "Con cero pedidos el CSV trae solo la cabecera."
         ok = "- ✓ «Exporta los pedidos filtrados.» — t::a"
-        problems, _ = nxt.check_build(self.acceptance(ok, f"- {g}", f"> ✗ {g}"), self.SPEC_GUIA)
+        problems, _ = nxt.check_build(self.acceptance(
+            ok, f"- ✓ {g}", f"- {g}", "- una nota", f"> ✗ otra nota"), self.SPEC_GUIA)
         self.assertEqual(problems, [
-            "line 18 of build.md (in `## Acceptance`) is a list item that starts with neither "
-            f'✓ nor ✗: "- {g}". Start each criterion line with ✓ or ✗, or write the line as '
+            "line 19 of build.md (in `## Acceptance`) starts with neither ✓ nor ✗ but holds a "
+            f'criterion: "- {g}". Start each criterion line with ✓ or ✗, copied verbatim',
+            "line 20 of build.md (in `## Acceptance`) is a list item that starts with neither "
+            '✓ nor ✗: "- una nota". Start each criterion line with ✓ or ✗, or write the line as '
             "plain text if it is not a criterion",
-            "line 19 of build.md (in `## Acceptance`) holds a failure mark (✗ ✘ ✖ ❌ or [ ]) "
-            f'but does not start with ✓ or ✗: "> ✗ {g}". Start the line with ✗ if the '
+            "line 21 of build.md (in `## Acceptance`) holds a failure mark (✗ ✘ ✖ ❌ or [ ]) "
+            'but does not start with ✓ or ✗: "> ✗ otra nota". Start the line with ✗ if the '
             "criterion is not met, or ✓ if it is"])
+
+    def test_check_build_unquoted_spec_criterion_cannot_pass_as_prose_table_or_heading(self):
+        ok = "- ✓ «Exporta los pedidos filtrados.» — t::a"
+        g = "Con cero pedidos el CSV trae solo la cabecera."
+        for line in (g, f"{g} — NO cumplido", f"FAIL: {g}", f"| {g} | t::g |", f"| {g} | no |",
+                     f"### {g}", f"> {g}", f"**{g}**", f"✕ {g}", f"☒ {g}", f"✔ {g}", f"✅ {g}",
+                     f"• {g}", f"<!-- {g} -->", f"2.{g}", f"-{g}", f"  {g}"):
+            with self.subTest(line=line):
+                problems, open_items = nxt.check_build(self.acceptance(ok, line), self.SPEC_GUIA)
+                self.assertTrue(problems or open_items)
+        self.assertEqual(nxt.check_build(self.acceptance(self.SUBTITLE, ok, f"- ✓ {g}"),
+                                         self.SPEC_GUIA), ([], []))
+        # Normalisation: trailing period, surrounding ** and whitespace may differ on the marked
+        # line; the wording may not.
+        for marked in (f"- ✓ {g[:-1]}", f"- ✓ **{g}**", f"- ✓ {g.replace(' ', '   ')}"):
+            with self.subTest(marked=marked):
+                self.assertEqual(nxt.check_build(self.acceptance(ok, marked), self.SPEC_GUIA),
+                                 ([], []))
+        problems, _ = nxt.check_build(self.acceptance(ok, f"- ✓ {g.replace('cabecera', 'fila')}"),
+                                      self.SPEC_GUIA)
+        self.assertEqual(problems, [])  # a reworded unquoted item is not required (only «…» are)
+
+    def test_a_missing_unquoted_guia_criterion_is_not_required_like_develop(self):
+        # Only the «…» criteria must be present (develop's rule); a Guía criterion without «…»
+        # may be absent, but never unmarked or failed (U12: fewer format retries, no hiding).
+        ok = "- ✓ «Exporta los pedidos filtrados.» — t::a"
+        self.assertEqual(nxt.check_build(self.acceptance(ok, self.SUBTITLE), self.SPEC_GUIA),
+                         ([], []))
+        # An empty spec cannot tell prose from a criterion: the prose line stays tolerated.
+        self.assertEqual(nxt.check_build(self.acceptance(
+            ok, "Con cero pedidos el CSV trae solo la cabecera."), ""), ([], []))
 
     def test_retry_prompt_quotes_the_offending_acceptance_line(self):
         self.write("spec.md", self.SPEC634)
