@@ -88,7 +88,10 @@ funciona igual: los issues son las hojas, el repositorio es el hormiguero y el c
 Atta se construye por fases (ver [`docs/PLAN.md`](docs/PLAN.md)). **F1**, **F2**, **F2.x**, **F2.y**,
 **F3**, **F3.x** y **F4** están terminadas: la colonia corrió de punta a punta en el repo de prueba
 (`esneyder/atta-sandbox`). **F4.x** (pendientes de las corridas F4 y F3.x) está en curso: el código
-está hecho y falta validarlo en el sandbox. Sigue F5 (Pi como segundo runtime).
+está hecho y falta validarlo en el sandbox. Sobre eso ya están el conductor `atta work`, el
+hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (U5-U8, U12, sección
+17). Sigue F5 (Pi como segundo runtime) y el resto del backlog de uso (U1-U4, U9-U11, a revisar en
+[`docs/PLAN.md`](docs/PLAN.md) §6.8).
 
 | Pieza | Estado |
 |---|---|
@@ -118,6 +121,14 @@ está hecho y falta validarlo en el sandbox. Sigue F5 (Pi como segundo runtime).
 | Configuración interactiva (menús `/atta:*` en Claude Code) | ⏳ F2.y |
 | Ruteo de modelos por etapa e intento, Reina determinista en riesgo bajo | ⏳ F4 |
 | Conductor `atta work` (la fábrica corre sola, sin sesión de `/atta run`) y aviso «sin avance» | ✅ A1, A3 (sin correr aún en Windows ni con errores reales de cuota o red de `claude`) |
+| El costo de cada corrida del conductor llega al job y al hormiguero | ✅ U6 |
+| Un deny del guard es un aviso, no detiene el job; los jobs detenidos se ven en el hormiguero | ✅ U7 |
+| Base en rojo: el Filtro la distingue de las fallas del job (`KIND: base`, sin gastar ronda) | ✅ U8 |
+| Contrato de `build.md` que tolera líneas de `## Acceptance` que no son criterios | ✅ U12 |
+| `atta feedback` y el cuadro «Responder» del hormiguero (`POST /api/jobs/<id>/reply`) | ✅ |
+| Hormiguero de dos vistas (Mesa y Camino) con detalle, lector de altura completa y pruebas de navegador | ✅ U5 |
+| Skill `atta-ticket` para escribir issues (repo [esneyder/atta-skills](https://github.com/esneyder/atta-skills)) | ✅ |
+| Un comando que deje todo corriendo (U1), un hormiguero para varios proyectos (U2), skill con orden y dependencias (U4), aviso de `needs-human` (U11), conductor y Ctrl+C (U9-U10), hormiguero en la nube (U3) | ⏳ backlog U1-U4, U9-U11 |
 | Pi como segundo runtime, benchmark | ⏳ F5-F6 |
 
 ---
@@ -346,6 +357,18 @@ pipx install git+https://github.com/esneyder/atta
 atta --help
 ```
 
+**¿`main` o `develop`?** Sin `@rama`, pip y `pipx` toman la rama por defecto del repositorio, que es
+`main`: la versión estable, con lo que ya se publicó. Lo que se mergea en `develop` (donde Atta
+integra) **no está en `main` hasta el release**. Para lo último:
+
+```bash
+pipx install --force "git+https://github.com/esneyder/atta@develop"
+```
+
+(Con pip: `python3 -m pip install --force-reinstall "git+https://github.com/esneyder/atta@develop"`.)
+Para volver a la estable, reinstala sin `@develop`. Para saber qué versión
+tienes, mira que `atta --help` liste `work` y `feedback`: si faltan, instalaste `main`.
+
 Sin `pipx`, en Windows:
 
 ```powershell
@@ -360,8 +383,15 @@ encuentra `atta`, el hook falla y **no bloquea nada** (sección 14.2). Con `pipx
 (`pipx ensurepath`). Con `pip` en Windows, agrega al `PATH` la carpeta `Scripts` de ese Python (por
 ejemplo `...\Python311\Scripts`), que es donde queda `atta.exe`.
 
-Para actualizar: `pipx reinstall atta`, o con pip
-`py -m pip install --force-reinstall git+https://github.com/esneyder/atta`.
+Para actualizar a la misma rama: `pipx reinstall atta`, o con pip
+`py -m pip install --force-reinstall git+https://github.com/esneyder/atta` (con `@develop` si usas
+esa rama).
+
+**Después de actualizar, reinicia lo que estaba corriendo.** `atta work` y `atta-board` cargan el
+código al arrancar: siguen con la versión anterior hasta que los detengas (Ctrl+C) y los vuelvas a
+lanzar. Del hormiguero, además, recarga el navegador sin caché (Ctrl+Shift+R o Cmd+Shift+R), porque
+el HTML y el JS pueden quedar en la caché. Si cambió la plantilla de los agentes, corre
+`atta init --check` y, si hay diferencias, `atta init --force`.
 
 ### Qué proyecto usa cada comando
 
@@ -1189,7 +1219,10 @@ leer cuenta como abierto). Si el evento `reina_rule` de «la regla dejó la deci
 puede escribir, avisa por stderr y imprime igual el lanzamiento de la Reina. Lo
 demás que escribe es `pending_agent` en `job.json` cuando la acción lanza agentes (sección 11),
 `build_retry` cuando pide a la Cortadora rehacer un `build.md` que no cumple el contrato (sección
-2.5), el evento `refute` del Refutador y, al imprimir el `wait` de una cadena de fallback agotada,
+2.5), `build_missing_retry` cuando la relanza una vez porque terminó sin escribir `build.md` (si
+vuelve a faltar, `build-missing.md` y `needs-human`), `review_missing_retry` cuando relanza una vez a
+los reviewers que terminaron sin escribir su revisión (si vuelve a faltar, `review-missing.md` y
+`needs-human`, sin gastar ronda), el evento `refute` del Refutador y, al imprimir el `wait` de una cadena de fallback agotada,
 borra las fallas de ese agente (`model_fallback`, sección 5.4). Si `atta model-failed` registró
 que un agente pendiente falló, lo relanza con el siguiente modelo de la cadena. Si un agente
 pendiente superó el límite de su etapa (`stage_timeouts_s`, sección 10; `at` de `pending_agent`),
@@ -1972,7 +2005,9 @@ atta/jobs/36-cifrar-tokens-de-sesion/
 │   └── refute-retry.md   reintento si refute.md vino mal formado
 ├── round-2/ …
 │   └── merge-checks.md   Filtro antes del merge (+ merge-checks.log)
-├── feedback-1.md         tu respuesta cuando el job te necesitó (/atta <texto>)
+├── feedback-1.md         tu respuesta cuando el job te necesitó (atta feedback, /atta <texto> o el hormiguero)
+├── build-missing.md      la Cortadora terminó dos veces sin escribir build.md (needs-human)
+├── review-missing.md     un reviewer terminó dos veces sin escribir su revisión (needs-human)
 ├── decision.md           Reina
 ├── decision-1.md         una decisión anterior, retirada al escalar el merge
 ├── handoff.md            entrega por riesgo: HANDOFF: READY|FAIL (sección 8.2)
@@ -1985,8 +2020,9 @@ muestran el dashboard y el PR.
 | Archivo | Quién lo escribe | Notas |
 |---|---|---|
 | `issue.md` | `atta start` / `atta create` | Título, cuerpo y comentarios del autor y del operador, citados con `> `. El cuerpo se corta en 64 KB con la nota «(cuerpo truncado: N bytes)». Los comentarios del operador con `<!-- atta -->` aparecen como «Atta» |
-| `feedback-<k>.md` | Tú, con `/atta <texto>` | Tu texto sin cambios; la Cortadora lo lee en la siguiente ronda |
+| `feedback-<k>.md` | Tú, con `atta feedback`, `/atta <texto>` o «Responder» en el hormiguero | Tu texto sin cambios; la Cortadora lo lee en la siguiente ronda |
 | `round-N/review-<r>-retry.md` | El mismo reviewer | Único reintento de una revisión inválida |
+| `build-missing.md`, `review-missing.md` | `atta next` | Nota de por qué el job pasó a `needs-human` tras dos corridas sin el artefacto; no gasta ronda |
 | `round-N/refute.md` | Refutador | `REFUTE: UPHELD\|REFUTED\|PARTIAL`, `## Summary` y una línea `- UPHELD\|REFUTED <reviewer> <path:line> — motivo` por cada hallazgo blocker o major (en la duda, `UPHELD`); `refute-retry.md` es su único reintento (sección 2.5) |
 | `handoff.md` | `atta handoff` | `HANDOFF: READY` + `COMMIT` y `PR`, o `HANDOFF: FAIL` + el motivo; `## Avisos` lista lo que no era esencial y falló |
 | `decision-<k>.md` | `atta merge` | `decision.md` retirado al escalar: una aprobación nueva necesita una decisión nueva |
@@ -2153,7 +2189,7 @@ Abre <http://127.0.0.1:8765/>.
 
 | Ruta | Devuelve |
 |---|---|
-| `GET /api/jobs` | Todos los jobs con etapa (`from_stage`: la etapa de la que vienen, o `null`), rondas, veredictos, tiempos y estadísticas globales; `jobs[].blocked` y `stats.blocked` son la espera por `BLOCKED-BY` por etapa (segundos), fuera de los tiempos |
+| `GET /api/jobs` | `{jobs, stats, conductor, …}`. Cada job: etapa (`from_stage`: la etapa de la que viene, o `null`), rondas, veredictos, tiempos, modelos, `cost_usd`, `issue_url` y `pr_url`, `stall` (el «sin avance», o ausente) y `conductor_note` (por qué el conductor lo detuvo o el último aviso del guard, o ausente); `jobs[].blocked` y `stats.blocked` son la espera por `BLOCKED-BY` por etapa (segundos), fuera de los tiempos. `conductor` es el estado del conductor (en marcha, en pausa o detenido); `stats`, las estadísticas globales |
 | `GET /api/jobs/<id>/files` | Artefactos `.md` del job con su primera línea y su `## Summary` |
 | `GET /api/jobs/<id>/file?path=<ruta>` | Contenido de un artefacto `.md` del job, como texto plano |
 | `POST /api/jobs/<id>/reply` | La única escritura: `{"text": "..."}` con el header `X-Atta-Token`; responde `{"ok": true, ...}` o `{"error": "..."}` en español (`400` cuerpo inválido, `403` token u origen, `404` job, `409` etapa o un job sin la URL de su issue, `413`, `415`, `502` si falla `gh` o el issue que ve `gh` no es el del job) |
@@ -2370,6 +2406,11 @@ atta/
 │   ├── models.py      resolución de modelos y atta models
 │   ├── fallback.py    atta model-failed (fallback por cuota, rate limit o red)
 │   ├── timeouts.py    límites de tiempo por etapa de un agente pendiente (atta next)
+│   ├── work.py        atta work: el conductor autónomo
+│   ├── runner.py      lanza cada agente con `claude -p` para el conductor
+│   ├── stall.py       marca «sin avance» (status, queue, doctor y hormiguero)
+│   ├── feedback.py    atta feedback
+│   ├── baseline.py    atta baseline: la base antes de empezar jobs
 │   ├── settings.py    atta settings (con settings_registry.py)
 │   ├── memory.py      la Cultivadora: atta memory y lessons.md
 │   ├── github.py      adaptador de gh
@@ -2387,7 +2428,7 @@ atta/
 ├── config.json        configuración por defecto
 └── checks.json        checks del propio repo de Atta
 pyproject.toml         paquete instalable (comandos atta y atta-board)
-tests/                 suite unittest + fixtures/jobs + fakegh (gh falso)
+tests/                 suite unittest + fixtures/jobs + fakegh (gh falso) + fakeclaude + prueba de navegador
 design/                sistema de diseño y direcciones del hormiguero
 brand/                 identidad de marca
 docs/                  plan y arquitectura
@@ -2400,7 +2441,7 @@ odd/tasks/             seguimiento de cada fase
 python -m unittest discover -s tests -v
 ```
 
-947 tests, sin red, con estado en carpetas temporales; GitHub se simula con
+Más de 1800 tests, sin red, con estado en carpetas temporales; GitHub se simula con
 `tests/fakegh/fakegh.py` vía `ATTA_GH`. El CI (`.github/workflows/ci.yml`) corre la suite en Ubuntu
 y Windows con Python 3.10 y 3.12 en cada PR contra `develop` (una vez por commit) y en cada push a
 `develop` y `atta/**`. macOS va aparte (`.github/workflows/ci-macos.yml`, Python 3.12): corre tras
@@ -2409,6 +2450,14 @@ saturadas y un job que nunca arranca no debe frenar un PR; además instala el pa
 `atta-board` fuera del checkout, incluidos `atta doctor --no-github`, `atta init --check` y
 `atta memory`. Un job aparte en Ubuntu instala ast-grep real y corre
 `tests/test_gate_astgrep_real.py` con `ATTA_REQUIRE_AST_GREP=1`: sin el binario falla en vez de saltearse.
+
+**Prueba de navegador.** `tests/test_board_browser.py` levanta el hormiguero con jobs de ejemplo
+(`tests/browser/fixture.py`) y corre `tests/browser/checks.mjs` contra un Chrome sin cabeza (vistas
+Mesa y Camino, detalle, lector, «Responder», tema, sin conexión). Se **omite** (no falla) si no
+encuentra Chrome o Node ≥ 22. Chrome se busca en `ATTA_CHROME` (ruta a un binario; una ruta que no
+existe fuerza la omisión), en las rutas habituales de macOS y Windows y en el `PATH`
+(`google-chrome`, `chromium`, `chromium-browser`); Node, en el `PATH`. Se corre sola con
+`python -m unittest tests.test_board_browser -v`.
 
 Para verificar las plantillas de los agentes: `python atta/templates/claude/check_templates.py`.
 
@@ -2517,6 +2566,8 @@ Corrige lo marcado con ✗ antes de correr /atta.
 | **F4.x** ⏳ | Pendientes de las corridas F4 y F3.x: `untested` ignora cambios de solo comentarios o docstrings, rutas absolutas de hallazgos relativas al proyecto, espera por `BLOCKED-BY` aparte (`blocked_s`), criterios de `spec.md` tal cual en `build.md`, tier del modelo usado en los eventos, comando faltante de un check como falla de configuración (y aviso en `atta doctor`), archivo de respuesta en la carpeta temporal del sistema. Falta la corrida en el sandbox |
 | **F5** | Pi como segundo runtime para etapas baratas |
 | **A1, A3** ✅ | Conductor autónomo `atta work` (sin orquestador LLM sobre Claude Code) y marca «sin avance» en `status`, `queue`, `doctor` y el hormiguero (`odd/tasks/a3-conductor.md`) |
+| **U5-U8, U12** ✅ | Backlog de uso ([`docs/PLAN.md`](docs/PLAN.md) §6.8): hormiguero de dos vistas Mesa y Camino con lector de altura completa y pruebas de navegador (U5); costo de cada corrida del conductor (U6); un deny del guard es un aviso y los jobs detenidos se ven en el hormiguero (U7); base en rojo distinta de las fallas del job, `KIND: base` (U8); contrato de `## Acceptance` que tolera líneas que no son criterios (U12). También: `atta feedback`, «Responder» en el hormiguero, reintento cuando un reviewer o la Cortadora no escriben su artefacto, y la skill `atta-ticket` (§5.6) |
+| **U1-U4, U9-U11** ⏳ | Pendientes, a revisar: un comando que deje todo corriendo como servicio (U1), un hormiguero para varios proyectos (U2), hormiguero en la nube (U3), skill con orden y dependencias (U4), un solo conductor que bloquee todos los comandos (U9), Ctrl+C que no mate lo que corre (U10) y aviso de `needs-human` (U11) |
 | **F6-F7** | Benchmark y conductor sin orquestador LLM sobre Pi |
 
 - Plan de construcción: [`docs/PLAN.md`](docs/PLAN.md)
@@ -2527,4 +2578,4 @@ Corrige lo marcado con ✗ antes de correr /atta.
 - Seguimiento de F2: [`odd/tasks/f2-colonia.md`](odd/tasks/f2-colonia.md)
 - Seguimiento de F3: [`odd/tasks/f3-calidad.md`](odd/tasks/f3-calidad.md)
 
-Licencia: por definir.
+Licencia: [MIT](LICENSE).
