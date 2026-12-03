@@ -181,7 +181,8 @@ build ◄──────────────┘
    │   (al terminar el primer build: push de atta/<id> y PR en borrador contra develop)
    ▼
 gate ──FAIL (code)──► build      (nueva ronda)
-   │  └──FAIL (config)──► needs-human ──► gate  (sin gastar ronda; sección 9)
+   │  ├──FAIL (config)──► needs-human ──► gate  (sin gastar ronda; sección 9)
+   │  └──FAIL (base)────► needs-human ──► gate  (base en rojo: sin gastar ronda; sección 9)
    │ PASS
    ▼
 review ──CHANGES──► Refutador ──UPHELD|PARTIAL──► build  (nueva ronda)
@@ -210,7 +211,7 @@ approve ──► merging ──► merged  (gh pr merge contra develop)
 | `approve` | `merging`, `awaiting-merge`, `review` (el sync cambió el diff del job, sección 8.3), `build` (conflicto de sync en `atta handoff`, sección 8.3), `needs-human` |
 | `merging` | `merged`, `review` (el sync cambió el diff del job), `build` (conflicto de sync), `needs-human` |
 | `awaiting-merge` | `merged`, `build` (GitHub marca el PR `CONFLICTING`, sección 8.3), `needs-human` |
-| `needs-human` | `build`, `rejected`, `awaiting-merge` (solo con `atta handoff`, sección 8.2), `gate` (solo si el Filtro se detuvo por configuración, sección 9) |
+| `needs-human` | `build`, `rejected`, `awaiting-merge` (solo con `atta handoff`, sección 8.2), `gate` (solo si el Filtro se detuvo por configuración o por una base en rojo, sección 9) |
 | `merged`, `rejected` | — (terminales) |
 
 Cualquier otra transición se rechaza con código de salida `2` y **no modifica** ni `job.json` ni
@@ -517,12 +518,12 @@ Qué pide la espina en cada etapa:
 | `spec` | Guía → `atta worktree` (si falta) → `advance spec-review` (riesgo medio/alto) o `advance build` |
 | `spec-review` | Vigía → `READY`: `advance build`; si no: `advance spec` (la Guía corrige con la revisión) |
 | `build` | Cortadora → si no es `STATUS: DONE`, `advance needs-human`; si `build.md` no cumple su contrato, la Cortadora una vez más (sección 2.5); la primera vez, `atta publish` (push, PR en borrador y «La Cortadora abrió el PR #M contra develop.» en el issue); → `advance gate` |
-| `gate` | `atta gate --worktree … --base origin/develop` → `PASS`: `advance review`; `FAIL` con `KIND: code`: `advance build` (o `needs-human` si se acabó el presupuesto de rondas); `FAIL` con `KIND: config`: `advance needs-human` sin gastar ronda (sección 6) |
+| `gate` | `atta gate --worktree … --base origin/develop` → `PASS`: `advance review`; `FAIL` con `KIND: code`: `advance build` (o `needs-human` si se acabó el presupuesto de rondas); `FAIL` con `KIND: config` o `KIND: base` (la base ya fallaba en ese check): `advance needs-human` sin gastar ronda (sección 6) |
 | `review` | Reviewers en paralelo → todos `PASS`, o `CHANGES` con solo hallazgos `minor`: `advance approve`; algún `CHANGES` con `blocker` o `major`: el Refutador (sección 2.5) → `REFUTED`: `advance approve`; `UPHELD` o `PARTIAL`: vuelta a `build` (o `needs-human`) |
 | `approve` | Reina → `APPROVE`: si el riesgo del job es como mucho `delivery.auto_merge_up_to`, `atta merge` (al terminar cierra el issue, quita la label `atta` y borra la rama; sección 8); si lo supera, `atta handoff` (PR listo para ti, comentario de la Reina, label `atta:needs-review`, etapa `awaiting-merge`; sección 8.2); si no es `APPROVE`: label `atta:needs-human` + comentario de la Reina + `advance needs-human` |
 | `merging` | `atta merge` otra vez: termina o retoma un merge que quedó a medias (sección 8.1) |
 | `awaiting-merge` | `atta merge`: si el PR sigue abierto, «El PR #M sigue esperando tu revisión.» (sale `0`, sin cambios; `/atta` pasa al siguiente job); si GitHub lo marca `mergeable: CONFLICTING`, el job vuelve a `build` con feedback automático (sección 8.3; `UNKNOWN`, mientras GitHub calcula, sigue esperando); si lo mergeaste en `develop`, cierra el ciclo (sección 8.2) |
-| `needs-info`, `needs-human` | `wait`; en `needs-human`, si lo escaló un `atta handoff` que se puede retomar, `atta handoff` (sección 8.2), y si el Filtro se detuvo por configuración y ya está corregida, `advance gate` + `atta gate` en la misma ronda (sección 6) |
+| `needs-info`, `needs-human` | `wait`; en `needs-human`, si lo escaló un `atta handoff` que se puede retomar, `atta handoff` (sección 8.2), y si el Filtro se detuvo por configuración y ya está corregida, `advance gate` + `atta gate` en la misma ronda (sección 6); un stop por base en rojo (`KIND: base`) espera a una persona: `atta next` no lo reintenta (sección 9) |
 
 Reglas que aplica la espina:
 
@@ -715,13 +716,27 @@ una máquina virtual. La respuesta de la Exploradora se guarda con
 `atta save-artifact <job> intake --from-reply <archivo>`.
 
 **Qué detiene un job.** Las mismas reglas de `/atta run` (sección 5.2): `atta next` repite el mismo
-`spawn` justo después de que el agente terminó (no escribió su artefacto); un deny del guard; un
+`spawn` justo después de que el agente terminó (no escribió su artefacto); un
 agente que falla por otra causa (no cuota, rate limit ni red); un `atta save-artifact` o
 `atta model-failed` que sale `2`; un `run` que sale `2` u otra cosa distinta de `0` y `1`. Ante
 cuota, rate limit o red el conductor corre `atta model-failed` (una vez por agente) y `atta next`
 relanza con el siguiente modelo de la cadena (sección 5.4). Un job detenido **no se reintenta**
 hasta que cambie su etapa (alguien lo movió) o reinicies el conductor; `atta work --status` lo
 muestra como «detenido (misma etapa): reinicia el conductor o mueve el job».
+
+**Un deny del guard ya no detiene el job (U7).** Es un aviso: el conductor registra en `work.log`
+`<job> <agente> aviso del guard: <mensaje>` (literal; también en `status.json` → `guard`, los últimos
+5 por job), trata la corrida como `ok` y vuelve a pedir `atta next`. Decide el artefacto: si el
+agente se adaptó y lo escribió, el job sigue; si no escribió nada, `atta next` repite el mismo
+`spawn` y la regla de spawn repetido detiene el job. Si el agente falló por cuota, rate limit o red
+y además hubo un deny del guard, el conductor igual corre `atta model-failed` y avisa.
+
+**Ver y retomar los jobs detenidos.** Un job detenido deja su motivo en `status.json` → `stopped`, y
+`/api/jobs` lo expone como `conductor_note` (`kind`: `stopped` o `guard`, con el texto y la hora). El
+hormiguero lo muestra en la tarjeta y en la cabecera del cajón: «Detenido por el conductor: … Para
+retomarlo, reinicia atta work o mueve el job.» (borde destacado) o, para un aviso del guard, «El guard
+negó un comando: …» (discreto). Para retomarlo: reinicia `atta work`, o mueve el job con
+`atta advance` (el cambio de etapa lo libera).
 
 **Integridad del cableado del guard.** Al arrancar, el conductor guarda una huella (hash del
 contenido) de `.claude/settings.json`, `.claude/settings.local.json` (que puede apagar los hooks), de
@@ -876,6 +891,16 @@ atta next 12-agregar-exportacion-a-csv
 Mientras el problema siga, `atta next` espera (`wait`) con el motivo. Una falla de **código**
 (`KIND: code`) sigue como siempre: vuelve a `build` y gasta una ronda.
 
+Si el check que falla **ya fallaba en la base** de la que salió el job (`KIND: base`, sección 9,
+«La base antes de trabajar»), tampoco es culpa de la Cortadora ni gasta ronda: `atta next` manda el
+job a `needs-human` con su propio texto y **no lo reintenta solo**. Una persona arregla la base en
+un PR aparte y retoma el Filtro a mano:
+
+```powershell
+atta advance 12-agregar-exportacion-a-csv gate
+atta gate 12-agregar-exportacion-a-csv --worktree .worktrees/12-agregar-exportacion-a-csv --base origin/develop
+```
+
 ---
 
 ## 7. Referencia de comandos
@@ -931,6 +956,10 @@ Mueve el job a otra etapa. Antes de moverlo valida, en este orden:
 Si todo pasa, escribe una línea en `events.jsonl`, actualiza `job.json` y muestra el mensaje del rol
 («La Exploradora aceptó el issue #12 (riesgo medio).»). Si no, sale con `2` y no cambia nada.
 
+`needs-human → gate` solo es legal cuando el Filtro se detuvo por una falla de configuración
+(`KIND: config`) o por una base en rojo (`KIND: base`); `atta next` solo reintenta la primera, la
+segunda la retoma una persona.
+
 #### `feedback <job> <texto> | - | --from-file <archivo>`
 
 Tu respuesta a un job que espera a una persona, sin pasar por un LLM: guarda el texto, byte a byte,
@@ -958,7 +987,7 @@ configuración (`KIND: config` si falla), luego rutas protegidas y worktree limp
 diff y los checks, salteando los `when: risk>=medium` en riesgo efectivo bajo. Si pasa, escribe
 `## Riesgo` y sube el riesgo del job cuando las reglas lo piden (sección 2.6). Frescura, alcance,
 checks por riesgo y riesgo solo corren con `--kind checks`. Sale `0` si pasa, `1` si no pasa
-(`checks.md` dice `KIND: config` o `KIND: code`) y `2` si `--base`, `protected_paths` o
+(`checks.md` dice `KIND: config`, `KIND: base` o `KIND: code`) y `2` si `--base`, `protected_paths` o
 `risk_rules` son inválidos.
 
 #### `status [job]`
@@ -1835,8 +1864,32 @@ agente puede correrlos); los checks con `when` corren siempre sobre la base (no 
 
 Si falla, `## Checks` incluye el código de salida, la duración y las últimas 80 líneas del check que
 falló, y la tercera línea dice el tipo de falla: `KIND: config` (la corrige una persona; el reporte
-suma `## Configuración`) o `KIND: code` (la corrige la Cortadora). Un `checks.md` sin `KIND:` (de
-un Atta anterior) cuenta como `code`.
+suma `## Configuración`), `KIND: base` (ver abajo) o `KIND: code` (la corrige la Cortadora). Un
+`checks.md` sin `KIND:` (de un Atta anterior) cuenta como `code`.
+
+**RED contra la base (U8).** La caché de la base guarda ahora, junto al resultado, `checks`:
+`{nombre: pass|fail}` con lo que dio cada check en el último intento, en el orden de corrida. Como
+la base también corta en el primer fallo, los checks posteriores no aparecen: su resultado es
+**desconocido**. Cuando un check del Filtro falla, el Filtro lo compara con esa caché, la del
+`base_sha` del job:
+
+- **Todos los checks que fallan ya fallaban en la base** → `KIND: base`. El reporte trae
+  `## Base en rojo` (los checks, el SHA de 7 y cómo seguir) y `job.json` guarda
+  `gate_failure: {kind: base}`. `atta next` manda el job a `needs-human` **sin gastar ronda** y no
+  vuelve a la Cortadora; el texto del paso es «El Filtro se detuvo: la base está en rojo, no el
+  código del job, y no gasta ronda. …». Un fallo de base **nunca se reintenta solo**: arregla la
+  base en un PR aparte y retoma con `atta advance <job> gate` y
+  `atta gate <job> --worktree … --base origin/develop`.
+- **Falla un check que en la base pasa** (o uno nuevo) → `KIND: code`, como siempre (vuelve a
+  `build` y gasta ronda). El reporte suma `## Ya fallaban en la base` con los checks de la base que
+  también fallaron, y el prompt de la Cortadora los nombra: arregla solo los fallos nuevos.
+- **Base desconocida** (sin caché, `gate.baseline: off`, la caché es de otro SHA o de un Atta
+  anterior sin `checks`) → el Filtro corta en el primer fallo y el reporte es idéntico al de siempre.
+
+Límite: con el corte en el primer fallo, una base con **dos** checks en rojo solo registra el
+primero. Si el job falla el segundo, ese resultado es desconocido en la base y el Filtro lo trata como
+fallo del código (`KIND: code`). Todos los prompts de la Cortadora (y `atta-cortadora.md`) le prohíben
+tocar archivos fuera del alcance para arreglar fallos de la base.
 
 ---
 
