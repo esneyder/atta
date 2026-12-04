@@ -1427,8 +1427,9 @@ class SpineChildIsolationTests(WorkBase):  # U10 S3: Ctrl+C no mata el paso de l
 
         def slow_popen(*a, **kw):
             proc = real(*a, **kw)
-            spawned.append(proc)
-            time.sleep(0.6)  # spawned, not yet registered
+            if a and a[0] == self.SLEEPER:  # on Windows the kill itself spawns taskkill
+                spawned.append(proc)
+                time.sleep(0.6)  # spawned, not yet registered
             return proc
 
         result = []
