@@ -113,7 +113,8 @@ job goes `gate → needs-human` (the reason is in checks.md and job.json `gate_f
 needs-human job (last transition gate → needs-human, `gate_failure.kind == "config"`),
 `gate.config_problems` re-checks the main checkout cheaply (branch, checks.json, shells,
 ast-grep binary; local read-only git only): while a problem holds it waits with the reason; once
-it is fixed it runs `atta advance <job> gate` and then `atta gate <job> …` in the same round
+it is fixed (or, S3, once atta/checks.json or the ast-grep rules differ from the hash stored in
+`gate_failure.config_hash` when the Filtro failed: an old job without it keeps waiting) it runs `atta advance <job> gate` and then `atta gate <job> …` in the same round
 (no counter changes). A `code` FAIL keeps the round budget (build or needs-human).
 
 build.md contract (G10, T7b): a fresh `round-N/build.md` with `STATUS: DONE` must have the
@@ -1034,7 +1035,9 @@ def _gate_config_retry(c: _Ctx) -> dict | None:
     if _last_transition(c.dir) != ("gate", "needs-human"):
         return None
     problems = gate.config_problems(c.root, c.cfg)
-    if problems:
+    old = (c.job.get("gate_failure") or {}).get("config_hash")
+    changed = bool(old) and old != gate.config_hash(c.root)  # S3: checks.json/rules changed
+    if problems and not changed:
         return {"action": "wait", "reason": (
             "El Filtro está detenido por configuración y no gasta ronda; cuando lo corrijas, "
             f"/atta run lo vuelve a correr en la misma ronda. {problems[0]}")}
