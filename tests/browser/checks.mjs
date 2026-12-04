@@ -226,6 +226,75 @@ async function run() {
   check('offline reply stays as a draft', a && /Sin conexión: no se envió/.test(a.msg) && a.val === 'Respuesta sin red', a);
 }
 
-try { await run(); } catch (e) { results.push({ name: 'script error', ok: false, detail: String(e && e.stack || e) }); }
+// Machine mode (`atta-board --machine`, two projects «alfa» and «beta» with the same fixture jobs).
+// Env: ATTA_MACHINE=1, ATTA_JOBS_ALFA, ATTA_JOBS_BETA.
+async function runMachine() {
+  c = (await connect()).api;
+  const JA = process.env.ATTA_JOBS_ALFA, JB = process.env.ATTA_JOBS_BETA;
+  const KEY = 'atta-project-v2';
+  const MERGED = '31-exportar-pedidos-a-csv';
+  const rowChips = `[...document.querySelectorAll('.row .chip.proj')].map(x=>x.textContent)`;
+  const pressed = `[...document.querySelectorAll('#projects button')].filter(b=>b.getAttribute('aria-pressed')==='true').map(b=>b.textContent.trim())`;
+  await fresh(1440, 900, 'mesa');
+  let a = await c.ev(`const bar=document.getElementById('projects'); return {hidden:bar.hidden, btns:[...bar.querySelectorAll('button')].map(b=>b.textContent.trim()), pressed:${pressed}, chips:${rowChips}, lines:[...document.querySelectorAll('#conductor-banner .cline')].map(x=>x.textContent), chip:document.getElementById('conductor-chip').textContent}`);
+  check('machine: project filter lists Todos and each project, only Todos pressed', a && !a.hidden && a.btns.join() === 'Todos,alfa,beta,all' && a.pressed.join() === 'Todos', a);
+  const count = (n) => (a ? a.chips.filter((x) => x === n).length : -1);
+  check('machine: every card shows its project', a && a.chips.length > 9 && count('alfa') > 0 && count('alfa') === count('beta') && count('beta') === count('all'), a);
+  check('machine: one conductor line per project', a && a.lines.length === 3 && /^alfa/.test(a.lines[0]) && /^beta/.test(a.lines[1]) && !/null/.test(a.lines.join()) && /Conductores 0 de 3/.test(a.chip), a);
+  const activeAll = await c.ev(`return Number(document.getElementById('s-active').textContent)`);
+
+  await c.click('#projects [data-project="beta"]');
+  a = await c.until(`const chips=${rowChips}; return chips.length&&chips.every(x=>x==='beta')?{n:chips.length,stored:localStorage.getItem('${KEY}'),pressed:${pressed}}:null`);
+  check('machine: the filter hides the other projects and is remembered', a && a.stored === 'beta' && a.pressed.join() === 'beta', a);
+  const activeBeta = await c.ev(`return Number(document.getElementById('s-active').textContent)`);
+  check('machine: the stats cards follow the filter', activeBeta > 0 && activeAll === 3 * activeBeta, { activeAll, activeBeta });
+  await c.goto('.row');
+  a = await c.until(`const chips=${rowChips}; return chips.length&&chips.every(x=>x==='beta')?true:null`);
+  check('machine: the filter survives a reload', a, a);
+
+  // «mergeado a X» uses the job's own project branch (beta: trunk; alfa: develop).
+  await c.click('[data-act="closed-toggle"]');
+  a = await c.until(`const r=document.querySelector('.row[data-id="beta/${MERGED}"]'); return r?r.textContent:null`);
+  check('machine: merged label uses the project branch', /mergeado a trunk/.test(a || ''), a);
+  await c.click('#projects [data-project="alfa"]');
+  a = await c.until(`const r=document.querySelector('.row[data-id="alfa/${MERGED}"]'); return r?r.textContent:null`);
+  check('machine: another project keeps its own branch', /mergeado a develop/.test(a || ''), a);
+
+  // A project named «all» is isolated by its own button, never confused with Todos.
+  await c.click('#projects [data-project="all"]');
+  a = await c.until(`const chips=${rowChips}; return chips.length&&chips.every(x=>x==='all')?{n:chips.length,pressed:${pressed}}:null`);
+  check('machine: a project named «all» can be isolated', a && a.pressed.join() === 'all', a);
+
+  // A deep link opens its job even when the stored filter is another project.
+  await c.ev(`localStorage.setItem('${KEY}','beta'); history.replaceState(null,'','#job=alfa/${ID.human}'); location.reload();`);
+  await sleep(300);
+  a = await c.until(`const r=document.querySelector('.row.sel'); return r&&document.getElementById('d-title').textContent==='Cifrar tokens de sesión'?{id:r.getAttribute('data-id'),pressed:${pressed}}:null`, 20000);
+  check('machine: a #job=project/id link opens even under another filter', a && a.id === `alfa/${ID.human}` && a.pressed.join() === 'alfa', a);
+
+  await c.click('#projects [data-project=""]');
+  await c.until(`return document.querySelector('.row[data-id="alfa/${ID.human}"]')`);
+  await c.click(`.row[data-id="beta/${ID.human}"]`);
+  a = await c.until(`return document.getElementById('d-title').textContent==='Cifrar tokens de sesión' && document.querySelector('#detail .chip.proj') ? document.querySelector('#detail .chip.proj').textContent : null`);
+  check('machine: the detail names the project', a === 'beta', a);
+  await c.until(`return !!document.getElementById('reply-text')`);
+  await c.ev(`document.getElementById('reply-text').focus()`); await c.type('Doble escritura durante dos semanas.');
+  await c.ev(`document.getElementById('reply-send').click()`);
+  a = await c.until(`const m=document.getElementById('reply-msg'); return m.className.includes('ok')?m.textContent:null`);
+  const stageOf = (dir) => JSON.parse(fs.readFileSync(`${dir}/${ID.human}/job.json`, 'utf8')).stage;
+  const fbs = (dir) => fs.readdirSync(`${dir}/${ID.human}`).filter((f) => /^feedback-/.test(f));
+  check('machine: the reply reaches the job of the named project only',
+    /Respuesta guardada/.test(a || '') && stageOf(JB) === 'build' && fbs(JB).length === 1 && stageOf(JA) === 'needs-human' && fbs(JA).length === 0,
+    { a, beta: stageOf(JB), alfa: stageOf(JA), fbB: fbs(JB), fbA: fbs(JA) });
+
+  // Reading an artifact asks the right project.
+  await c.click('#projects [data-project="alfa"]');
+  await c.click(`.row[data-id="alfa/${ID.hostile}"]`);
+  await c.until(`return !!document.getElementById('d-read')`);
+  await c.click('#d-read');
+  a = await c.until(`const b=document.getElementById('r-body'); return b&&b.textContent.length>20?document.getElementById('r-meta').textContent:null`);
+  check('machine: the reader opens the artifact of the selected project', /^alfa · /.test(a || ''), a);
+}
+
+try { await (process.env.ATTA_MACHINE ? runMachine() : run()); } catch (e) { results.push({ name: 'script error', ok: false, detail: String(e && e.stack || e) }); }
 console.log('RESULT:' + JSON.stringify(results));
 process.exit(0);

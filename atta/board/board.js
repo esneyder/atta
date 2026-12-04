@@ -53,6 +53,9 @@
   let filter = "all";      // filtro de etapa de Mesa
   let closedOpen = false;  // grupo «Cerrados» de Mesa desplegado
   let railOpen = true;
+  let allJobs = [];        // modo máquina: todos los jobs; data.jobs es lo que deja pasar el filtro de proyecto
+  let projFilter = "";     // modo máquina: "" (Todos) o el nombre de un proyecto; «all» es un nombre válido
+  const PROJECT_KEY = "atta-project-v2";  // la clave anterior guardaba «all» para Todos: se descarta
 
   // --- DOM helpers (sin HTML) ---------------------------------------------------------------
 
@@ -132,15 +135,41 @@
       case "gate": return "pasando el Filtro";
       case "review": return "en revisión";
       case "approve": return "con la Reina";
-      case "merging": return "mergeando a " + branch();
+      case "merging": return "mergeando a " + branch(j);
       case "awaiting-merge": return "te toca mergear";
       case "needs-human": return "te necesita";
-      case "merged": return "mergeado a " + branch();
+      case "merged": return "mergeado a " + branch(j);
       case "rejected": return "rechazado";
       default: return j.stage;
     }
   }
-  const branch = () => (data && data.integration_branch) || "develop";
+  // Rama de integración y rondas máximas: las del proyecto del job en modo máquina; las del payload si no.
+  const pinfo = (j) => (j && machine() ? data.projects.find((p) => p.name === j.project) : null) || data;
+  const branch = (j) => (pinfo(j) && pinfo(j).integration_branch) || "develop";
+  function headerBranch() {
+    if (!machine()) return branch();
+    const shown = projFilter ? data.projects.filter((p) => p.name === projFilter) : data.projects.filter((p) => p.ok);
+    const names = [...new Set(shown.map((p) => p.integration_branch || "develop"))];
+    return names.length === 1 ? names[0] : "la rama de cada proyecto";
+  }
+
+  // Modo máquina (`atta-board --machine`): el payload trae `projects` y cada job su `project`. El id
+  // de un job pasa a ser «proyecto/id» (dos proyectos pueden tener el mismo id); `jid` es el original.
+  const machine = () => !!(data && Array.isArray(data.projects));
+  // URL de la API de un job: en modo máquina lleva siempre ?project=<nombre>.
+  function jobUrl(id, tail, params) {
+    let name = null, jid = id;
+    if (machine()) { const k = String(id).indexOf("/"); name = String(id).slice(0, k); jid = String(id).slice(k + 1); }
+    const q = (name === null ? [] : ["project=" + encodeURIComponent(name)]).concat(params || []);
+    return "/api/jobs/" + encodeURIComponent(jid) + (tail || "") + (q.length ? "?" + q.join("&") : "");
+  }
+  // La etiqueta del proyecto de un job (solo en modo máquina).
+  const projChip = (j) => (typeof j.project === "string" ? h("span", { class: "chip proj", title: "Proyecto " + j.project }, j.project) : null);
+  function applyProject() {
+    if (!machine()) return;
+    if (projFilter && !data.projects.some((p) => p.name === projFilter)) projFilter = "";
+    data.jobs = !projFilter ? allJobs : allJobs.filter((j) => j.project === projFilter);
+  }
 
   function status(state, label, mini) {
     return h("span", { class: "st st-" + state + (mini ? " st-mini" : "") },
@@ -162,7 +191,7 @@
   }
   function roundText(j) {
     if (!j.round) return "R —";
-    return "R " + j.round + " de " + ((data && data.max_rounds) || 3);
+    return "R " + j.round + " de " + ((pinfo(j) && pinfo(j).max_rounds) || 3);
   }
 
 
@@ -235,7 +264,7 @@
   function humanReason(j) {
     if (j.stage === "awaiting-merge") {
       return "La Reina aprobó el PR" + (j.pr ? " #" + j.pr : "") + " (riesgo " + risk(j.risk) +
-        "): te toca revisarlo y mergearlo en " + branch() + ".";
+        "): te toca revisarlo y mergearlo en " + branch(j) + ".";
     }
     if (j.stage === "needs-info") return "La Exploradora necesita más información del issue.";
     return (j.human && j.human.title) || j.human_reason || "La colonia lo deja en tus manos.";
@@ -267,7 +296,7 @@
     return h("button", { class: "row" + (sel ? " sel" : ""), type: "button", "data-id": j.id, "data-fid": "row-" + j.id,
         "aria-current": sel ? "true" : null, "aria-controls": "detail" },
       h("span", { class: "r-t" }, j.title),
-      h("span", { class: "r-m" }, badge(j, true), stallChip(j), draftChip(j), h("span", null, metaLine(j, true))),
+      h("span", { class: "r-m" }, projChip(j), badge(j, true), stallChip(j), draftChip(j), h("span", null, metaLine(j, true))),
       why ? h("span", { class: "r-why" }, why) : null,
       conductorNote(j, true));
   }
@@ -320,7 +349,7 @@
         "aria-current": sel ? "true" : null, "aria-controls": "detail" },
       h("span", { class: "c-title" }, j.title),
       h("span", { class: "c-meta" }, metaLine(j, false)),
-      h("span", { class: "c-state" }, badge(j, true), stallChip(j), draftChip(j)),
+      h("span", { class: "c-state" }, projChip(j), badge(j, true), stallChip(j), draftChip(j)),
       conductorNote(j, true));
   }
 
@@ -380,7 +409,7 @@
         h("div", { class: "rail-h" }, toggle),
         h("ul", { class: "mini", id: "rail-mini", "aria-label": "Jobs que te necesitan" },
           att.map((j) => h("li", null, h("button", { class: "btn", type: "button", "data-act": "mini", "data-id": j.id, "data-fid": "mg-" + j.id,
-              "aria-label": "#" + (j.issue ?? j.id) + " " + j.title + ": " + stateLabel(j) }, "#" + (j.issue ?? "—"))))));
+              "aria-label": (j.project ? j.project + " " : "") + "#" + (j.issue ?? j.jid) + " " + j.title + ": " + stateLabel(j) }, "#" + (j.issue ?? "—"))))));
     }
   }
 
@@ -473,7 +502,7 @@
   function getFiles(j) {
     const tag = filesTag(j), hit = filesCache.get(j.id);
     if (hit && hit.tag === tag) return hit.promise;
-    const promise = fetch("/api/jobs/" + encodeURIComponent(j.id) + "/files", { cache: "no-store" })
+    const promise = fetch(jobUrl(j.id, "/files"), { cache: "no-store" })
       .then((res) => { if (!res.ok) throw new Error(String(res.status)); return res.json(); })
       .then((payload) => orderFiles(Array.isArray(payload.files) ? payload.files : []));
     const entry = { tag, promise };
@@ -538,7 +567,7 @@
       h("span", { "aria-hidden": "true" }, "← "), view === "mesa" ? "Volver a la lista" : "Volver al camino");
     const close = h("button", { class: "d-close", type: "button", id: "d-close", "data-act": "close", "aria-label": "Cerrar detalle" }, "✕");
     return h("div", { class: "d-head" }, back, close,
-      h("span", { class: "meta mono" }, issueTag(j) + " · rama ", h("code", null, j.branch || "—")),
+      h("span", { class: "meta mono" }, projChip(j), j.project ? " " : null, issueTag(j) + " · rama ", h("code", null, j.branch || "—")),
       h("h2", { id: "d-title", tabindex: "-1" }, j.title),
       h("div", { class: "d-tools" }, badge(j), stallChip(j), draftChip(j)),
       h("div", { class: "d-tools" },
@@ -594,7 +623,7 @@
     if (artsEl && artsTag === key) { /* se conserva la lista y su estado */ }
     else { artsEl = h("div", { class: "tl", id: "arts" }); artsTag = key; loadArtifacts(j, artsEl); }
     body.appendChild(h("div", { class: "d-cols" },
-      h("div", { class: "d-main" }, section("Línea de tiempo · atta/jobs/" + j.id + "/", artsEl)), side));
+      h("div", { class: "d-main" }, section("Línea de tiempo · atta/jobs/" + j.jid + "/", artsEl)), side));
     return body;
   }
   const roundsList = (j) => h("ol", { class: "rounds" },
@@ -901,7 +930,7 @@
     if (!st) return;
     const j = jobById(st.id);
     if (!j) { closeReader(); return; }
-    $("r-meta").textContent = issueTag(j) + " · " + stageName(j);
+    $("r-meta").textContent = (j.project ? j.project + " · " : "") + issueTag(j) + " · " + stageName(j);
     $("r-title").textContent = j.title;
     for (const [name] of TABS) $("tab-" + name).setAttribute("aria-pressed", String(st.tab === name));
     st.token++; // una lectura de archivo en vuelo ya no es la actual
@@ -955,7 +984,7 @@
     $("r-body").replaceChildren(h("p", { class: "meta", role: "status" }, "Leyendo…"));
     $("r-body").scrollTop = 0;
     try {
-      const res = await fetch("/api/jobs/" + encodeURIComponent(st.id) + "/file?path=" + encodeURIComponent(f.path), { cache: "no-store" });
+      const res = await fetch(jobUrl(st.id, "/file", ["path=" + encodeURIComponent(f.path)]), { cache: "no-store" });
       if (!res.ok) throw new Error(String(res.status));
       const text = await res.text();
       if (reading !== st || st.token !== mine) return;
@@ -1125,15 +1154,14 @@
     return j.human_reason || "La colonia lo deja en tus manos: dime cómo seguir.";
   }
   async function loadQuestion(j, box) {
-    const base = "/api/jobs/" + encodeURIComponent(j.id);
     let text = null;
     try {
       if (j.stage === "needs-info") {
-        const res = await fetch(base + "/file?path=intake.md", { cache: "no-store" });
+        const res = await fetch(jobUrl(j.id, "/file", ["path=intake.md"]), { cache: "no-store" });
         if (res.ok) text = questionsOf(await res.text());
         text = text || "La Exploradora necesita más información del issue; mira intake.md.";
       } else {
-        const res = await fetch(base + "/files", { cache: "no-store" });
+        const res = await fetch(jobUrl(j.id, "/files"), { cache: "no-store" });
         text = clip(humanQuestion(j, res.ok ? (await res.json()).files : []), 1500);
       }
     } catch (err) {
@@ -1148,7 +1176,7 @@
 
   async function postAction(jid, id) {
     try {
-      const res = await fetch("/api/jobs/" + encodeURIComponent(jid) + "/" + (lookup(ACTION_PATH, id) || "none"), {
+      const res = await fetch(jobUrl(jid, "/" + (lookup(ACTION_PATH, id) || "none")), {
         method: "POST",
         credentials: "same-origin",
         cache: "no-store",
@@ -1279,7 +1307,7 @@
     st.msg.textContent = "Enviando…";
     let ok = false, text2 = "No pude enviar la respuesta.";
     try {
-      const res = await fetch("/api/jobs/" + encodeURIComponent(jid) + "/reply", {
+      const res = await fetch(jobUrl(jid, "/reply"), {
         method: "POST",
         credentials: "same-origin",
         cache: "no-store",
@@ -1314,9 +1342,11 @@
   // --- cabecera: cifras, conductor, conexión, avisos ---------------------------------------------------
 
   function renderStats() {
-    const st = data.stats;
+    // Con un filtro de proyecto, las cifras son las de ese proyecto.
+    const mine = machine() && projFilter ? data.projects.find((p) => p.name === projFilter) : null;
+    const st = mine ? (mine.stats || { active: 0, needs_human: 0, merged: 0, closed: 0, merge_rate: null, cost_usd: null, p50: {}, blocked: {} }) : data.stats;
     const waiting = data.jobs.filter(needsYou).length;
-    $("branch").textContent = branch();
+    $("branch").textContent = headerBranch();
     $("s-active").textContent = String(st.active);
     $("s-human").textContent = waiting ? "+ " + waiting + (waiting === 1 ? " te necesita" : " te necesitan") : "";
     $("s-rate").textContent = st.merge_rate === null ? "—" : st.merge_rate + " %";
@@ -1329,7 +1359,39 @@
     $("s-p50").replaceChildren(...(list.length ? list : [h("li", null, h("span", { class: "meta" }, "Sin datos todavía"))]));
   }
 
+  // Modo máquina: un conductor por proyecto, una línea compacta cada uno.
+  function renderConductors() {
+    const chipEl = $("conductor-chip"), banner = $("conductor-banner");
+    const all = data.projects;
+    const running = all.filter((p) => p.ok && p.conductor && p.conductor.state === "running").length;
+    chipEl.hidden = false;
+    chipEl.textContent = "Conductores " + running + " de " + all.length + " en marcha";
+    chipEl.className = "chip conductor" + (all.length && running === all.length ? " ok" : " warn");
+    const label = { running: "● en marcha", paused: "⏸ en pausa" };
+    banner.className = "strip" + (running === all.length ? "" : " stop");
+    banner.replaceChildren(...all.map((p) => {
+      const c = p.conductor || { state: "stopped" };
+      const text = !p.ok ? "⚠ " + (typeof p.error === "string" ? p.error : "no se pudo leer")
+        : (lookup(label, c.state) || "■ detenido") + (c.state !== "running" && c.state !== "paused" && typeof c.last_pass_at === "string" ? " · última vuelta " + c.last_pass_at : "");
+      return h("p", { class: "cline", "data-project": p.name }, h("b", null, p.name), " · " + text);
+    }));
+    banner.hidden = !all.length;
+  }
+
+  // Filtro de proyecto: «Todos» y un botón por proyecto.
+  function renderProjects() {
+    const box = $("projects");
+    if (!machine()) { box.hidden = true; box.replaceChildren(); return; }
+    const mk = (name, label) => h("button", { class: "btn", type: "button", "data-act": "project", "data-project": name,
+      "data-fid": name ? "p-" + name : "p--todos", "aria-pressed": String(projFilter === name) }, label);
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", "Filtrar por proyecto");
+    box.replaceChildren(mk("", "Todos"), ...data.projects.map((p) => mk(p.name, p.name)));
+    box.hidden = false;
+  }
+
   function renderConductor() {
+    if (machine()) { renderConductors(); return; }
     const c = data.conductor || { state: "stopped" };
     const chipEl = $("conductor-chip"), banner = $("conductor-banner");
     const label = { running: "● Conductor en marcha", paused: "⏸ Conductor en pausa" };
@@ -1394,6 +1456,7 @@
   // --- datos ---------------------------------------------------------------------------------
 
   function render() {
+    renderProjects();
     renderStats();
     renderConductor();
     renderView();
@@ -1413,11 +1476,26 @@
         const first = !data;
         lastText = text;
         data = JSON.parse(text);
+        if (machine()) {
+          for (const j of data.jobs) { j.jid = j.id; j.id = j.project + "/" + j.id; }
+          allJobs = data.jobs;
+          if (first) {
+            // Un enlace #job=proyecto/id abre ese job aunque el filtro guardado sea otro proyecto.
+            const link = /^#job=([0-9A-Za-z._%/-]+)$/.exec(location.hash);
+            let want = null;
+            try { want = link ? decodeURIComponent(link[1]) : null; } catch (err) { want = null; }
+            const at = want ? want.indexOf("/") : -1;
+            if (at > 0 && data.projects.some((p) => p.name === want.slice(0, at))) projFilter = want.slice(0, at);
+          }
+          applyProject();
+        } else for (const j of data.jobs) j.jid = j.id;
         render();
         if (first) {
           $("announce").textContent = data.jobs.length + " jobs en el hormiguero.";
-          const m = /^#job=([0-9a-z-]+)$/.exec(location.hash);
-          if (m && jobById(m[1])) selectJob(m[1], { focus: false });
+          const m = /^#job=([0-9A-Za-z._%/-]+)$/.exec(location.hash);
+          let want = null;
+          try { want = m ? decodeURIComponent(m[1]) : null; } catch (err) { want = null; }
+          if (want && jobById(want)) selectJob(want, { focus: false });
         }
       }
       if (!was) $("announce").textContent = "Conexión restablecida. Datos al día.";
@@ -1498,6 +1576,20 @@
     const dark = document.documentElement.dataset.theme !== "dark";
     setTheme(dark);
     try { localStorage.setItem("atta-theme", dark ? "dark" : "light"); } catch (err) { /* sin almacenamiento */ }
+  });
+
+  // Filtro de proyecto (modo máquina): recordado entre visitas; un nombre que ya no existe vuelve a «Todos».
+  try {
+    projFilter = localStorage.getItem(PROJECT_KEY) || "";
+    localStorage.removeItem("atta-project");   // clave anterior: «all» significaba Todos
+  } catch (err) { /* sin almacenamiento */ }
+  $("projects").addEventListener("click", (e) => {
+    const b = e.target.closest('[data-act="project"]');
+    if (!b || !machine()) return;
+    projFilter = b.getAttribute("data-project") || "";
+    try { localStorage.setItem(PROJECT_KEY, projFilter); } catch (err) { /* sin almacenamiento */ }
+    applyProject();
+    render();
   });
 
   // Vista y riel recordados; el riel arranca plegado en pantallas estrechas.
