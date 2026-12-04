@@ -75,7 +75,7 @@ Spanish; relay them as they are.
    whose stage is `needs-info` (the issue author answered the Exploradora), run
    `atta refresh <job>` first: it re-reads the issue into `issue.md`, removes the
    `atta:needs-info` label and moves the job back to intake. If it exits non-zero, report its
-   stderr and leave that job alone. `wait`, `hold` and `skip` rows are left alone.
+   stderr and leave that job alone. `wait`, `hold` and `skip` rows are left alone (a `wait` can be a dependency wait, «espera a #n»: the issue's «Depende de #n» is not merged yet; no job is created).
    `atta queue` already respects `concurrency` from `atta/config.json`; never work on more
    than `concurrency` jobs at the same time.
    `atta queue` and `atta start` look at the base (`gate.baseline`, the local `origin/develop`).

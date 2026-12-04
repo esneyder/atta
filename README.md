@@ -90,7 +90,7 @@ Atta se construye por fases (ver [`docs/PLAN.md`](docs/PLAN.md)). **F1**, **F2**
 (`esneyder/atta-sandbox`). **F4.x** (pendientes de las corridas F4 y F3.x) está en curso: el código
 está hecho y falta validarlo en el sandbox. Sobre eso ya están el conductor `atta work`, el
 hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (U5-U8, U12, sección
-17). Sigue F5 (Pi como segundo runtime) y el resto del backlog de uso (U1-U4, U9-U11, a revisar en
+17). Sigue F5 (Pi como segundo runtime) y el resto del backlog de uso (U1, U2, U3 y U11, a revisar en
 [`docs/PLAN.md`](docs/PLAN.md) §6.8).
 
 | Pieza | Estado |
@@ -128,7 +128,10 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | `atta feedback` y el cuadro «Responder» del hormiguero (`POST /api/jobs/<id>/reply`) | ✅ |
 | Hormiguero de dos vistas (Mesa y Camino) con detalle, lector de altura completa y pruebas de navegador | ✅ U5 |
 | Skill `atta-ticket` para escribir issues (repo [esneyder/atta-skills](https://github.com/esneyder/atta-skills)) | ✅ |
-| Un comando que deje todo corriendo (U1), un hormiguero para varios proyectos (U2), skill con orden y dependencias (U4), aviso de `needs-human` (U11), conductor y Ctrl+C (U9-U10), hormiguero en la nube (U3) | ⏳ backlog U1-U4, U9-U11 |
+| Dependencias entre issues («Depende de #n» del cuerpo) con `atta queue --plan` y la skill `atta-ticket` en modo plan (U4) | ✅ U4 |
+| Un solo conductor por checkout que bloquea los demás comandos (U9), Ctrl+C que no mata lo que corre (U10), tests en paralelo con `python -m tests.run_parallel` (U13) | ✅ U9, U10, U13 |
+| Regla opcional «un bugfix empieza en rojo» (`gate.bugfix_red`, `labels.bug`) | ✅ |
+| Un comando que deje todo corriendo (U1), un hormiguero para varios proyectos (U2), hormiguero en la nube (U3), aviso de `needs-human` (U11) | ⏳ backlog U1, U2, U3, U11 |
 | Pi como segundo runtime, benchmark | ⏳ F5-F6 |
 
 ---
@@ -593,7 +596,7 @@ Reglas que aplica la espina:
   `atta status --models` los muestra.
 
 **Concurrencia.** `concurrency` (3 por defecto) es el máximo de jobs corriendo a la vez. Los jobs en
-`needs-info`, `needs-human` o `awaiting-merge` no ocupan cupo. `atta queue` y `atta start` lo respetan; los jobs son
+`needs-info`, `needs-human` o `awaiting-merge` no ocupan cupo. `atta queue` y `atta start` lo respetan, y también las dependencias «Depende de #n» del issue (§7.2); los jobs son
 independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
 
 **Reanudar** es correr otra vez `/atta run`: todo el estado vive en la espina, no en la conversación.
@@ -804,7 +807,7 @@ también salta: es intencional; reinícialo para que tome la nueva configuració
 Un segundo `atta work` sale `2`: «Ya hay un conductor trabajando en este checkout (pid …, host …,
 desde …). Solo puede haber uno por checkout.». Mientras corre, todo comando que crea o modifica un
 job (`create`, `advance`, `route`, `gate`, `next`, `save-artifact`, `model-failed`, `feedback`,
-`queue`, `start`, `refresh`, `worktree`, `publish`, `comment`, `label`, `handoff`, `merge` y
+`queue` (salvo `queue --plan`, que es de solo lectura), `start`, `refresh`, `worktree`, `publish`, `comment`, `label`, `handoff`, `merge` y
 `memory harvest`; por tanto `/atta run`) sale `2` con «Hay un conductor `atta work` en marcha en este checkout (pid …,
 desde …): no corras /atta run a la vez. Páusalo con `atta work --pause` o detenlo.»; sin conductor,
 su salida no cambia. No se niegan los hijos del propio conductor (`ATTA_CONDUCTOR` con su pid, que
@@ -1117,7 +1120,7 @@ cerrado. El orden sigue siendo el número de issue (no hay prioridad aparte): pu
 los issues de una vez y la fábrica los toma en el orden correcto.
 
 `--plan` es una vista previa de solo lectura (no crea jobs ni escribe en GitHub): muestra las tandas
-antes de lanzar `atta work`; funciona también con un conductor `atta work` en marcha. «arranca ya»
+antes de lanzar `atta work`; es el único `queue` que se permite con un conductor `atta work` en marcha (`atta queue` sin `--plan` se niega). «arranca ya»
 son exactamente las filas que `atta queue` marca `new`; el resto va «después de #n» (o «cuando haya
 cupo» si solo lo frena el límite de concurrencia). Los jobs en curso y los que esperan a una
 persona (`needs-human`, `needs-info`) aparecen aparte («Esperando a una persona: #1 … (needs-human)»).
@@ -1260,7 +1263,7 @@ no hace nada. Ver sección 8.
 Decide la siguiente acción del job e imprime una línea JSON (sección 5.2). Sale `0`. Si el job está
 en una etapa activa y su `BLOCKED-BY` (el que guarda `atta route`) tiene un bloqueante sin mergear, imprime `wait`
 con el motivo («espera a #7: todavía no está mergeado.»; con un bloqueante rechazado o una
-dependencia circular, «decide una persona»), igual que `atta queue` y `atta start`; de esa espera
+dependencia circular, «decide una persona»), igual que `atta queue` y `atta start`. Espera por los dos orígenes: el `BLOCKED-BY` de la Exploradora y el «Depende de #n» del cuerpo del issue (que `atta start` guarda en el job como `depends_on`); de esa espera
 solo escribe `blocked_since` en `job.json` la primera vez, y al desbloquearse suma la espera a
 `blocked_s` (F4.x, sección 11); solo ahí consulta GitHub (una vez por bloqueante sin job abierto; un issue que `gh` no puede
 leer cuenta como abierto). Si el evento `reina_rule` de «la regla dejó la decisión a la Reina» no se
@@ -1451,7 +1454,7 @@ comandos en `.claude/commands/atta/` (`/atta:config`, `/atta:models`, `/atta:pro
   | `/atta:delivery` | Umbral de auto-merge, con la tabla de qué se mergea solo y qué va a una persona | `delivery.auto_merge_up_to` |
   | `/atta:rounds` | Rondas por contador (`gate_rounds`, `review_rounds`), tope global y concurrencia | `max_rounds`, `max_total_rounds`, `concurrency` |
   | `/atta:risk` | Alcance del Filtro; `risk_rules` es de solo lectura en `atta settings`: el menú la muestra y no la edita | `scope.enforce`, `scope.max_files` |
-  | `/atta:labels` | Labels de la cola y de espera. Cambiar una no renombra las labels que ya existen en GitHub: `atta init` crea la nueva (`gh label create --force`) pero no borra ni renombra las viejas. Un nombre con espacios va entre comillas dobles; si trae `$`, `;`, `&` u otro carácter que el guard no acepta, el menú muestra el comando para tu terminal | `labels.queue`, `labels.needs_info`, `labels.needs_human`, `labels.needs_review`, `labels.ratchet` |
+  | `/atta:labels` | Labels de la cola y de espera. Cambiar una no renombra las labels que ya existen en GitHub: `atta init` crea la nueva (`gh label create --force`) pero no borra ni renombra las viejas. Un nombre con espacios va entre comillas dobles; si trae `$`, `;`, `&` u otro carácter que el guard no acepta, el menú muestra el comando para tu terminal | `labels.queue`, `labels.needs_info`, `labels.needs_human`, `labels.needs_review`, `labels.ratchet`, `labels.bug` |
 
 **Aprobación.** El menú nunca edita `atta/config.json` ni encadena comandos. El guard le pide a
 la persona que apruebe el comando exacto (`ask`) si la sesión es interactiva (`default`,
@@ -2509,7 +2512,10 @@ odd/tasks/             seguimiento de cada fase
 
 ```text
 python -m unittest discover -s tests -v
+python -m tests.run_parallel --list   # ids descubiertos, sin correrlos
 ```
+
+El CI sigue usando `unittest discover`; usar el runner paralelo en el CI está pendiente (`docs/PLAN.md`, U13).
 
 Para repartir los módulos de `tests/` entre los núcleos hay un runner solo con la librería estándar:
 
@@ -2524,7 +2530,7 @@ o un módulo se cae, sale con 1 y la salida muestra el nombre del test y su trac
 todos los módulos en un solo proceso, como la corrida secuencial. `--list` imprime los ids
 descubiertos sin correrlos.
 
-Más de 1800 tests, sin red, con estado en carpetas temporales; GitHub se simula con
+Más de 1900 tests, sin red, con estado en carpetas temporales; GitHub se simula con
 `tests/fakegh/fakegh.py` vía `ATTA_GH`. El CI (`.github/workflows/ci.yml`) corre la suite en Ubuntu
 y Windows con Python 3.10 y 3.12 en cada PR contra `develop` (una vez por commit) y en cada push a
 `develop` y `atta/**`. macOS va aparte (`.github/workflows/ci-macos.yml`, Python 3.12): corre tras
@@ -2616,7 +2622,7 @@ Corrige lo marcado con ✗ antes de correr /atta.
 | `atta models set`, `atta profiles use` o `atta settings set` dicen «corre atta init primero» | La carpeta no tiene `atta/config.json`: corre `atta init`; no se creó nada |
 | `atta status` dice «No hay jobs.» y sí hay | Estás fuera del proyecto, o `--project` / `ATTA_PROJECT` apuntan a otra carpeta |
 | Un job sigue en `needs-info` aunque el autor respondió | `atta queue` lo retoma cuando el autor comenta **después** de la pregunta de la Exploradora y hay cupo; si no, corre `atta refresh <job>` a mano (con el conductor en marcha, pausa antes: `atta work --pause`) |
-| `atta start` rechaza el issue | Lee el motivo: ya tiene job, sin cupo, cerrado, sin la label `atta` o con una label de espera |
+| `atta start` rechaza el issue | Lee el motivo: ya tiene job, sin cupo, cerrado, sin la label `atta`, con una label de espera, un «Depende de #n» sin mergear («#9 depende de #7, que todavía no está mergeado: no lo arranco.»; mergea o cierra el bloqueador), un conductor `atta work` en marcha (pausa con `atta work --pause`) o, con `gate.baseline: enforce`, la base en rojo (§7.2) |
 | `/atta` se detuvo en un job | Un comando salió con `2`, o un agente terminó sin escribir su artefacto: lee el error que muestra y `atta next <job>` |
 | Claude Code pide permiso o una revisión antes de cada cambio | No viene de Atta: los agentes de la colonia no usan RDD ni consentimiento por cambio; trabajan en su worktree bajo el guard, el Filtro y el merge seguro. Si tu entorno agrega ese flujo, desactívalo en ese clon si quieres que la colonia corra sola |
 | En un checkout de Atta, PowerShell no reconoce `atta` | Sin el comando global, usa el lanzador con prefijo: `.\atta <comando>` |
@@ -2649,8 +2655,8 @@ Corrige lo marcado con ✗ antes de correr /atta.
 | **F4.x** ⏳ | Pendientes de las corridas F4 y F3.x: `untested` ignora cambios de solo comentarios o docstrings, rutas absolutas de hallazgos relativas al proyecto, espera por `BLOCKED-BY` aparte (`blocked_s`), criterios de `spec.md` tal cual en `build.md`, tier del modelo usado en los eventos, comando faltante de un check como falla de configuración (y aviso en `atta doctor`), archivo de respuesta en la carpeta temporal del sistema. Falta la corrida en el sandbox |
 | **F5** | Pi como segundo runtime para etapas baratas |
 | **A1, A3** ✅ | Conductor autónomo `atta work` (sin orquestador LLM sobre Claude Code) y marca «sin avance» en `status`, `queue`, `doctor` y el hormiguero (`odd/tasks/a3-conductor.md`) |
-| **U5-U8, U12** ✅ | Backlog de uso ([`docs/PLAN.md`](docs/PLAN.md) §6.8): hormiguero de dos vistas Mesa y Camino con lector de altura completa y pruebas de navegador (U5); costo de cada corrida del conductor (U6); un deny del guard es un aviso y los jobs detenidos se ven en el hormiguero (U7); base en rojo distinta de las fallas del job, `KIND: base` (U8); contrato de `## Acceptance` que tolera líneas que no son criterios (U12). También: `atta feedback`, «Responder» en el hormiguero, reintento cuando un reviewer o la Cortadora no escriben su artefacto, y la skill `atta-ticket` (§5.6) |
-| **U1-U4, U9-U11** ⏳ | Pendientes, a revisar: un comando que deje todo corriendo como servicio (U1), un hormiguero para varios proyectos (U2), hormiguero en la nube (U3), skill con orden y dependencias (U4), un solo conductor que bloquee todos los comandos (U9), Ctrl+C que no mate lo que corre (U10) y aviso de `needs-human` (U11) |
+| **U4-U10, U12, U13** ✅ | Backlog de uso ([`docs/PLAN.md`](docs/PLAN.md) §6.8): hormiguero de dos vistas Mesa y Camino con lector de altura completa y pruebas de navegador (U5); costo de cada corrida del conductor (U6); un deny del guard es un aviso y los jobs detenidos se ven en el hormiguero (U7); base en rojo distinta de las fallas del job, `KIND: base` (U8); contrato de `## Acceptance` que tolera líneas que no son criterios (U12); dependencias «Depende de #n» del cuerpo del issue, `atta queue --plan` y la skill `atta-ticket` en modo plan, repo esneyder/atta-skills (U4); un solo conductor por checkout que bloquea los comandos que crean o modifican jobs (U9); Ctrl+C que deja terminar lo que corre (U10); `python -m tests.run_parallel` (U13; el CI sigue con `unittest discover`). También: la regla opcional `gate.bugfix_red`, `atta feedback`, «Responder» en el hormiguero, reintento cuando un reviewer o la Cortadora no escriben su artefacto, y la skill `atta-ticket` (§5.6) |
+| **U1-U3, U11** ⏳ | Pendientes, a revisar: un comando que deje todo corriendo como servicio (U1), un hormiguero para varios proyectos (U2), hormiguero en la nube (U3) y aviso de `needs-human` (U11). Queda también de U13: partir `test_flow` y usar el runner paralelo en el CI |
 | **F6-F7** | Benchmark y conductor sin orquestador LLM sobre Pi |
 
 - Plan de construcción: [`docs/PLAN.md`](docs/PLAN.md)
