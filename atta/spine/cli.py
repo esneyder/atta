@@ -271,7 +271,9 @@ def build_parser() -> argparse.ArgumentParser:
                                    "por una falla de configuración o por una base en rojo "
                                    "(no gasta ronda). La "
                                    "tercera REVISE de la Vigía no vuelve a spec: va a "
-                                   "needs-human.")
+                                   "needs-human. Con un conductor `atta work` en marcha solo "
+                                   "funciona sobre jobs en needs-human o needs-info (los que "
+                                   "esperan a una persona).")
     a.add_argument("job", help="id del job")
     a.add_argument("stage", help="etapa destino: " + ", ".join(machine.STAGES))
     a.set_defaults(func=cmd_advance)
@@ -373,7 +375,8 @@ def main(argv: list[str] | None = None) -> int:
         if _mutates_jobs(args):
             from . import flow
             try:
-                flow._refuse_beside_conductor(jobs)
+                flow._refuse_beside_conductor(
+                    jobs, getattr(args, "job", None), args.command)
             except flow.FlowError as exc:
                 raise Refusal(str(exc)) from exc
         return args.func(args, cfg, jobs)

@@ -256,6 +256,10 @@ def _lock_held(work: Path) -> bool:
         return False
 
 
+def is_paused(jobs_root) -> bool:
+    return (work_dir(jobs_root) / PAUSE_FILE).exists()
+
+
 def active_conductor(jobs_root):
     """The holder of a running conductor that `/atta run` must not race (S5), else None.
 
