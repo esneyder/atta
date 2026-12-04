@@ -306,8 +306,9 @@ def _github(root: Path, cfg: dict) -> tuple[list[str], list[str]]:
 
 def run(root: str | Path, *, force: bool = False, no_github: bool = False,
         runtime: str = "claude-code", cfg: dict | None = None,
-        templates_dir: str | Path | None = None) -> int:
-    """Prepare `root`; print the summary (stdout) and warnings/errors (stderr); return exit code."""
+        templates_dir: str | Path | None = None, register_watch: bool = False) -> int:
+    """Prepare `root`; print the summary (stdout) and warnings/errors (stderr); return exit code.
+    With `register_watch`, also list the project in the machine's watch.json (S2 of U1)."""
     root = Path(root).resolve()
     templates = Path(templates_dir) if templates_dir is not None else project.TEMPLATES_DIR
     try:
@@ -326,6 +327,17 @@ def run(root: str | Path, *, force: bool = False, no_github: bool = False,
         return REFUSED
 
     gh_lines, warnings = ([], []) if no_github else _github(root, cfg)
+    watch_line = None
+    if register_watch:
+        from . import registry
+        try:
+            entry, outcome = registry.add(root)
+            watch_line = (f"máquina: registrado como «{entry['name']}» en {registry.watch_file()}"
+                          if outcome == "added" else
+                          f"máquina: ya estaba registrado como «{entry['name']}»")
+        except registry.RegistryError as exc:
+            warnings.append(f"Atta: no pude registrar el proyecto en la máquina: {exc} "
+                            "Corre `atta watch add` cuando lo corrijas.")
     for w in warnings:
         print(w, file=sys.stderr)
 
@@ -339,6 +351,8 @@ def run(root: str | Path, *, force: bool = False, no_github: bool = False,
         out += [f"  {line}" for line in gh_lines]
         if warnings:
             out.append("  GitHub: hay avisos arriba; revísalos.")
+    if watch_line:
+        out.append(f"  {watch_line}")
     queue = cfg["labels"]["queue"]
     out += [
         "Siguientes pasos:",
@@ -395,7 +409,7 @@ def cmd_init(args, cfg, jobs) -> int:
     if getattr(args, "check", False):
         return check(args.root, runtime=args.runtime, cfg=cfg)
     return run(args.root, force=args.force, no_github=args.no_github, runtime=args.runtime,
-               cfg=cfg)
+               cfg=cfg, register_watch=not args.no_watch)
 
 
 def register(subparsers) -> None:
@@ -404,7 +418,8 @@ def register(subparsers) -> None:
         "init", help="Prepara el proyecto para Atta (agentes, skill, config, labels).",
         description="Prepara el proyecto: agentes y skill de Claude Code, hooks en "
                     ".claude/settings.json, atta/config.json y atta/checks.json si faltan, "
-                    ".gitignore, y verifica develop en origin y las labels con gh. Nunca "
+                    ".gitignore, verifica develop en origin y las labels con gh, y registra el "
+                    "proyecto en la lista de la máquina (watch.json; --no-watch lo evita). Nunca "
                     "sobrescribe archivos existentes sin --force.",
         epilog="Códigos de salida: 0 ok, 1 aviso de GitHub (falta develop o una label), "
                "2 rechazado (p. ej. .claude/settings.json inválido; no cambia nada). Con "
@@ -418,6 +433,8 @@ def register(subparsers) -> None:
                            "comando /atta y el hook están al día con esta versión de Atta")
     p.add_argument("--no-github", action="store_true",
                    help="no verifica origin/develop ni crea labels (sin red)")
+    p.add_argument("--no-watch", action="store_true",
+                   help="no registra el proyecto en la lista de la máquina (watch.json)")
     p.add_argument("--runtime", choices=RUNTIMES, default="claude-code",
                    help="runtime de los agentes (por defecto: claude-code)")
     p.set_defaults(func=cmd_init)

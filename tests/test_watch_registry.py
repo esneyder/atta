@@ -1,0 +1,203 @@
+"""U1 S1-S3: the machine registry (watch.json), `atta watch add/remove/list` and `atta init`."""
+
+import contextlib
+import io
+import json
+import os
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from support import TempDirMixin, snapshot
+
+from atta.spine import cli, registry
+
+
+def run_cli(*argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cli.main(list(argv))
+    return code, out.getvalue(), err.getvalue()
+
+
+class Base(TempDirMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.home = self.tmp / "home"
+        patcher = mock.patch.dict(os.environ, {"ATTA_HOME": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.repos = self.tmp / "repos"
+
+    def project(self, name):
+        p = self.repos / name
+        p.mkdir(parents=True, exist_ok=True)
+        return p.resolve()
+
+    def stored(self):
+        return json.loads((self.home / "watch.json").read_text(encoding="utf-8"))
+
+
+class HomeTests(Base):
+    def test_atta_home_wins(self):
+        self.assertEqual(registry.home(), self.home)
+        self.assertEqual(registry.watch_file(), self.home / "watch.json")
+
+    def test_default_home_without_atta_home(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("ATTA_HOME", "XDG_CONFIG_HOME")}
+        env["APPDATA"] = str(self.tmp / "appdata")
+        with mock.patch.dict(os.environ, env, clear=True):
+            expected = (self.tmp / "appdata" / "atta") if os.name == "nt" \
+                else Path.home() / ".config" / "atta"
+            self.assertEqual(registry.home(), expected)
+        if os.name != "nt":
+            with mock.patch.dict(os.environ, {**env, "XDG_CONFIG_HOME": str(self.tmp / "x")},
+                                 clear=True):
+                self.assertEqual(registry.home(), self.tmp / "x" / "atta")
+
+
+class ParseTests(Base):
+    def test_missing_file_is_an_empty_registry(self):
+        self.assertEqual(registry.load(), {"interval_s": 60, "board_port": 8765, "projects": []})
+
+    def test_bare_path_takes_the_folder_name(self):
+        p = self.project("kerni app")
+        reg = registry.parse({"projects": [str(p)]})
+        self.assertEqual(reg["projects"], [{"path": str(p), "name": "kerni-app"}])
+
+    def test_invalid_files_are_refused_with_the_reason(self):
+        self.home.mkdir(parents=True)
+        cases = [
+            ("{", "no es JSON válido"),
+            ('{"projects": {}}', "«projects» debe ser una lista"),
+            ('{"projects": ["relativo"]}', "no es absoluta"),
+            ('{"interval_s": 5}', "«interval_s» debe ser un entero entre 10"),
+            ('{"board_port": 0}', "«board_port» debe ser un entero entre 1"),
+            ('{"projects": [{"path": "%s", "name": "a b"}]}' % self.project("a").as_posix(),
+             "Nombre de proyecto inválido"),
+            ('{"projects": [{"path": "%s", "name": "x"}, {"path": "%s", "name": "X"}]}'
+             % (self.project("a").as_posix(), self.project("b").as_posix()), "está repetido"),
+        ]
+        for text, msg in cases:
+            with self.subTest(text=text):
+                (self.home / "watch.json").write_text(text, encoding="utf-8")
+                with self.assertRaises(registry.RegistryError) as ctx:
+                    registry.load()
+                self.assertIn(msg, str(ctx.exception))
+
+
+class WatchCommandTests(Base):
+    def test_add_list_remove(self):
+        a = self.project("app")
+        code, out, err = run_cli("watch", "add", str(a))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"Registré «app» ({a})", out)
+        self.assertEqual(self.stored()["projects"], [{"path": str(a), "name": "app"}])
+
+        code, out, err = run_cli("watch", "list")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("app", out)
+        self.assertIn(str(a), out)
+
+        code, out, err = run_cli("watch", "remove", "app")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Quité «app»", out)
+        self.assertEqual(self.stored()["projects"], [])
+
+    def test_add_defaults_to_the_current_project(self):
+        a = self.project("api")
+        code, out, _ = run_cli("--project", str(a), "watch", "add")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.stored()["projects"][0]["path"], str(a))
+
+    def test_same_folder_name_gets_a_suffix_and_alias_renames(self):
+        one, two = self.project("x/app"), self.project("y/app")
+        run_cli("watch", "add", str(one))
+        code, out, _ = run_cli("watch", "add", str(two))
+        self.assertEqual(code, 0)
+        self.assertIn("«app-2»", out)
+        code, out, _ = run_cli("watch", "add", str(two), "--name", "app-web")
+        self.assertEqual(code, 0)
+        self.assertIn("se llama «app-web»", out)
+        self.assertEqual([p["name"] for p in self.stored()["projects"]], ["app", "app-web"])
+
+    def test_adding_twice_changes_nothing(self):
+        a = self.project("app")
+        run_cli("watch", "add", str(a))
+        before = snapshot(self.home / "watch.json")
+        code, out, _ = run_cli("watch", "add", str(a))
+        self.assertEqual(code, 0)
+        self.assertIn("ya estaba registrado", out)
+        self.assertEqual(snapshot(self.home / "watch.json"), before)
+
+    def test_refusals_leave_watch_json_unchanged(self):
+        a, b = self.project("a"), self.project("b")
+        run_cli("watch", "add", str(a), "--name", "web")
+        before = snapshot(self.home / "watch.json")
+        cases = [
+            (("watch", "add", str(b), "--name", "web"), f"El nombre «web» ya es de {a}."),
+            (("watch", "add", str(b), "--name", "mal nombre"), "Nombre de proyecto inválido"),
+            (("watch", "add", str(self.tmp / "nada")), f"No existe la carpeta {self.tmp / 'nada'}."),
+            (("watch", "remove", "otro"), "«otro» no está registrado"),
+        ]
+        for argv, msg in cases:
+            with self.subTest(argv=argv):
+                code, out, err = run_cli(*argv)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(msg, err)
+                self.assertEqual(snapshot(self.home / "watch.json"), before)
+
+    def test_list_marks_missing_folders_and_empty_registry(self):
+        code, out, _ = run_cli("watch", "list")
+        self.assertEqual(code, 0)
+        self.assertIn("No hay proyectos registrados", out)
+        a = self.project("gone")
+        run_cli("watch", "add", str(a))
+        a.rmdir()
+        _, out, _ = run_cli("watch", "list")
+        self.assertIn("(no existe)", out)
+
+    def test_watch_works_beside_an_invalid_project_config(self):
+        a = self.project("broken")
+        (a / "atta").mkdir()
+        (a / "atta" / "config.json").write_text("{", encoding="utf-8")
+        code, _, err = run_cli("--project", str(a), "watch", "add")
+        self.assertEqual((code, err), (0, ""))
+
+
+class InitRegistersTests(Base):
+    def run_init(self, *extra):
+        root = self.project("nuevo")
+        code, out, err = run_cli("--project", str(root), "init", "--no-github", *extra)
+        return root, code, out, err
+
+    def test_init_registers_the_project(self):
+        root, code, out, _ = self.run_init()
+        self.assertEqual(code, 0)
+        self.assertIn("máquina: registrado como «nuevo»", out)
+        self.assertEqual(self.stored()["projects"], [{"path": str(root), "name": "nuevo"}])
+        _, code, out, _ = self.run_init()
+        self.assertIn("máquina: ya estaba registrado como «nuevo»", out)
+
+    def test_no_watch_does_not_touch_the_machine(self):
+        _, code, out, _ = self.run_init("--no-watch")
+        self.assertEqual(code, 0)
+        self.assertNotIn("máquina:", out)
+        self.assertFalse((self.home / "watch.json").exists())
+
+    def test_check_does_not_register(self):
+        root = self.project("nuevo")
+        run_cli("--project", str(root), "init", "--check")
+        self.assertFalse((self.home / "watch.json").exists())
+
+    def test_broken_registry_is_a_warning_not_a_failure_of_init(self):
+        self.home.mkdir(parents=True)
+        (self.home / "watch.json").write_text("{", encoding="utf-8")
+        root, code, out, err = self.run_init()
+        self.assertEqual(code, 1)
+        self.assertIn("no pude registrar el proyecto en la máquina", err)
+        self.assertTrue((root / "atta" / "config.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

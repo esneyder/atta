@@ -10,6 +10,14 @@ ATTA_DIR = REPO_ROOT / "atta"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+# Never touch the real machine registry (watch.json) from tests: `atta init` registers projects.
+# Subprocesses inherit it. Tests that need their own folder set ATTA_HOME themselves.
+import os  # noqa: E402
+
+if not os.environ.get("ATTA_TEST_HOME_SET"):
+    os.environ["ATTA_HOME"] = tempfile.mkdtemp(prefix="atta-home-")
+    os.environ["ATTA_TEST_HOME_SET"] = "1"
+
 T0 = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
 
