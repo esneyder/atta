@@ -67,6 +67,10 @@ SETTINGS = (
            "Label del issue que abre la Cultivadora para convertir una lección mecanizable en "
            "regla (no entra en la cola).",
            default=config.OPTIONAL_LABELS["ratchet"]),
+    _entry("labels.bug", "str",
+           "Label que marca un issue como bug; con gate.bugfix_red en enforce, el Filtro pide que "
+           "el job traiga un test que falle sin el arreglo.",
+           default=config.OPTIONAL_LABELS["bug"]),
     _entry("protected_paths", "list",
            "Rutas que los agentes no pueden tocar (el Filtro y el guard las vigilan)."),
     _entry("delivery.auto_merge_up_to", "enum",
@@ -85,6 +89,11 @@ SETTINGS = (
            "job: off no chequea, warn avisa en atta queue, atta start y el job pero no frena, "
            "enforce no empieza jobs nuevos sobre esa base (los que están en curso siguen).",
            choices=config.BASELINE_MODES),
+    _entry("gate.bugfix_red", "enum",
+           "Un bugfix empieza en rojo: off no lo comprueba; enforce hace fallar el Filtro si el "
+           "issue tiene la label de labels.bug y los tests que el job agrega o cambia pasan "
+           "también en la base (o no hay tests).",
+           default="off", choices=config.BUGFIX_RED_MODES),
     _entry("guard.deny_commands", "list",
            "Comandos de despliegue que el guard bloquea (reemplaza la lista de fábrica).",
            default=list(DEFAULT_DENY_COMMANDS)),
