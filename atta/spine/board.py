@@ -55,6 +55,7 @@ import statistics
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -396,8 +397,11 @@ _REPLY_BUILD = ("Tu respuesta se guarda como feedback y el job vuelve a la Corta
 _REPLY_SPEC = ("Tu respuesta se guarda como feedback y el job sigue a la Cortadora (build) con el "
                "spec tal como está: si quieres cambiarlo, edita spec.md antes.")
 _REPLY_DELIVERY = ("Tu respuesta vuelve a la Cortadora (build) como feedback y el flujo repite "
-                   "Filtro, revisión y entrega. Si solo falló la entrega, usa «Reintentar la "
-                   "entrega».")
+                   "Filtro, revisión y entrega.")
+_REPLY_DELIVERY_RETRY = (" Si solo falló la entrega, usa «Reintentar la entrega».")
+_WHY_NO_RETRY = ("Desde el tablero no se puede reintentar sin más: corrige la causa y responde "
+                 "para que la Cortadora lo retome (se repiten Filtro, revisión y entrega), o "
+                 "rechaza el job.")
 
 _ACTION_TEXT = {
     "reject": ("Rechazar el job",
@@ -528,14 +532,15 @@ def build_human(jid: str, job_dir: Path, raw: dict, events: list[dict],
     reject = _action(jid, "reject")
 
     def done(cause, title, question, *, why=None, artifact=None, reply=_REPLY_BUILD,
-             reply_ok=True, actions=()):
+             reply_ok=True, actions=(), short=None):
         out = {"cause": cause, "title": title,
                "question": _quote(question) or title, "why": _quote(why),
                "artifact": artifact, "reply": {"ok": reply_ok, "label": reply},
-               "actions": [*actions, reject]}
+               "actions": [*actions, reject], "_reason": short}
         run = _HANDOFF_RUNS.get(_run_key(job_dir))
-        if run:
-            out["handoff_run"] = dict(run)
+        # A result from before this episode began belongs to an earlier one.
+        if run and (since is None or run.get("at", 0) >= since - FRESH_SLACK_S):
+            out["handoff_run"] = {k: v for k, v in run.items() if k != "at"}
         return out
 
     def timeout():
@@ -633,11 +638,17 @@ def build_human(jid: str, job_dir: Path, raw: dict, events: list[dict],
                 if first_line(body) == "VERDICT: CHANGES" and changes is None:
                     changes = (used, body)
             from . import next as nxt
+            serious = {}
+            for lens in names:
+                retry_rel = f"round-{n}/review-{lens}-retry.md"
+                rel = retry_rel if ep.read(retry_rel) is not None else f"round-{n}/review-{lens}.md"
+                if found := nxt._serious_findings(job_dir / rel):
+                    serious[lens] = found
             for name in ("refute-retry.md", "refute.md"):
                 body = ep.read(f"round-{n}/{name}")
                 if body is not None:
-                    if name == "refute-retry.md" and not nxt._REFUTE_HEAD.fullmatch(
-                            (first_line(body) or "")):
+                    if name == "refute-retry.md" and nxt._refute_outcome(
+                            job_dir / f"round-{n}/{name}", serious) is None:
                         return done("refute_malformed", "El Refutador no siguió el formato",
                                     "La primera línea debe ser `REFUTE: UPHELD|REFUTED|PARTIAL` "
                                     f"con un veredicto por hallazgo; encontré «"
@@ -665,7 +676,14 @@ def build_human(jid: str, job_dir: Path, raw: dict, events: list[dict],
             return done("reina_escalates", "La Reina necesita una decisión",
                         ask or head or first_line(decision),
                         why="\n\n".join(p for p in ((head if ask else None), why) if p) or None,
-                        artifact="decision.md")
+                        artifact="decision.md", short=head or (first_line(ask) if ask else None))
+        if decision is not None and verdict(decision) != "APPROVE":
+            return done("reina_declined", "La Reina no aprobó el cambio",
+                        summary(decision) or first_line(decision),
+                        why=("La Reina no aprobó ni escaló: el flujo deja el job en tus manos. "
+                             "Lee el detalle y responde para que la Cortadora lo retome, o "
+                             "rechaza el job."),
+                        artifact="decision.md", short=summary(decision) or None)
         found = []
         for name, token, cause, title in (
                 ("merge.md", "MERGE: FAIL", "merge_failed", "El merge falló"),
@@ -675,15 +693,26 @@ def build_human(jid: str, job_dir: Path, raw: dict, events: list[dict],
                 found.append((ep.mtime(name) or 0, name, text, cause, title))
         if not found:
             return None
-        _, name, text, cause, title = max(found)
+        by_name = {item[1]: item for item in found}
+        # `atta handoff` writes handoff.md and then _escalate writes merge.md right after it:
+        # a merge.md within a hair of a handoff.md is the same failure, not a merge one.
+        if "handoff.md" in by_name and ("merge.md" not in by_name or
+                                        by_name["merge.md"][0] - by_name["handoff.md"][0]
+                                        <= FRESH_SLACK_S):
+            _, name, text, cause, title = by_name["handoff.md"]
+        else:
+            _, name, text, cause, title = max(found)
         sha, reason = _handoff_recovery(raw, job_dir)
         actions = []
         if sha:
             actions.append(_action(jid, "retry-handoff"))
         elif cause == "handoff_failed":
             actions.append(_action(jid, "retry-handoff", False, reason))
+        retry = any(a["id"] == "retry-handoff" and a["available"] for a in actions)
         return done(cause, title, summary(text) or first_line(text), artifact=name,
-                    reply=_REPLY_DELIVERY, actions=actions)
+                    why=None if retry else _WHY_NO_RETRY,
+                    reply=_REPLY_DELIVERY + (_REPLY_DELIVERY_RETRY if retry else ""),
+                    actions=actions)
 
     resolvers = {"spec-review": [spec_review], "build": [build], "gate": [gate],
                  "review": [review], "approve": [approve], "merging": [approve],
@@ -763,7 +792,7 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
         branch = (cfg or {}).get("integration_branch")
         job["human"] = build_human(jid, job_dir, raw, events,
                                    branch if isinstance(branch, str) and branch else "develop")
-        job["human_reason"] = job["human"]["title"]
+        job["human_reason"] = job["human"].pop("_reason", None) or job["human"]["title"]
     found = stall.check(raw, cfg or {}, now)  # A1 (S7): only a stalled job gets the key
     if found:
         job["stall"] = dict(found, message=stall.message(found))
@@ -1086,7 +1115,8 @@ def _start_handoff(job_dir: Path, jid: str, runner: Callable, project_root: Path
     with _HANDOFF_LOCK:
         if _HANDOFF_RUNS.get(key, {}).get("state") == "running":
             return False
-        _HANDOFF_RUNS[key] = {"state": "running", "message": "La entrega está en marcha."}
+        _HANDOFF_RUNS[key] = {"at": time.time(), "state": "running",
+                              "message": "La entrega está en marcha."}
 
     def work_() -> None:
         try:
@@ -1094,7 +1124,7 @@ def _start_handoff(job_dir: Path, jid: str, runner: Callable, project_root: Path
         except Exception as exc:  # the thread must always leave a final state
             ok, message = False, f"La entrega falló: {type(exc).__name__}."
         with _HANDOFF_LOCK:
-            _HANDOFF_RUNS[key] = {"state": "ok" if ok else "failed",
+            _HANDOFF_RUNS[key] = {"at": time.time(), "state": "ok" if ok else "failed",
                                   "message": message or ("La entrega terminó." if ok else
                                                          "La entrega falló sin mensaje.")}
 

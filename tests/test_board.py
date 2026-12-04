@@ -146,7 +146,9 @@ class BoardApiTests(ServerMixin, unittest.TestCase):
         j = self.jobs()[1][ESCALATED]
         self.assertEqual((j["stage"], j["column"], j["state"]), ("needs-human", "human", "human"))
         self.assertEqual(j["decision"], "ESCALATE")
-        self.assertEqual(j["human_reason"], "La Reina necesita una decisión")
+        self.assertEqual(j["human_reason"], "Riesgo alto: cambia cómo se cifran las sesiones y "
+                                            "la Reina no lo aprueba sola. Te lo dejamos a ti.")
+        self.assertEqual(j["human"]["title"], "La Reina necesita una decisión")
         self.assertEqual(j["human"]["question"], "Riesgo alto: cambia cómo se cifran las sesiones y "
                                                  "la Reina no lo aprueba sola. Te lo dejamos a ti.")
         self.assertEqual((j["human"]["cause"], j["human"]["artifact"]),

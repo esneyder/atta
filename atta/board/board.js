@@ -1062,7 +1062,9 @@
   // 5 s reconstruye el detalle): se conserva el mismo elemento, su texto, el foco y la selección.
   // Sin conexión, lo escrito queda como borrador y no se envía.
 
-  const replyKey = (j) => j.id + "|" + j.stage + "|" + j.stage_since;
+  const replyEpisode = (j) => j.id + "|" + j.stage + "|" + j.stage_since;
+  // El panel «te necesita» se reconstruye si cambia la causa o qué acciones están disponibles.
+  const replyKey = (j) => replyEpisode(j) + "|" + (j.human ? j.human.cause + "|" + (j.human.actions || []).map((a) => a.id + ":" + (a.available ? 1 : 0)).join(",") + "|" + (j.human.reply ? j.human.reply.ok + ":" + j.human.reply.label : "") : "");
   const pageToken = () => {
     const m = document.querySelector('meta[name="atta-token"]');
     return (m && m.getAttribute("content")) || "";
@@ -1084,7 +1086,13 @@
     // después el cuadro desaparece (la respuesta queda en la línea de tiempo como feedback-<k>.md).
     const recent = reply && reply.done && Date.now() - (reply.doneAt || 0) < REPLY_SHOWN_MS;
     if (!waiting && !recent) { replies.delete(j.id); return; }
-    if (waiting && (!reply || reply.key !== replyKey(j))) { reply = newReply(j); replies.set(j.id, reply); }
+    if (waiting && (!reply || reply.key !== replyKey(j)) && !(reply && reply.done && reply.episode === replyEpisode(j))) {
+      const old = reply && reply.episode === replyEpisode(j) ? reply : null;
+      reply = newReply(j);
+      // Mismo episodio: lo escrito sigue ahí aunque el panel cambie de forma.
+      if (old && old.ta && old.ta.value && reply.ta) { reply.ta.value = old.ta.value; reply.draft = old.draft; reply.sent = old.sent; if (old.sent) { reply.btn.disabled = true; } }
+      replies.set(j.id, reply);
+    }
     if (waiting && reply.refresh) reply.refresh(j);
     slot.appendChild(reply.el);
     if (typing && reply.ta) {
@@ -1226,14 +1234,14 @@
 
   function newReply(j) {
     const info = j.stage === "needs-info";
-    const state = { jid: j.id, key: replyKey(j), stage: j.stage, sent: false, done: null, draft: false };
+    const state = { jid: j.id, key: replyKey(j), episode: replyEpisode(j), stage: j.stage, sent: false, done: null, draft: false };
     const panel = !info && j.human && typeof j.human.question === "string";
     const canReply = !panel || (j.human.reply && j.human.reply.ok);
     const lead = h("p", { class: "meta" }, info ? "La Exploradora pregunta:" : "La colonia pide tu decisión:");
     const question = h("p", { class: "reply-q", id: "reply-q" }, "Leyendo la pregunta…");
     const replyLabel = panel && j.human.reply ? j.human.reply.label : "Responder";
     const ta = h("textarea", { id: "reply-text", rows: 3, maxlength: 20000, "aria-describedby": "reply-q",
-      "aria-label": "Responder", placeholder: info ? "Tu respuesta se publica como comentario en el issue." : "Tu respuesta vuelve a la colonia como feedback." });
+      "aria-label": replyLabel, placeholder: info ? "Tu respuesta se publica como comentario en el issue." : (panel && j.human.reply ? j.human.reply.label : "Tu respuesta vuelve a la colonia como feedback.") });
     const btn = h("button", { class: "btn btn-main", type: "button", id: "reply-send" }, "Enviar");
     const msg = h("p", { class: "reply-msg", id: "reply-msg", role: "status", tabindex: "-1" });
     const row = h("div", { class: "reply-row" }, btn, h("span", { class: "meta" }, "Lo que escribes se conserva como borrador mientras esta página siga abierta."), msg);

@@ -68,12 +68,12 @@ def tree(path):
 
 class CauseTests(TempDirMixin, unittest.TestCase):
     def check(self, origin, files, cause, title, question=None, artifact=None, actions=None,
-              reply_ok=True, **kw):
+              reply_ok=True, reason=None, **kw):
         jobs = make_job(self.tmp, origin, files, **kw)
         job = human_of(jobs)
         h = job["human"]
         self.assertEqual((h["cause"], h["title"]), (cause, title))
-        self.assertEqual(job["human_reason"], title)
+        self.assertEqual(job["human_reason"], reason or title)
         if question is not None:
             self.assertEqual(h["question"], question)
         self.assertEqual(h["artifact"], artifact)
@@ -91,14 +91,15 @@ class CauseTests(TempDirMixin, unittest.TestCase):
             "## Why\n\n- migrations/001.sql crea una tabla.\n\n## Question\n\n"
             "¿Apruebas aplicar la migración en producción?\n")},
             "reina_escalates", "La Reina necesita una decisión",
-            "¿Apruebas aplicar la migración en producción?", "decision.md")
+            "¿Apruebas aplicar la migración en producción?", "decision.md",
+            reason="La Reina lo deja en tus manos: hay una migración.")
         self.assertIn("hay una migración", h["why"])
         self.assertIn("migrations/001.sql", h["why"])
 
     def test_reina_without_question_uses_the_summary(self):
         self.check("approve", {"decision.md": "ESCALATE\n\n## Summary\n\nRiesgo alto.\n"},
                    "reina_escalates", "La Reina necesita una decisión", "Riesgo alto.",
-                   "decision.md")
+                   "decision.md", reason="Riesgo alto.")
 
     def test_merge_failed_with_the_decision_renamed(self):
         files = {"merge.md": "MERGE: FAIL\n\n## Summary\n\nEl merge falló: conflicto en app.py.\n",
@@ -244,6 +245,91 @@ class CauseTests(TempDirMixin, unittest.TestCase):
         job = human_of(jobs)
         self.assertIsNone(job["human"])
         self.assertIsNone(job["human_reason"])
+
+
+class VerificationFindingTests(TempDirMixin, unittest.TestCase):
+    def test_handoff_failure_as_the_flow_writes_it_is_handoff_failed(self):  # B1
+        files = {"handoff.md": "HANDOFF: FAIL\n\n## Summary\n\nNo pude empujar.\n",
+                 "merge.md": "MERGE: FAIL\n\n## Summary\n\nNo pude empujar.\n",
+                 "decision-1.md": "APPROVE\n\n## Summary\n\nOk.\n"}
+        jobs = make_job(self.tmp, "approve", files)
+        d = jobs / JID
+        os.utime(d / "merge.md", (ENTER_TS + 601, ENTER_TS + 601))
+        h = human_of(jobs)["human"]
+        self.assertEqual((h["cause"], h["title"]), ("handoff_failed", "La entrega al PR falló"))
+        retry = next(a for a in h["actions"] if a["id"] == "retry-handoff")
+        self.assertFalse(retry["available"])
+        self.assertTrue(retry["reason"])
+
+    def test_a_later_merge_failure_in_the_same_episode_is_still_a_merge_failure(self):
+        files = {"handoff.md": "HANDOFF: FAIL\n\n## Summary\n\nViejo.\n",
+                 "merge.md": "MERGE: FAIL\n\n## Summary\n\nConflicto.\n"}
+        jobs = make_job(self.tmp, "merging", files)
+        os.utime(jobs / JID / "merge.md", (ENTER_TS + 900, ENTER_TS + 900))
+        self.assertEqual(human_of(jobs)["human"]["cause"], "merge_failed")
+
+    def test_reply_label_names_retry_only_when_the_button_exists(self):  # B2
+        jobs = make_job(self.tmp, "merging", {
+            "merge.md": "MERGE: FAIL\n\n## Summary\n\nEl Filtro no pasó: el worktree tiene "
+                        "cambios sin commitear.\n", "decision-1.md": "APPROVE\n"})
+        h = human_of(jobs)["human"]
+        self.assertEqual([a["id"] for a in h["actions"]], ["reject"])
+        self.assertNotIn("Reintentar la entrega", h["reply"]["label"])
+        self.assertIn("rechaza", h["why"].lower())
+        self.assertIn("Cortadora", h["why"])
+
+    def test_reply_label_mentions_retry_when_it_is_available(self):
+        jobs = make_job(self.tmp, "approve", {
+            "handoff.md": "HANDOFF: FAIL\n\n## Summary\n\nNo pude empujar.\n"})
+        with mock.patch.object(board, "_handoff_recovery", return_value=("abc", None)):
+            h = human_of(jobs)["human"]
+        self.assertIn("Reintentar la entrega", h["reply"]["label"])
+
+    def test_refute_retry_with_a_valid_header_but_broken_body_is_malformed(self):  # B3
+        files = {"round-1/review-code.md": REVIEW_CHANGES, "round-1/refute.md": "no sé\n",
+                 "round-1/refute-retry.md": "REFUTE: UPHELD\n\nsin summary ni veredictos\n"}
+        jobs = make_job(self.tmp, "review", files)
+        h = human_of(jobs)["human"]
+        self.assertEqual((h["cause"], h["title"], h["artifact"]),
+                         ("refute_malformed", "El Refutador no siguió el formato",
+                          "round-1/refute-retry.md"))
+
+    def test_a_well_formed_refute_retry_is_not_malformed(self):
+        files = {"round-1/review-code.md": REVIEW_CHANGES, "round-1/refute.md": "no sé\n",
+                 "round-1/refute-retry.md": (
+                     "REFUTE: UPHELD\n\n## Summary\n\nSe mantiene.\n\n"
+                     "- UPHELD code `app.py:3`\n")}
+        jobs = make_job(self.tmp, "review", files)
+        self.assertEqual(human_of(jobs)["human"]["cause"], "rounds_exhausted")
+
+    def test_subtitle_keeps_the_specific_reina_reason(self):  # B4
+        jobs = make_job(self.tmp, "approve", {
+            "decision.md": "ESCALATE\n\n## Summary\n\nLa Reina lo deja en tus manos.\n"})
+        j = human_of(jobs)
+        self.assertEqual(j["human_reason"], "La Reina lo deja en tus manos.")
+        self.assertNotIn("_reason", j["human"])
+        jobs2 = make_job(Path(self.tmp) / "o", "gate", {"round-1/checks.md": "GATE: FAIL\n"},
+                         gate_failure={"kind": "config", "reason": "x"})
+        self.assertEqual(human_of(jobs2)["human_reason"], "El Filtro está mal configurado")
+
+    def test_a_fresh_decision_that_is_not_approve_or_escalate_has_its_own_cause(self):
+        jobs = make_job(self.tmp, "approve", {
+            "decision.md": "REJECT\n\n## Summary\n\nNo cumple el spec.\n"})
+        h = human_of(jobs)["human"]
+        self.assertEqual((h["cause"], h["artifact"], h["question"]),
+                         ("reina_declined", "decision.md", "No cumple el spec."))
+        self.assertEqual(h["title"], "La Reina no aprobó el cambio")
+
+    def test_a_handoff_result_older_than_the_episode_is_not_shown(self):
+        jobs = make_job(self.tmp, "approve", {
+            "handoff.md": "HANDOFF: FAIL\n\n## Summary\n\nNo pude empujar.\n"})
+        key = board._run_key(jobs / JID)
+        self.addCleanup(board._HANDOFF_RUNS.clear)
+        board._HANDOFF_RUNS[key] = {"state": "failed", "message": "viejo", "at": ENTER_TS - 100}
+        self.assertNotIn("handoff_run", human_of(jobs)["human"])
+        board._HANDOFF_RUNS[key] = {"state": "failed", "message": "nuevo", "at": ENTER_TS + 700}
+        self.assertEqual(human_of(jobs)["human"]["handoff_run"],
+                         {"state": "failed", "message": "nuevo"})
 
 
 class Server:

@@ -166,6 +166,8 @@ async function run() {
   a = await panel();
   check('panel: merge failed', a && a.head === '⚑ Te necesita · El merge falló' && /conflicto en export\/pdf\.py/.test(a.q) && a.detail === 'Detalle: merge.md' && a.actions.join() === 'Rechazar el job' && a.ta && /Cortadora/.test(a.label), a);
   await shot('1-merge-fallo');
+  a = await c.ev(`const t=document.getElementById('reply-text'); const l=document.querySelector('.reply-l').textContent; return {aria:t.getAttribute('aria-label')===l, ph:t.placeholder===l, noRetry:!/Reintentar la entrega/.test(l)}`);
+  check('panel: textarea aria-label and placeholder are the reply label', a && a.aria && a.ph && a.noRetry, a);
   await c.click('[data-act=read-file]');
   a = await c.until(`const r=document.getElementById('reader'); const b=document.getElementById('r-body'); return !r.hidden && b && /MERGE: FAIL|conflicto en export/.test(b.textContent)?b.textContent.length:null`);
   check('panel: Detalle opens the artifact in the reader', a, a);
