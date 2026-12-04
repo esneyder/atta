@@ -150,7 +150,8 @@ def register(subparsers) -> None:
         "feedback", help="Responde a un job que espera a una persona (needs-human).",
         description="Guarda el texto, sin cambios, en atta/jobs/<job>/feedback-<k>.md (k es el "
                     "siguiente número libre) y mueve el job a build, igual que "
-                    "`atta advance <job> build`. Solo vale para jobs en needs-human; needs-info "
+                    "`atta advance <job> build`. Solo vale para jobs en needs-human, también con un "
+                    "conductor `atta work` en marcha (toma el candado del job); needs-info "
                     "se responde en el issue. El texto va como argumento, con `-` (stdin) o con "
                     "--from-file <archivo>; debe ser UTF-8 y no estar vacío.",
         epilog="Códigos de salida: 0 ok, 2 rechazado (etapa, texto vacío, job inexistente o id "

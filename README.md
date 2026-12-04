@@ -609,15 +609,16 @@ independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
   de esa pregunta, `atta queue` muestra el job como `wait`; cuando comenta, sale `resume` y `/atta run`
   corre `atta refresh <job>`, que vuelve a leer el issue (con la respuesta) en `issue.md`, quita la
   label y devuelve el job a intake, donde la Exploradora decide otra vez. También puedes correr
-  `atta refresh <job>` a mano (con el conductor en marcha, tras `atta work --pause`; él mismo
-  lo hace en su próxima vuelta). Sin abrir el issue: en el hormiguero (sección 12) el cuadro
+  `atta refresh <job>` a mano (también con el conductor en marcha: este job no lo lleva el
+  conductor y el comando bloquea el job mientras escribe; él mismo lo hace en su próxima vuelta). Sin abrir el issue: en el hormiguero (sección 12) el cuadro
   «Responder» del job publica tu respuesta como comentario del issue (solo cuenta como la
   respuesta del autor si quien opera Atta, el usuario de `gh`, es quien abrió el issue).
 - **`needs-human`** (la Cortadora se bloqueó o terminó dos veces sin escribir `build.md`, se acabaron las rondas, una revisión salió inválida, la
   Reina escaló o el merge falló): responde con el cuadro «Responder» del hormiguero
   (la vía normal con el conductor en marcha) o con `atta feedback <job> "<tu respuesta>"` (o
-  `/atta <tu respuesta>`, que lo usa); `atta feedback` se rechaza mientras el conductor corre sin
-  pausa: pausa antes con `atta work --pause`. Cualquiera de
+  `/atta <tu respuesta>`, que lo usa); `atta feedback` y `atta advance` funcionan con el conductor en
+  marcha, sin pausarlo ni detenerlo (T2): el conductor no lleva los jobs que esperan a una persona
+  y ambos comandos toman el candado del job. Cualquiera de
   las tres copia tu texto, sin cambios, a `atta/jobs/<job>/feedback-<k>.md` (`k` = 1, 2, …) y
   mueve el job a `build`, igual que `atta advance <job> build`. La Cortadora lee todo el feedback y
   las revisiones anteriores en la siguiente ronda, y el conductor (`atta work`) lo toma en su
@@ -791,8 +792,10 @@ y además hubo un deny del guard, el conductor igual corre `atta model-failed` y
 hormiguero lo muestra en la tarjeta y en la cabecera del cajón: «Detenido por el conductor: … Para
 retomarlo, reinicia atta work o mueve el job.» (borde destacado) o, para un aviso del guard, «El guard
 negó un comando: …» (discreto). Para retomarlo: reinicia `atta work`, o mueve el job: con el conductor en marcha
-`atta advance` se rechaza (U9), así que pausa antes el conductor (`atta work --pause`) y
+`atta advance` se rechaza (U9), así que pausa antes el conductor (`atta work --pause`), espera a que termine la vuelta en curso y
 después usa `atta advance` (el cambio de etapa lo libera), o responde desde el tablero («Responder»).
+(Esto vale para jobs que el conductor lleva; en `needs-human` y `needs-info` `atta advance` y
+`atta feedback` funcionan sin pausar, ver «Un conductor por checkout».)
 
 **Integridad del cableado del guard.** Al arrancar, el conductor guarda una huella (hash del
 contenido) de `.claude/settings.json`, `.claude/settings.local.json` (que puede apagar los hooks), de
@@ -827,7 +830,18 @@ job (`create`, `advance`, `route`, `gate`, `next`, `save-artifact`, `model-faile
 `queue` (salvo `queue --plan`, que es de solo lectura), `start`, `refresh`, `worktree`, `publish`, `comment`, `label`, `handoff`, `merge` y
 `memory harvest`; por tanto `/atta run`) sale `2` con «Hay un conductor `atta work` en marcha en este checkout (pid …,
 desde …): no corras /atta run a la vez. Páusalo con `atta work --pause` o detenlo.»; sin conductor,
-su salida no cambia. No se niegan los hijos del propio conductor (`ATTA_CONDUCTOR` con su pid, que
+su salida no cambia. **Excepción (T2): jobs que esperan a una persona.** Con el conductor en
+marcha (sin pausa) funcionan sobre un job en `needs-human` o `needs-info`, que el conductor no
+lleva: `atta feedback` y `atta advance` (`needs-info` solo acepta `advance`; `atta feedback` ahí
+se rechaza con su propio aviso), `atta label` y `atta comment` (solo tocan GitHub) y, en
+`needs-info`, `atta refresh` (lo mismo que hace el conductor). Todos toman el candado por job
+(`atta/jobs/<job>/.lock`), así que no pueden escribir a la vez que el conductor; si el job está
+ocupado esperan hasta 30 s y salen `2` («No se pudo bloquear el job … (ocupado por otro proceso)»)
+sin escribir nada. Sobre un job que el conductor lleva (`feedback`/`advance`) sale `2` y el mensaje
+explica que el conductor lo está llevando: espera a que pase a `needs-human` y responde (`atta
+feedback` o «Responder» en el tablero), o pausa y espera a que termine la vuelta. En pausa con una
+vuelta en curso el mensaje dice «está en pausa pero termina una vuelta en curso: espera a que
+termine»; solo la pausa **sin** vuelta en curso suelta todos los comandos. No se niegan los hijos del propio conductor (`ATTA_CONDUCTOR` con su pid, que
 también reciben los agentes que lanza), ni nada mientras esté en pausa sin una vuelta en curso, ni
 los comandos de solo lectura (`status`, `summary`, `doctor`, `baseline`, `memory`), ni `atta guard`,
 `init`, `settings`, `models` y `profiles`. El tablero (`atta-board`) tampoco: responde a los jobs
@@ -867,8 +881,9 @@ terminales nunca se marcan.
 - No se ha corrido en Windows ni contra errores reales de cuota, rate limit o red de `claude`: el
   mapeo (429 → rate limit, 402 → cuota, 5xx → red) es un supuesto, y un `api_error` sin estado ni
   texto reconocible detiene el job en vez de cambiar de modelo.
-- Con el conductor **en pausa y sin vuelta en curso**, `/atta run` pasa (el mensaje de arriba manda
-  a pausar, y pausar no suelta el lock). No reanudes el conductor mientras corre un `/atta run`.
+- Con el conductor **en pausa y sin vuelta en curso**, `/atta run` pasa (pausar no suelta el lock
+  del conductor, pero sí los comandos; con una vuelta en curso la pausa solo surte efecto cuando
+  esta termina, y los comandos se niegan con un mensaje que lo dice). No reanudes el conductor mientras corre un `/atta run`.
 - El guard no impide que el Bash de un subagente toque `atta/jobs/.work/` (por ejemplo, `paused` o
   `.lock`), igual que otros archivos de `atta/jobs/` fuera de los artefactos del job.
 - Rara vez (en un bucle cerrado, 239 de 40.000 intentos; 0 de 60 con la CLI real) dos sondas del lock

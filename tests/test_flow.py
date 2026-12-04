@@ -2789,7 +2789,11 @@ class ConductorExclusionTests(FlowBase):
     def test_a_paused_conductor_with_a_pass_in_flight_still_refuses(self):
         with self.conductor(running=True, pass_active=True):
             (self.jobs_dir / ".work" / "paused").write_text("", encoding="utf-8")
-            self.assertEqual(self.run_cmd("queue"), (2, "", self.MESSAGE))
+            # T2: pausing is not enough yet, and the message says so instead of «Páusalo»
+            self.assertEqual(self.run_cmd("queue"), (2, "", (
+                "El conductor `atta work` (pid 4242, desde 2025-01-01T12:00:00Z) está en pausa pero "
+                "termina una vuelta en curso: espera a que termine (`atta work --status`) y repite "
+                "el comando, o detenlo.\n")))
 
     def test_queue_without_a_conductor_is_unchanged(self):  # S8
         self.assertTrue(self.ok("queue").startswith("ACCIÓN"))

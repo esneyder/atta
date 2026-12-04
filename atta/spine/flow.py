@@ -437,14 +437,51 @@ def _hold_on_red_base(args, cfg, jobs: JobStore, rows: list[dict]) -> None:
         print(line, file=sys.stderr)
 
 
-def _refuse_beside_conductor(jobs: JobStore) -> None:
-    """S5: `/atta run` (queue, start) must not race a running `atta work` on this checkout."""
+# S4 (T2): stages where a person is the one who moves the job; the conductor only asks `atta next`
+# (a `wait`) and never spawns or runs anything for them. `awaiting-merge` is not here: the conductor
+# polls `atta merge` on it.
+WAITING_ON_PERSON = frozenset({"needs-human", "needs-info"})
+# Commands that may run beside a conductor on a job waiting on a person, and the stages each one
+# accepts. feedback/advance answer the job (both re-check the stage under the job lock); refresh is
+# what the conductor itself does for needs-info; label/comment only touch GitHub.
+_BESIDE_CONDUCTOR = {
+    "feedback": WAITING_ON_PERSON, "advance": WAITING_ON_PERSON, "refresh": frozenset({"needs-info"}),
+    "label": WAITING_ON_PERSON, "comment": WAITING_ON_PERSON,
+}
+
+
+def _refuse_beside_conductor(jobs: JobStore, job_id: str | None = None,
+                             command: str | None = None) -> None:
+    """S5: `/atta run` (queue, start) must not race a running `atta work` on this checkout.
+
+    T2 (S4): with `job_id` and `command`, a job waiting on a person may be answered or touched
+    (see `_BESIDE_CONDUCTOR`): the conductor never drives it and the commands lock the job."""
     from . import work  # lazy: work pulls in the runner, which the flow commands do not need
     holder = work.active_conductor(jobs.root)
-    if holder is not None:
-        raise FlowError(f"Hay un conductor `atta work` en marcha en este checkout (pid "
-                        f"{holder.get('pid', '?')}, desde {holder.get('since', '?')}): no corras "
-                        "/atta run a la vez. Páusalo con `atta work --pause` o detenlo.")
+    if holder is None:
+        return
+    who = f"(pid {holder.get('pid', '?')}, desde {holder.get('since', '?')})"
+    stage = None
+    if job_id is not None:
+        try:
+            stage = jobs.load(job_id)["stage"]
+        except (StoreError, InvalidId, OSError, KeyError, ValueError):
+            stage = None  # unknown job: the command itself reports it
+    if stage is not None and stage in _BESIDE_CONDUCTOR.get(command, ()):
+        return
+    if work.is_paused(jobs.root):  # still refused, so a pass is in flight
+        raise FlowError(f"El conductor `atta work` {who} está en pausa pero termina una vuelta en "
+                        "curso: espera a que termine (`atta work --status`) y repite el comando, "
+                        "o detenlo.")
+    if stage is not None and command in ("feedback", "advance"):
+        raise FlowError(f"El conductor `atta work` {who} está llevando el job {job_id} (etapa "
+                        f"{stage}): no lo muevas a la vez. Si te espera, pasará a needs-human y "
+                        "entonces lo respondes con `atta feedback` o desde el tablero "
+                        "(«Responder»); para moverlo ya, pausa con `atta work --pause`, espera a "
+                        "que termine la vuelta en curso y repite el comando.")
+    raise FlowError(f"Hay un conductor `atta work` en marcha en este checkout (pid "
+                    f"{holder.get('pid', '?')}, desde {holder.get('since', '?')}): no corras "
+                    "/atta run a la vez. Páusalo con `atta work --pause` o detenlo.")
 
 
 def _mark_stalled(rows: list[dict], job_list: list[dict], cfg: dict) -> None:
