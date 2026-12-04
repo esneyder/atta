@@ -1,4 +1,5 @@
-"""El hormiguero: an HTTP board over the job store, read-only but for one reply (§4.1).
+"""El hormiguero: an HTTP board over the job store, read-only but for the reply and the buttons of a
+needs-human job (§4.1, T7).
 
 Run it as the `atta-board` console script or `python atta/bin/board.py`. Jobs and config come
 from the project (spine/project.py: `--project`, $ATTA_PROJECT, git top level or cwd); the static
@@ -13,7 +14,16 @@ Serves the static view in `atta/board/` and a JSON API built from `job.json`,
     GET /api/jobs/<id>/files                [{path, first_line, summary}]
     GET /api/jobs/<id>/file?path=<rel.md>   text of one .md artifact of that job
 
-    POST /api/jobs/<id>/reply               {"text": "..."} + header X-Atta-Token: the only write
+    POST /api/jobs/<id>/reply               {"text": "..."} + header X-Atta-Token
+    POST /api/jobs/<id>/reject              {"confirm": true} + header X-Atta-Token
+    POST /api/jobs/<id>/retry-gate          {"confirm": true} + header X-Atta-Token
+    POST /api/jobs/<id>/retry-handoff       {"confirm": true} + header X-Atta-Token
+
+Those four are the only writes. `reject`, `retry-gate` and `retry-handoff` are the buttons of a
+needs-human job (T7, S9): reject (needs-human -> rejected), retry-gate (needs-human -> gate when
+the Filtro stopped on configuration or a red base; the conductor runs it) and retry-handoff
+(`atta handoff <job>` in a background subprocess). They share the guards of the reply below and
+refuse a job that is no longer in needs-human (409).
 
 The reply is the person's answer to a job that waits for them: `needs-human` -> the text goes to
 `feedback-<k>.md` and the job returns to `build` (what `atta feedback` does); `needs-info` ->
@@ -42,14 +52,17 @@ import secrets
 import socket
 import stat
 import statistics
+import subprocess
 import sys
+import threading
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
-from . import feedback, github, machine, project, stall, work
+from . import branches, feedback, github, machine, project, stall, voice, work
 from .ids import InvalidId, sanitize_id
 from .lock import LockTimeout
 from .store import JobStore, StoreError
@@ -99,6 +112,7 @@ _ID = r"([0-9a-z][0-9a-z-]*)"
 _ROUTE_FILES = re.compile(rf"/api/jobs/{_ID}/files\Z")
 _ROUTE_FILE = re.compile(rf"/api/jobs/{_ID}/file\Z")
 _ROUTE_REPLY = re.compile(rf"/api/jobs/{_ID}/reply\Z")
+_ROUTE_ACTION = re.compile(rf"/api/jobs/{_ID}/(reject|retry-gate|retry-handoff)\Z")
 
 MAX_REPLY_BYTES = 64 * 1024
 TOKEN_HEADER = "X-Atta-Token"
@@ -372,6 +386,354 @@ def _elapsed(job: dict, now: datetime) -> float | int | None:
     return _clean(max((end - start).total_seconds(), 0.0))
 
 
+# --- needs-human: what is asked and why (T7, S9) ----------------------------------------------
+
+HUMAN_QUOTE_MAX = 1500
+FRESH_SLACK_S = 2   # an artifact of this episode may be a hair older than the stage-entry event
+HANDOFF_TIMEOUT_S = 600
+
+_REPLY_BUILD = ("Tu respuesta se guarda como feedback y el job vuelve a la Cortadora (build); "
+                "no reinicia el tope de rondas.")
+_REPLY_SPEC = ("Tu respuesta se guarda como feedback y el job sigue a la Cortadora (build) con el "
+               "spec tal como está: si quieres cambiarlo, edita spec.md antes.")
+_REPLY_DELIVERY = ("Tu respuesta vuelve a la Cortadora (build) como feedback y el flujo repite "
+                   "Filtro, revisión y entrega.")
+_REPLY_DELIVERY_RETRY = (" Si solo falló la entrega, usa «Reintentar la entrega».")
+_WHY_NO_RETRY = ("Desde el tablero no se puede reintentar sin más: corrige la causa y responde "
+                 "para que la Cortadora lo retome (se repiten Filtro, revisión y entrega), o "
+                 "rechaza el job.")
+
+_ACTION_TEXT = {
+    "reject": ("Rechazar el job",
+               "El job pasa a rejected y se cierra: desde el tablero no tiene vuelta atrás "
+               "(para volver a hacerlo hay que crear un job nuevo con la CLI). ¿Lo rechazas?"),
+    "retry-gate": ("Reintentar el Filtro",
+                   "El job vuelve a gate y el Filtro corre otra vez en la misma ronda, sin gastar "
+                   "ronda. Hazlo solo si ya corregiste la configuración o la base. ¿Lo "
+                   "reintentas?"),
+    "retry-handoff": ("Reintentar la entrega",
+                      "Corre `atta handoff` en segundo plano (hasta 10 min): empuja el commit que "
+                      "pasó el Filtro y deja el PR listo para tu merge. Solo aplica si nada "
+                      "cambió desde el Filtro. ¿Lo reintentas?"),
+}
+
+_HANDOFF_RUNS: dict[str, dict] = {}
+_HANDOFF_LOCK = threading.Lock()
+
+
+def _run_key(job_dir: Path) -> str:
+    return os.path.normcase(os.path.realpath(job_dir))
+
+
+def _quote(text: str | None) -> str | None:
+    text = (text or "").strip()
+    if not text:
+        return None
+    return text if len(text) <= HUMAN_QUOTE_MAX else text[:HUMAN_QUOTE_MAX - 1].rstrip() + "…"
+
+
+def _section(text: str | None, name: str) -> str | None:
+    """Body of the `## <name>` section (up to the next heading), as written, or None."""
+    lines = (text or "").splitlines()
+    for i, line in enumerate(lines):
+        if line.strip().lower() == f"## {name.lower()}":
+            body = []
+            for nxt in lines[i + 1:]:
+                if nxt.startswith("#"):
+                    break
+                body.append(nxt)
+            return "\n".join(body).strip() or None
+    return None
+
+
+def _human_origin(events: list[dict]) -> tuple[str | None, float | None]:
+    """(stage the job left for needs-human, when it entered that stage) from the last entry into
+    needs-human. Artifacts older than the second belong to an earlier episode."""
+    last = next((i for i in range(len(events) - 1, -1, -1)
+                 if events[i].get("to") == "needs-human"), None)
+    if last is None:
+        return None, None
+    origin = _str(events[last].get("from"))
+    since = None
+    for event in reversed(events[:last]):
+        if origin and event.get("to") == origin:
+            try:
+                since = from_iso(event["ts"]).timestamp()
+            except (KeyError, TypeError, ValueError):
+                pass
+            break
+    return origin, since
+
+
+class _Episode:
+    """Reads the artifacts written since the job entered the stage that sent it to a person."""
+
+    def __init__(self, job_dir: Path, since: float | None):
+        self.job_dir, self.since = job_dir, since
+        self.rounds = sorted((n for n, _ in _round_dirs(job_dir)), reverse=True)
+
+    def mtime(self, rel: str) -> float | None:
+        path = self.job_dir / rel
+        if not _entry_ok(path, rel, is_dir=False):
+            return None
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return None
+
+    def read(self, rel: str) -> str | None:
+        mtime = self.mtime(rel)
+        if mtime is None or (self.since is not None and mtime < self.since - FRESH_SLACK_S):
+            return None
+        return _read_text(self.job_dir / rel)
+
+    def latest(self, name: str) -> tuple[str | None, str | None]:
+        """(relative path, text) of `round-N/<name>` of this episode, newest round first."""
+        for n in self.rounds:
+            rel = f"round-{n}/{name}"
+            text = self.read(rel)
+            if text is not None:
+                return rel, text
+        return None, None
+
+
+def _action(jid: str, action: str, available: bool = True, reason: str | None = None) -> dict:
+    label, confirm = _ACTION_TEXT[action]
+    item = {"id": action, "label": label, "confirm": confirm, "available": available}
+    if reason:
+        item["reason"] = reason
+    return item
+
+
+def _handoff_recovery(raw: dict, job_dir: Path) -> tuple[str | None, str | None]:
+    """(sha, None) when `atta handoff` may retake this job, else (None, why not)."""
+    from . import flow  # lazy: flow imports this module
+    try:
+        return flow.handoff_recovery(raw, job_dir, raw.get("worktree"))
+    except Exception:  # a half-written job never breaks the listing
+        return None, "No pude comprobar si la entrega se puede retomar."
+
+
+def _review_form_ok(text: str) -> bool:
+    from . import next as nxt  # lazy: next imports flow
+    first = first_line(text)
+    return first == "VERDICT: PASS" or (first == "VERDICT: CHANGES" and bool(
+        nxt._FINDING.search(text) and nxt._PREVENTION.search(text)))
+
+
+def build_human(jid: str, job_dir: Path, raw: dict, events: list[dict],
+                integration_branch: str = "develop") -> dict:
+    """What a needs-human job asks, why, and which actions fit (T7, S9). One of 13 causes,
+    decided from the stage the job left, job.json and the artifacts of that episode only."""
+    origin, since = _human_origin(events)
+    ep = _Episode(job_dir, since)
+    failure = raw.get("gate_failure") if isinstance(raw.get("gate_failure"), dict) else {}
+    kind = _str(failure.get("kind"))
+    reject = _action(jid, "reject")
+
+    def done(cause, title, question, *, why=None, artifact=None, reply=_REPLY_BUILD,
+             reply_ok=True, actions=(), short=None):
+        out = {"cause": cause, "title": title,
+               "question": _quote(question) or title, "why": _quote(why),
+               "artifact": artifact, "reply": {"ok": reply_ok, "label": reply},
+               "actions": [*actions, reject], "_reason": short}
+        run = _HANDOFF_RUNS.get(_run_key(job_dir))
+        # A result from before this episode began belongs to an earlier one.
+        if run and (since is None or run.get("at", 0) >= since - FRESH_SLACK_S):
+            out["handoff_run"] = {k: v for k, v in run.items() if k != "at"}
+        return out
+
+    def timeout():
+        text = ep.read("stage-timeout.md")
+        if text is None:
+            return None
+        return done("stage_timeout", "Un agente no terminó a tiempo", text,
+                    artifact="stage-timeout.md")
+
+    def spec_review():
+        text = ep.read("spec-review.md")
+        return done("spec_revise_cap", "La Vigía pidió demasiados cambios al spec",
+                    summary(text) or first_line(text) or "La Vigía sigue pidiendo cambios al spec.",
+                    why=voice.vigia_revise_cap(int(raw.get("spec_reviews") or 0)),
+                    artifact="spec-review.md" if text is not None else None, reply=_REPLY_SPEC)
+
+    def build():
+        text = ep.read("build-missing.md")
+        if text is not None:
+            return done("build_missing", "La Cortadora terminó sin escribir su informe", text,
+                        artifact="build-missing.md")
+        rel, text = ep.latest("build.md")
+        if text is None:
+            return None
+        first = first_line(text) or ""
+        if first == "STATUS: BLOCKED":
+            blocked = _section(text, "Blocked")
+            return done("build_blocked", "La Cortadora está bloqueada",
+                        blocked or summary(text) or first,
+                        why=summary(text) if blocked and summary(text) != blocked else None,
+                        artifact=rel)
+        from . import next as nxt
+        problems, open_items = [], []
+        if first == "STATUS: DONE":
+            spec = _read_text(job_dir / "spec.md") or ""
+            try:
+                problems, open_items = nxt.check_build(text, spec)
+            except Exception:
+                problems = []
+        found = [*problems, *[f"Criterio sin cumplir: {item}" for item in open_items]]
+        reason = "\n".join(f"- {item}" for item in found) if found else (
+            "La primera línea debe ser STATUS: DONE o STATUS: BLOCKED; "
+            f"encontré «{first[:80]}».")
+        return done("build_malformed", "El informe de la Cortadora no cumple el formato", reason,
+                    artifact=rel)
+
+    def gate():
+        rel, text = ep.latest("checks.md")
+        said = summary(text) or _str(failure.get("reason")) or first_line(text)
+        if kind == "config":
+            return done("gate_config", "El Filtro está mal configurado", said,
+                        why=voice.gate_config_stopped(), artifact=rel, reply_ok=False,
+                        reply=("Responder no aplica: la Cortadora no corrige la configuración. "
+                               "Arréglala en el checkout principal y usa «Reintentar el Filtro»."),
+                        actions=[_action(jid, "retry-gate")])
+        if kind == "base":
+            return done("gate_base", "La base está en rojo", said,
+                        why=voice.gate_base_stopped(_str(failure.get("reason")),
+                                                    dict(raw, id=jid), integration_branch),
+                        artifact=rel, reply_ok=False,
+                        reply=("Responder no aplica: la base la arregla una persona en un PR "
+                               "aparte. Después usa «Reintentar el Filtro»."),
+                        actions=[_action(jid, "retry-gate")])
+        if text is None:
+            return None
+        rounds = _int(raw.get("gate_rounds"))
+        return done("rounds_exhausted", "Se acabaron las rondas", said,
+                    why=voice.rounds_exhausted(rounds) if rounds else None, artifact=rel)
+
+    def review():
+        text = ep.read("review-missing.md")
+        if text is not None:
+            return done("review_missing", "Una revisora no escribió su revisión", text,
+                        artifact="review-missing.md")
+        for n in ep.rounds:
+            names = sorted({m.group(1) for p in _md_files(job_dir / f"round-{n}")
+                            if (m := _REVIEW_FILE.match(p.name))
+                            and not m.group(1).endswith("-retry")})
+            if not names:
+                continue
+            changes = None
+            for lens in names:
+                rel = f"round-{n}/review-{lens}.md"
+                used = f"round-{n}/review-{lens}-retry.md"
+                body = ep.read(used)
+                if body is None:
+                    used, body = rel, ep.read(rel)
+                if body is None:
+                    continue
+                if not _review_form_ok(body):
+                    return done("review_malformed", f"La revisión de {lens} no sigue el formato",
+                                "La primera línea debe ser `VERDICT: PASS` o `VERDICT: CHANGES` "
+                                "(esta con hallazgos y su prevención); encontré «"
+                                f"{(first_line(body) or '')[:80]}».", artifact=used)
+                if first_line(body) == "VERDICT: CHANGES" and changes is None:
+                    changes = (used, body)
+            from . import next as nxt
+            serious = {}
+            for lens in names:
+                retry_rel = f"round-{n}/review-{lens}-retry.md"
+                rel = retry_rel if ep.read(retry_rel) is not None else f"round-{n}/review-{lens}.md"
+                if found := nxt._serious_findings(job_dir / rel):
+                    serious[lens] = found
+            for name in ("refute-retry.md", "refute.md"):
+                body = ep.read(f"round-{n}/{name}")
+                if body is not None:
+                    if name == "refute-retry.md" and nxt._refute_outcome(
+                            job_dir / f"round-{n}/{name}", serious) is None:
+                        return done("refute_malformed", "El Refutador no siguió el formato",
+                                    "La primera línea debe ser `REFUTE: UPHELD|REFUTED|PARTIAL` "
+                                    f"con un veredicto por hallazgo; encontré «"
+                                    f"{(first_line(body) or '')[:80]}».",
+                                    artifact=f"round-{n}/{name}")
+                    changes = (f"round-{n}/{name}", body)
+                    break
+            if changes:
+                used, body = changes
+                total, cap = _int(raw.get("total_rounds")), _int(raw.get("max_total_rounds"))
+                spent = (f"Las revisiones siguen pidiendo cambios y la espina ya no abre otra "
+                         f"ronda ({total} de {cap} rondas totales)." if total is not None
+                         and cap is not None else None)
+                return done("rounds_exhausted", "Se acabaron las rondas",
+                            summary(body) or first_line(body), why=spent, artifact=used)
+            return None
+        return None
+
+    def approve():
+        decision = ep.read("decision.md")
+        if decision is not None and verdict(decision) == "ESCALATE":
+            ask = _section(decision, "Question")
+            why = _section(decision, "Why")
+            head = summary(decision)
+            return done("reina_escalates", "La Reina necesita una decisión",
+                        ask or head or first_line(decision),
+                        why="\n\n".join(p for p in ((head if ask else None), why) if p) or None,
+                        artifact="decision.md", short=head or (first_line(ask) if ask else None))
+        if decision is not None and verdict(decision) != "APPROVE":
+            return done("reina_declined", "La Reina no aprobó el cambio",
+                        summary(decision) or first_line(decision),
+                        why=("La Reina no aprobó ni escaló: el flujo deja el job en tus manos. "
+                             "Lee el detalle y responde para que la Cortadora lo retome, o "
+                             "rechaza el job."),
+                        artifact="decision.md", short=summary(decision) or None)
+        found = []
+        for name, token, cause, title in (
+                ("merge.md", "MERGE: FAIL", "merge_failed", "El merge falló"),
+                ("handoff.md", "HANDOFF: FAIL", "handoff_failed", "La entrega al PR falló")):
+            text = ep.read(name)
+            if text is not None and first_line(text) == token:
+                found.append((ep.mtime(name) or 0, name, text, cause, title))
+        if not found:
+            return None
+        by_name = {item[1]: item for item in found}
+        # `atta handoff` writes handoff.md and then _escalate writes merge.md right after it:
+        # a merge.md within a hair of a handoff.md is the same failure, not a merge one.
+        if "handoff.md" in by_name and ("merge.md" not in by_name or
+                                        by_name["merge.md"][0] - by_name["handoff.md"][0]
+                                        <= FRESH_SLACK_S):
+            _, name, text, cause, title = by_name["handoff.md"]
+        else:
+            _, name, text, cause, title = max(found)
+        sha, reason = _handoff_recovery(raw, job_dir)
+        actions = []
+        if sha:
+            actions.append(_action(jid, "retry-handoff"))
+        elif cause == "handoff_failed":
+            actions.append(_action(jid, "retry-handoff", False, reason))
+        retry = any(a["id"] == "retry-handoff" and a["available"] for a in actions)
+        return done(cause, title, summary(text) or first_line(text), artifact=name,
+                    why=None if retry else _WHY_NO_RETRY,
+                    reply=_REPLY_DELIVERY + (_REPLY_DELIVERY_RETRY if retry else ""),
+                    actions=actions)
+
+    resolvers = {"spec-review": [spec_review], "build": [build], "gate": [gate],
+                 "review": [review], "approve": [approve], "merging": [approve],
+                 "awaiting-merge": [approve]}
+    order = resolvers.get(origin) or [gate, review, build, approve]
+    for resolver in [timeout, *order]:
+        found = resolver()
+        if found:
+            return found
+    return done("unknown", "La colonia necesita una decisión",
+                "No encontré el motivo en los artefactos de este job; abre el detalle y decide "
+                "cómo seguir.")
+
+
+def _gate_failure(raw: dict) -> dict | None:
+    failure = raw.get("gate_failure")
+    if not isinstance(failure, dict) or not _str(failure.get("kind")):
+        return None
+    return {"kind": failure["kind"], "reason": _str(failure.get("reason"))}
+
+
 def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | None = None) -> dict:
     stage = _str(raw.get("stage")) or "intake"
     intake = raw.get("intake") if isinstance(raw.get("intake"), dict) else {}
@@ -409,7 +771,9 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
         "surfaces": [s for s in surfaces if isinstance(s, str)] if isinstance(surfaces, list) else [],
         "intake_decision": _str(intake.get("decision")) or verdict(intake_text),
         "decision": decision,
-        "human_reason": summary(decision_text) if decision == "ESCALATE" else None,
+        "human_reason": None,
+        "human": None,
+        "gate_failure": _gate_failure(raw),
         "counters": {k: _int(raw.get(k)) for k in ("review_rounds", "gate_rounds",
                                                    "sync_attempts", "total_rounds",
                                                    "max_total_rounds")},
@@ -424,6 +788,11 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
         "models": models,
         "warnings": warnings,
     }
+    if stage == "needs-human":
+        branch = (cfg or {}).get("integration_branch")
+        job["human"] = build_human(jid, job_dir, raw, events,
+                                   branch if isinstance(branch, str) and branch else "develop")
+        job["human_reason"] = job["human"].pop("_reason", None) or job["human"]["title"]
     found = stall.check(raw, cfg or {}, now)  # A1 (S7): only a stalled job gets the key
     if found:
         job["stall"] = dict(found, message=stall.message(found))
@@ -716,6 +1085,110 @@ def _reply_needs_info(jobs: JobStore, jid: str, text: str) -> tuple[int, object]
         "issue: no la toma hasta que esa persona conteste.")}
 
 
+# --- the buttons of a needs-human job (T7, S9) -------------------------------------------------
+
+def run_handoff(project_root: Path, jobs_dir: Path, jid: str,
+                timeout: float = HANDOFF_TIMEOUT_S) -> tuple[bool, str]:
+    """Run `atta handoff <jid>` in a child process of the project; (ok, last output lines)."""
+    code = "import sys; from atta.spine.cli import main; sys.exit(main(sys.argv[1:]))"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(ATTA_DIR.parent), *([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])])
+    argv = [sys.executable, "-c", code, "--project", str(project_root), "--jobs-dir",
+            str(jobs_dir), "handoff", jid]
+    try:
+        proc = subprocess.run(argv, cwd=str(project_root), env=env, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace",
+                              stdin=subprocess.DEVNULL, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, f"atta handoff no terminó en {int(timeout)} s y lo detuve."
+    except OSError as exc:
+        return False, f"No pude correr atta handoff: {exc.strerror or exc}."
+    lines = [ln for ln in (proc.stdout + proc.stderr).splitlines() if ln.strip()]
+    return proc.returncode == 0, " ".join(" ".join(lines[-3:]).split())[:MAX_ERROR_CHARS]
+
+
+def _start_handoff(job_dir: Path, jid: str, runner: Callable, project_root: Path,
+                   jobs_dir: Path) -> bool:
+    """Start the background `atta handoff`; False when one already runs for this job."""
+    key = _run_key(job_dir)
+    with _HANDOFF_LOCK:
+        if _HANDOFF_RUNS.get(key, {}).get("state") == "running":
+            return False
+        _HANDOFF_RUNS[key] = {"at": time.time(), "state": "running",
+                              "message": "La entrega está en marcha."}
+
+    def work_() -> None:
+        try:
+            ok, message = runner(project_root, jobs_dir, jid)
+        except Exception as exc:  # the thread must always leave a final state
+            ok, message = False, f"La entrega falló: {type(exc).__name__}."
+        with _HANDOFF_LOCK:
+            _HANDOFF_RUNS[key] = {"at": time.time(), "state": "ok" if ok else "failed",
+                                  "message": message or ("La entrega terminó." if ok else
+                                                         "La entrega falló sin mensaje.")}
+
+    threading.Thread(target=work_, name=f"handoff-{jid}", daemon=True).start()
+    return True
+
+
+def _next_pass_hint(jobs_dir: Path, jid: str) -> str:
+    state = conductor(jobs_dir)["state"]
+    if state == "running":
+        return "El Filtro vuelve a correr en la próxima vuelta del conductor."
+    if state == "paused":
+        return ("El Filtro vuelve a correr cuando reanudes el conductor (atta work --resume) "
+                f"o corras `atta next {jid}`.")
+    return ("El conductor está detenido: el Filtro corre cuando lo arranques (atta work) o "
+            f"corras `atta next {jid}`.")
+
+
+def act_on_job(jobs: JobStore, jobs_dir: Path, jid: str, action: str, *,
+               project_root: Path | None = None,
+               runner: Callable = run_handoff) -> tuple[int, object]:
+    """Run one button of a needs-human job. (200|202, payload) or (status, message).
+
+    Every action re-reads the stage under the job lock (`expect_from`), so a job that moved is a
+    409 and nothing is written. reject and retry-gate are plain `machine.advance` calls (the same
+    event `atta advance` writes); the Filtro itself never runs inside the HTTP handler.
+    """
+    try:
+        job = jobs.load(jid)
+    except StoreError:
+        return 404, "No existe ese job."
+    if job.get("stage") != "needs-human":
+        return 409, f"El job ya no está en needs-human (etapa {job.get('stage')}): recarga la página."
+    try:
+        if action == "reject":
+            machine.advance(jobs, jid, "rejected", expect_from="needs-human")
+            return 200, {"ok": True, "stage": "rejected",
+                         "message": "Job rechazado: queda cerrado en rejected."}
+        if action == "retry-gate":
+            if not machine.gate_retryable(job):
+                return 409, ("El Filtro no se detuvo por configuración ni por una base en rojo: "
+                             "no hay nada que reintentar. Responde al job o recházalo.")
+            machine.advance(jobs, jid, "gate", expect_from="needs-human")
+            return 200, {"ok": True, "stage": "gate", "message": _next_pass_hint(jobs_dir, jid)}
+        if action == "retry-handoff":
+            job_dir = jobs.job_dir(jid)
+            sha, reason = _handoff_recovery(job, job_dir)
+            if not sha:
+                return 409, reason or "La entrega no se puede retomar."
+            if project_root is None:
+                return 409, ("El tablero no sabe en qué proyecto correr la entrega: córrela tú "
+                             f"con `atta handoff {jid}`.")
+            if not _start_handoff(job_dir, jid, runner, Path(project_root), jobs_dir):
+                return 409, "La entrega de este job ya está en marcha."
+            return 202, {"ok": True, "stage": "needs-human", "message": (
+                f"Corro `atta handoff {jid}` en segundo plano; el job pasa a awaiting-merge si "
+                "sale bien. Recarga en un momento.")}
+    except LockTimeout:
+        return 409, "El job está ocupado por otro proceso: intenta de nuevo en un momento."
+    except (machine.Refused, StoreError):
+        return 409, "El job ya no está en needs-human: recarga la página."
+    return 404, "No existe esa acción."
+
+
 class BoardHandler(BaseHTTPRequestHandler):
     server_version = "AttaBoard"
     sys_version = ""
@@ -731,6 +1204,8 @@ class BoardHandler(BaseHTTPRequestHandler):
     check_host = True
     host_names = LOOPBACK_NAMES
     token = ""
+    project_root: Path | None = None
+    handoff_runner: Callable = staticmethod(run_handoff)
 
     def log_message(self, format, *args):  # noqa: A002 - stdlib signature
         if not self.quiet:
@@ -790,12 +1265,16 @@ class BoardHandler(BaseHTTPRequestHandler):
     do_PUT = do_DELETE = do_PATCH = _refuse_write
 
     def do_POST(self):  # noqa: N802 - stdlib naming
-        match = _ROUTE_REPLY.match(urlsplit(self.path).path)
-        if match is None:
+        path = urlsplit(self.path).path
+        reply, action = _ROUTE_REPLY.match(path), _ROUTE_ACTION.match(path)
+        if reply is None and action is None:
             self._refuse_write()
             return
         try:
-            self._reply(match.group(1))
+            if reply:
+                self._reply(reply.group(1))
+            else:
+                self._action(action.group(1), action.group(2))
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception:  # never leak a traceback (or the token) to the client
@@ -838,36 +1317,45 @@ class BoardHandler(BaseHTTPRequestHandler):
             return False
         return hmac.compare_digest(values[0].encode("utf-8"), self.token.encode("utf-8"))
 
-    def _reply(self, jid: str) -> None:
+    def _checked_post(self, jid: str, denied: str):
+        """The guards every write shares (reply and the three buttons): loopback listener, Host,
+        exact same-origin Origin, token, JSON content type, bounded body, an existing job.
+        Returns (job_dir, raw body) or None after answering the refusal."""
         if not self.check_host:
-            self._refuse_reply(403, "Responder solo está disponible cuando el hormiguero escucha "
-                                    "en esta máquina.")
-            return
+            self._refuse_reply(403, denied)
+            return None
         if not self._host_ok():
             self._refuse_reply(400, "Host no permitido.")
-            return
+            return None
         if not self._same_origin(self.headers["Host"]):
             self._refuse_reply(403, "Origen no permitido.")
-            return
+            return None
         if not self._token_ok():
             self._refuse_reply(403, "Falta el token del hormiguero: recarga la página.")
-            return
+            return None
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if ctype != "application/json" or len(self.headers.get_all("Content-Type") or []) != 1:
             self._refuse_reply(415, "El cuerpo debe ser application/json.")
-            return
+            return None
         length = self._length()
         if length is None or "Transfer-Encoding" in self.headers:
             self._refuse_reply(400, "Falta un Content-Length válido.")
-            return
+            return None
         if length > MAX_REPLY_BYTES:
             self._refuse_reply(413, "La respuesta es demasiado larga (máximo 64 KiB).")
-            return
+            return None
         job_dir = _job_dir(self.jobs_dir, jid)
         if job_dir is None:
             self._refuse_reply(404, "No existe ese job.")
+            return None
+        return job_dir, self.rfile.read(length)
+
+    def _reply(self, jid: str) -> None:
+        checked = self._checked_post(jid, "Responder solo está disponible cuando el hormiguero "
+                                          "escucha en esta máquina.")
+        if checked is None:
             return
-        raw = self.rfile.read(length)
+        job_dir, raw = checked
         text = _reply_text(raw)
         if isinstance(text, tuple):
             self._error(400, text[0])
@@ -875,6 +1363,27 @@ class BoardHandler(BaseHTTPRequestHandler):
         status, payload = reply_to_job(JobStore(self.jobs_dir), job_dir.name, text)
         if status == 200:
             self._json(200, payload)
+        else:
+            self._error(status, payload)
+
+    def _action(self, jid: str, action: str) -> None:
+        checked = self._checked_post(jid, "Las acciones solo están disponibles cuando el "
+                                          "hormiguero escucha en esta máquina.")
+        if checked is None:
+            return
+        job_dir, raw = checked
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict) or data.get("confirm") is not True:
+            self._error(400, "Falta la confirmación: el cuerpo debe ser {\"confirm\": true}.")
+            return
+        status, payload = act_on_job(JobStore(self.jobs_dir), self.jobs_dir, job_dir.name,
+                                     action, project_root=self.project_root,
+                                     runner=self.handoff_runner)
+        if isinstance(payload, dict):
+            self._json(status, payload)
         else:
             self._error(status, payload)
 
@@ -945,10 +1454,12 @@ def make_server(jobs_dir: str | Path = DEFAULT_JOBS_DIR, host: str = DEFAULT_HOS
                 port: int = DEFAULT_PORT, *, now: Callable[[], datetime] | None = None,
                 quiet: bool = False, static_dir: str | Path = STATIC_DIR,
                 request_timeout: float = REQUEST_TIMEOUT_S,
-                config_file: str | Path | None = None) -> ThreadingHTTPServer:
+                config_file: str | Path | None = None,
+                project_root: str | Path | None = None) -> ThreadingHTTPServer:
     handler = type("Handler", (BoardHandler,), {
         "jobs_dir": Path(jobs_dir),
         "config_file": Path(config_file) if config_file else None,
+        "project_root": Path(project_root) if project_root else None,
         "static": static_files(Path(static_dir)),
         "now": staticmethod(now or utcnow),
         "quiet": quiet,
@@ -968,8 +1479,8 @@ def build_parser():
 
     parser = argparse.ArgumentParser(
         prog="atta-board",
-        description="El hormiguero: tablero de los jobs de Atta; solo lee, salvo responder a un "
-                    "job que espera a una persona.",
+        description="El hormiguero: tablero de los jobs de Atta; solo lee, salvo responder, rechazar o "
+                    "reintentar un job que espera a una persona.",
     )
     parser.add_argument("--project", metavar="<carpeta>",
                         help=f"raíz del proyecto (por defecto ${project.ENV_VAR}, la raíz git de "
@@ -991,6 +1502,10 @@ def resolve_paths(args) -> tuple[Path, Path]:
     return jobs_dir, project.config_path(root)
 
 
+def project_root_of(args) -> Path:
+    return project.find_root(args.project)
+
+
 def main(argv: list[str] | None = None) -> int:
     # Pipes get UTF-8 (Windows would print «m?quina»); consoles never crash on «·» or tildes.
     project.utf8_streams()
@@ -1005,7 +1520,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         server = make_server(jobs_dir, args.host, args.port, quiet=args.quiet,
-                             config_file=config_file)
+                             config_file=config_file, project_root=project_root_of(args))
     except OSError as exc:
         print(f"El hormiguero no pudo abrir {args.host}:{args.port}: {exc}", file=sys.stderr)
         return 1

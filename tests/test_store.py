@@ -92,6 +92,14 @@ class StoreTests(TempDirMixin, unittest.TestCase):
         self.create(3, "dos")
         self.assertEqual(self.store.list_ids(), ["12-uno", "3-dos"])
 
+    def test_create_with_explicit_id_and_list_ids_ignores_the_archive(self):
+        job = self.store.create(12, "uno", None, self.cfg, now=T0, job_id="12-uno-r2")
+        self.assertEqual((job["id"], job["branch"]), ("12-uno-r2", "atta/12-uno-r2"))
+        archived = self.tmp / "jobs" / ".archive" / "12-uno-20250101T120000Z"
+        archived.mkdir(parents=True)
+        (archived / "job.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(self.store.list_ids(), ["12-uno-r2"])
+
 
 if __name__ == "__main__":
     unittest.main()

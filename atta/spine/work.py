@@ -256,6 +256,10 @@ def _lock_held(work: Path) -> bool:
         return False
 
 
+def is_paused(jobs_root) -> bool:
+    return (work_dir(jobs_root) / PAUSE_FILE).exists()
+
+
 def active_conductor(jobs_root):
     """The holder of a running conductor that `/atta run` must not race (S5), else None.
 
@@ -768,7 +772,9 @@ def _serve(args, jobs, work) -> int:
                                      "since": started})
     prior = _read_json(work / STATUS_FILE) or {}
     _write_json(work / STATUS_FILE, {**prior, "running": True, "pid": os.getpid(),
-                                     "started": started})
+                                     "started": started,
+                                     # a SIGKILLed predecessor may have left it stuck
+                                     "pass_active": False})
     conductor = Conductor(args.root, jobs)
     old = []
     if threading.current_thread() is threading.main_thread():

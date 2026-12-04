@@ -14,7 +14,8 @@ A configuration problem (no checks, missing command or shell, wrong branch) is n
 the result is `config`, it is never cached and the next call tries again.
 
 Result: {sha, result: pass|fail|config, failed_check, exit_code, timed_out, tail, duration_s,
-attempts, ts, checks, problems (config only), cached (True when read from the cache)}.
+attempts, ts, checks, artifacts (S2: untracked files the checks left in the temporary worktree,
+a warning in `atta queue`/`start`/`doctor`, never a failure), problems (config only), cached (True when read from the cache)}.
 `checks` ({name: "pass"|"fail"}, U8) is the per-check outcome of the last attempt, in the fail-fast
 order of the run: the checks after the first failure are absent (unknown). A cache file written by
 an older Atta has no `checks`: `failing_checks` treats it as unknown.
@@ -312,6 +313,7 @@ def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) ->
                     failure, outcome = _attempt(spec, worktree)
                     if failure is None:
                         break
+                artifacts = gate.untracked_paths(worktree)  # S2: what the checks left behind
         except gate.GateError as exc:
             return _config_result(base, sha, [str(exc)])
         result = {"sha": sha, "result": FAIL if failure else PASS,
@@ -320,7 +322,8 @@ def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) ->
                   "timed_out": failure["timed_out"] if failure else False,
                   "tail": failure["tail"] if failure else "",
                   "duration_s": round(time.monotonic() - start, 3), "attempts": attempts,
-                  "ts": to_iso(utcnow()), "checks": outcome}
+                  "ts": to_iso(utcnow()), "checks": outcome,
+                  "artifacts": artifacts}
         _write_cache(base, sha, result)
         append_event(base, _event(sha, result))
         return result
@@ -474,11 +477,26 @@ def red_text(cfg: dict, sha: str, result: dict) -> str:
     return f"la base {_where(cfg, sha)} está en rojo: {_what_failed(result)}"
 
 
+def artifacts_text(result: dict) -> str | None:
+    """S2: «Los checks dejan archivos sin seguimiento: …», None when they left none (or the
+    cache file is from an older Atta, without `artifacts`)."""
+    raw = result.get("artifacts")
+    paths = [p for p in raw if isinstance(p, str)] if isinstance(raw, list) else []
+    if not paths:
+        return None
+    shown = ", ".join(f"`{p}`" for p in paths[:5]) + (", …" if len(paths) > 5 else "")
+    return f"Los checks dejan archivos sin seguimiento: {shown}. Agrégalos al .gitignore."
+
+
 def warning(cfg: dict, sha: str, result: dict) -> str | None:
-    """The «Aviso:» line for a result in `warn` mode (also used by enforce for config), or None."""
+    """The «Aviso:» line for a result in `warn` mode (also used by enforce for config), or None.
+    A result whose checks left untracked files (S2) warns too; it is never a failure."""
+    extra = artifacts_text(result) if result["result"] in (PASS, FAIL) else None
     if result["result"] == FAIL:
         return (f"Aviso: {red_text(cfg, sha, result)}. El job sigue, pero sus rondas pueden "
-                "gastarse en un fallo que no es suyo.")
+                "gastarse en un fallo que no es suyo." + (f" {extra}" if extra else ""))
+    if result["result"] == PASS and extra:
+        return f"Aviso: {extra}"
     if result["result"] == CONFIG:
         problem = (result.get("problems") or ["configuración incompleta"])[0]
         return (f"Aviso: no pude chequear la base {_where(cfg, sha)}: {problem} "
@@ -568,6 +586,9 @@ def describe(root, cfg: dict, *, jobs_dir=None) -> tuple[str, str]:
     if cached is None:
         return "ok", f"{head} ({where} {sha[:7]} sin chequear; corre atta baseline)"
     if cached["result"] == PASS:
+        extra = artifacts_text(cached)
+        if extra:
+            return "warn", f"{head} ({where} {sha[:7]} en verde). {extra}"
         return "ok", f"{head} ({where} {sha[:7]} en verde)"
     return "warn", f"{head} ({where} {sha[:7]} en rojo: {_what_failed(cached)})"
 
@@ -625,6 +646,8 @@ def cmd_baseline(args, cfg, jobs) -> int:
         print(warning(cfg, sha, result), file=sys.stderr)
         return 2
     print(_verdict_line(cfg, sha, result))
+    if artifacts_text(result):
+        print(artifacts_text(result), file=sys.stderr)
     if result["result"] == FAIL and result.get("tail"):
         print(result["tail"])
     return 0 if result["result"] == PASS else 1
