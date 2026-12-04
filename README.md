@@ -90,7 +90,7 @@ Atta se construye por fases (ver [`docs/PLAN.md`](docs/PLAN.md)). **F1**, **F2**
 (`esneyder/atta-sandbox`). **F4.x** (pendientes de las corridas F4 y F3.x) está en curso: el código
 está hecho y falta validarlo en el sandbox. Sobre eso ya están el conductor `atta work`, el
 hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (U5-U8, U12, sección
-17). Sigue F5 (Pi como segundo runtime) y el resto del backlog de uso (U1, U2, U3 y U11, a revisar en
+17), y la máquina lista con dos comandos: el servicio `atta watch` y el hormiguero unificado (U1 y U2). Sigue F5 (Pi como segundo runtime) y el resto del backlog de uso (U3 y U11, a revisar en
 [`docs/PLAN.md`](docs/PLAN.md) §6.8).
 
 | Pieza | Estado |
@@ -133,7 +133,9 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | Dependencias entre issues («Depende de #n» del cuerpo) con `atta queue --plan` y la skill `atta-ticket` en modo plan (U4) | ✅ U4 |
 | Un solo conductor por checkout que bloquea los demás comandos (U9), Ctrl+C que no mata lo que corre (U10), tests en paralelo con `python -m tests.run_parallel` (U13) | ✅ U9, U10, U13 |
 | Regla opcional «un bugfix empieza en rojo» (`gate.bugfix_red`, `labels.bug`) | ✅ |
-| Un comando que deje todo corriendo (U1), un hormiguero para varios proyectos (U2), hormiguero en la nube (U3), aviso de `needs-human` (U11) | ⏳ backlog U1, U2, U3, U11 |
+| Una máquina lista con dos comandos (U1): `atta init` registra el proyecto en `watch.json` y `atta watch install` instala el servicio de usuario (macOS, Linux, Windows) que mantiene un `atta work` por proyecto | ✅ U1 (el servicio no se ha corrido aún en un Linux ni un Windows reales) |
+| Un hormiguero para toda la máquina (U2): `atta-board --machine` con los jobs de todos los proyectos, filtro y conductor por proyecto; `--project` sigue igual | ✅ U2 |
+| Hormiguero en la nube (U3), aviso de `needs-human` (U11) | ⏳ backlog U3, U11 |
 | Pi como segundo runtime, benchmark | ⏳ F5-F6 |
 
 ---
@@ -392,9 +394,30 @@ Para actualizar a la misma rama: `pipx reinstall atta`, o con pip
 `py -m pip install --force-reinstall git+https://github.com/esneyder/atta` (con `@develop` si usas
 esa rama).
 
+### Una máquina lista con dos comandos
+
+Después de instalar `atta`, no hace falta tener una terminal por proyecto con `atta work` y otra con
+`atta-board`:
+
+```bash
+cd ~/repos/mi-app
+atta init            # en cada proyecto: lo prepara y lo registra en la lista de la máquina
+atta watch install   # una sola vez por máquina: instala y arranca el servicio
+```
+
+`atta init` anota el proyecto en `watch.json` y `atta watch install` instala el servicio de usuario
+(se inicia con tu sesión y se reinicia si cae). El servicio corre el supervisor `atta watch run`, que
+mantiene un `atta work` por proyecto registrado y el hormiguero unificado en
+<http://127.0.0.1:8765/> (`atta-board --machine`). Verifícalo con `atta watch status`. El detalle está
+en la sección 7.6.
+
 **Después de actualizar, reinicia lo que estaba corriendo.** `atta work` y `atta-board` cargan el
-código al arrancar: siguen con la versión anterior hasta que los detengas (Ctrl+C) y los vuelvas a
-lanzar. Del hormiguero, además, recarga el navegador sin caché (Ctrl+Shift+R o Cmd+Shift+R), porque
+código al arrancar: siguen con la versión anterior hasta que los detengas y los vuelvas a lanzar. Con
+el servicio instalado, reinstálalo con `atta watch install` (reescribe la definición y la recarga; el
+conductor sigue hasta que termine sus agentes) o, para detenerlo del todo, `atta watch uninstall` y
+otra vez `atta watch install`. Para que no empiece trabajo nuevo mientras actualizas, pausa cada
+proyecto con `atta work --pause` (y `atta work --resume` después). A mano, sin servicio, detén con
+Ctrl+C (o `atta work --stop`) y vuelve a lanzar. Del hormiguero, además, recarga el navegador sin caché (Ctrl+Shift+R o Cmd+Shift+R), porque
 el HTML y el JS pueden quedar en la caché. Si cambió la plantilla de los agentes, corre
 `atta init --check` y, si hay diferencias, `atta init --force`.
 
@@ -450,6 +473,7 @@ Atta preparó C:\code\mi-app:
   label lista: atta:needs-info
   label lista: atta:needs-human
   label lista: atta:needs-review
+  máquina: registrado como «mi-app» en C:\Users\tu-usuario\AppData\Roaming\atta\watch.json
 Siguientes pasos:
   1. Llena atta/checks.json con los checks reales del proyecto (sin checks el Filtro siempre falla).
   2. Ponle la label «atta» a un issue.
@@ -482,6 +506,7 @@ existe y es distinto se respeta y se reporta como «ya existe, la dejé igual: �
 | `--force` | Reemplaza los agentes, el skill y los comandos `/atta` y `/atta:*` existentes («reemplacé: …»). **Nunca** `config.json`, `checks.json` ni `settings.json` |
 | `--check` | No escribe nada ni usa la red: compara lo que `atta init` escribiría (agentes con sus modelos resueltos, skill, comando `/atta`, menús `/atta:*`, hook del guard) con los archivos del proyecto. Dice «al día» y sale `0`, o lista cada archivo como `falta:` o `distinto:`, sugiere `atta init --force` y sale `1`. No se combina con `--force` |
 | `--no-github` | No verifica `origin/develop` ni crea labels (sin red) |
+| `--no-watch` | No registra el proyecto en la lista de la máquina (`watch.json`, sección 7.6). Sin esta opción, `atta init` lo registra solo, con el nombre de la carpeta; si ya estaba, dice «ya estaba registrado como «…»» |
 | `--runtime claude-code` | Runtime de los agentes (hoy el único) |
 
 Códigos de salida: **`0`** ok · **`1`** aviso de GitHub (falta `develop` en `origin` o no se pudo crear
@@ -502,7 +527,9 @@ Ponlos al día en tu terminal con `atta init --force` (nunca toca config.json, c
 — Atta
 ```
 
-Después de preparar el proyecto, corre `atta doctor` (sección 16) antes de la primera corrida.
+Si no pudo registrar el proyecto en la máquina, lo avisa y pide correr `atta watch add` cuando lo corrijas; los archivos del proyecto sí se escribieron.
+
+Después de preparar el proyecto, corre `atta doctor` (sección 16) antes de la primera corrida. Para que la fábrica corra sola, instala el servicio una vez por máquina: `atta watch install` (sección 7.6).
 
 ### 4.2 Llenar `atta/checks.json`
 
@@ -757,6 +784,7 @@ Claude Code abierta. `/atta run` sigue existiendo y funciona igual a mano.
 | `atta work --interval <segundos>` | Pausa entre vueltas (por defecto 60, mínimo 10; menos de 10, `nan` o `inf` salen `2`: «El intervalo mínimo es de 10 segundos.») |
 | `atta work --pause` | Pone la marca de pausa: no empieza vueltas nuevas (la vuelta en curso termina). Úsalo antes de detener el conductor con Ctrl+C |
 | `atta work --resume` | Quita la pausa |
+| `atta work --stop` | Pide al conductor que se detenga, sin señales: crea la marca `atta/jobs/.work/stop`; el conductor termina los agentes en curso y sale. Funciona igual en macOS, Linux y Windows, y es lo que usa el supervisor `atta watch` |
 | `atta work --status` | Muestra si el conductor corre, si está en pausa y el resumen de la última vuelta (por job) |
 
 Sale `0` ok y `2` si ya hay otro conductor en el checkout o los argumentos no valen.
@@ -863,7 +891,9 @@ los comandos de solo lectura (`status`, `summary`, `doctor`, `baseline`, `memory
 directamente, sin pasar por la CLI.
 
 **Detenerlo.** Antes de detenerlo, te recomendamos correr `atta work --pause`: así no empieza
-vueltas nuevas mientras lo paras. Ctrl+C o SIGTERM: la primera señal espera a los agentes en curso, al
+vueltas nuevas mientras lo paras. Sin señales (y desde otra terminal): `atta work --stop`, que
+termina los agentes en curso y sale. Con el servicio de la máquina (sección 7.6) no hace falta
+lanzarlo a mano: el supervisor mantiene uno por proyecto. Ctrl+C o SIGTERM: la primera señal espera a los agentes en curso, al
 paso de la espina que esté corriendo (por ejemplo `atta gate`, que ya no muere con el Ctrl+C de la
 terminal) y a los `then` del `run` que estaba corriendo, no lanza nada más, guarda el estado y suelta
 el lock. Una segunda señal sale de inmediato: termina el paso de la espina en curso y puede dejar
@@ -1375,12 +1405,13 @@ Ejemplo recién creado el job:
 {"action": "spawn", "agent": "atta-exploradora", "model": "haiku", "prompt": "Job: 7-agregar-la-funcion-de. Job folder: …"}
 ```
 
-#### `work [--once] [--interval <segundos>] [--pause | --resume | --status]`
+#### `work [--once] [--interval <segundos>] [--pause | --resume | --stop | --status]`
 
 El conductor autónomo (sección 5.5): repite `atta queue` → `atta start`/`atta refresh` →
 `atta next` y ejecuta cada acción sin LLM orquestador. Un conductor por checkout (lock en
 `atta/jobs/.work/`). `--once` hace una sola vuelta; `--interval` es la pausa entre vueltas (60 por
-defecto, mínimo 10); `--pause` y `--resume` ponen y quitan la marca de pausa; `--status` muestra si
+defecto, mínimo 10); `--pause` y `--resume` ponen y quitan la marca de pausa; `--stop` pide que se detenga (marca
+`atta/jobs/.work/stop`: termina los agentes en curso y sale, igual en todos los sistemas); `--status` muestra si
 corre, si está en pausa y el resumen de la última vuelta. Antes de detenerlo, corre `atta work --pause`. Sale `0` ok y `2` si ya hay otro conductor
 o los argumentos no valen. Como `model-failed`, solo lo corre quien opera Atta: el guard lo deniega
 dentro de un subagente («Solo quien opera Atta arranca o controla el conductor (atta work); un
@@ -1657,10 +1688,109 @@ Sale `0` solo para `atta/<job-id>` (o `refs/heads/atta/<job-id>`). Rechaza `deve
 ### 7.5 `atta-board` (el hormiguero)
 
 ```text
-atta-board [--project <carpeta>] [--jobs-dir D] [--port 8765] [--host 127.0.0.1] [--quiet]
+atta-board [--project <carpeta>] [--jobs-dir D] [--machine] [--port 8765] [--host 127.0.0.1] [--quiet]
 ```
 
-Desde un checkout: `python atta/bin/board.py …`. Ver sección 12.
+Sin opciones sirve los jobs de un solo proyecto, como siempre. `--machine` es el hormiguero de la
+máquina: sirve todos los proyectos de `watch.json`, cada job con su proyecto (no se combina con
+`--project` ni `--jobs-dir`; el puerto por defecto es el `board_port` de `watch.json`). Con el
+servicio instalado (sección 7.6) lo arranca el supervisor y no tienes que lanzarlo. Desde un
+checkout: `python atta/bin/board.py …`. Ver sección 12.
+
+### 7.6 `atta watch` (la máquina)
+
+La lista de proyectos de la máquina, el supervisor que los atiende y el servicio que lo mantiene
+vivo. Un supervisor por máquina; un `atta work` por proyecto; un hormiguero para todos.
+
+```text
+atta watch add [ruta] [--name X] | remove <nombre|ruta> | list
+atta watch run [--once] | status
+atta watch install [--no-start] [--dry-run] | uninstall [--dry-run] | print-service
+```
+
+| Subcomando | Qué hace |
+|---|---|
+| `add [ruta] [--name X]` | Registra un checkout (por defecto, el actual). Sin `--name`, el nombre es el de la carpeta (con `-2`, `-3`… si ya está tomado); con `--name`, a un proyecto ya registrado le cambia el nombre. Los nombres son únicos |
+| `remove <nombre\|ruta>` | Quita un proyecto de la lista; no toca el proyecto. Si el supervisor lo tenía, le pide al conductor que pare con `atta work --stop` |
+| `list` | Muestra los proyectos registrados |
+| `run [--once]` | El supervisor, en primer plano (es lo que corre el servicio). `--once` hace una sola vuelta y sale (los hijos siguen corriendo) |
+| `status` | Lee el latido: dice si el supervisor está vivo, el estado de cada proyecto y la URL del hormiguero. Sale `0` si está vivo y `1` si está detenido |
+| `install [--no-start] [--dry-run]` | Crea el servicio de usuario, lo arranca y registra el proyecto actual si es un proyecto Atta. Se puede repetir: reescribe la definición y la recarga. `--no-start` solo la escribe; `--dry-run` muestra archivo, contenido y comandos sin escribir ni ejecutar |
+| `uninstall [--dry-run]` | Detiene el servicio y borra su definición. No toca `watch.json` ni los proyectos |
+| `print-service` | Imprime la definición del servicio de este sistema con las rutas de esta máquina y los comandos para instalarla a mano |
+
+Códigos de salida: `0` ok, `1` (solo `status`) supervisor detenido, `2` rechazado.
+
+**`watch.json`.** Vive fuera de los repos, en la carpeta de Atta de la máquina: `$ATTA_HOME` si está
+definida; si no, `%APPDATA%\atta` en Windows y `$XDG_CONFIG_HOME/atta` o `~/.config/atta` en macOS y
+Linux. Formato:
+
+```json
+{
+  "interval_s": 60,
+  "board_port": 8765,
+  "projects": [
+    {"path": "/Users/tu-usuario/repos/mi-app", "name": "mi-app"},
+    "/Users/tu-usuario/repos/mi-api"
+  ]
+}
+```
+
+Una entrada que es solo una ruta (texto) también vale y toma como nombre el de la carpeta.
+`interval_s` es la pausa del supervisor entre vueltas y `board_port`, el puerto del hormiguero. El
+nombre no depende de GitHub.
+
+**Qué hace el supervisor.** En cada vuelta relee `watch.json`; mantiene un `atta work` por proyecto
+(cada uno con la configuración de su repo) y el hormiguero unificado. Respeta a un conductor que ya
+corra por otro lado y nunca corta a uno a mitad de un agente: lo detiene con `atta work --stop`. Un
+proyecto roto (carpeta que no existe, configuración inválida) se salta con un aviso y no detiene a
+los demás. Nada en su bucle depende de señales POSIX.
+
+**Latido y estados.** Cada vuelta reescribe `watch-status.json` en la carpeta de Atta, y `atta watch
+status` lo lee: el supervisor está detenido si no hay latido, si el latido tiene más de 3 intervalos
+o si su proceso ya no existe. Mientras espera a los agentes al apagarse, dice «se está deteniendo».
+Estado de cada proyecto (y del hormiguero):
+
+| Estado | Significa |
+|---|---|
+| `corriendo` | Su conductor está vivo (el del supervisor, o uno que lanzaste tú) |
+| `arrancado` | El supervisor lo arrancó en esta vuelta |
+| `pausado` | El conductor está en pausa (`atta work --resume` la quita) |
+| `falta` | La carpeta del proyecto no existe o no es válida: se salta con aviso |
+| `falla` | Murió tres veces seguidas al arrancar: el supervisor deja de insistir y reintenta cada 10 vueltas |
+
+**Registros.** Todo está en la carpeta de Atta: `watch.log` (el supervisor: arranques, cambios de
+estado, avisos y el final del registro de un hijo que murió al arrancar), `logs/work-<nombre>.log`
+(un conductor por proyecto) y `logs/board.log` (el hormiguero); el servicio agrega
+`logs/service.out.log` y `logs/service.err.log` donde el sistema redirige su salida.
+
+**Detener el supervisor.** Ctrl+C, SIGTERM o crear el archivo `watch.stop` en la carpeta de Atta
+(lo único que funciona igual en los tres sistemas, también sin consola). Al parar, pide a cada
+conductor que arrancó que se detenga y espera a que terminen sus agentes. Un segundo supervisor sale
+`2`: es uno por máquina.
+
+**El servicio, por sistema.** Es un servicio **de usuario** (Claude Code y `gh` guardan sus
+credenciales en tu sesión). Los tres ejecutan `atta watch run` con el `PATH`, el `PYTHONPATH` (para
+instalar desde un checkout) y el `ATTA_HOME` de quien lo instaló.
+
+| Sistema | Qué crea `atta watch install` | Cómo se quita |
+|---|---|---|
+| macOS | LaunchAgent `dev.atta.watch` en `~/Library/LaunchAgents` (`RunAtLoad`, y `KeepAlive` solo si cae: una salida limpia no se reinicia) | `atta watch uninstall` |
+| Linux | `atta-watch.service` en `~/.config/systemd/user` (`systemd --user`, `Restart=on-failure`) | `atta watch uninstall` |
+| Windows | Tarea `AttaWatch` del Programador de tareas, al iniciar sesión, que ejecuta un `.cmd` generado en la carpeta de Atta que fija `PATH`, `PYTHONPATH` y `ATTA_HOME` | `atta watch uninstall` (para el supervisor con `watch.stop`, no con `schtasks /End`, que lo mataría de golpe) |
+
+Notas:
+
+- **Linux:** para que el servicio siga sin sesión abierta hace falta `loginctl enable-linger $USER`.
+  `atta watch install` solo lo sugiere; no lo ejecuta.
+- **Windows:** con `--no-start` no se crea la tarea: se escriben los archivos y se imprime el
+  comando para registrarla. Si el servicio corre sin consola, puede abrirse alguna ventana de
+  consola al arrancar un conductor (sin verificar aún).
+- **Que no se detenga:** inicio de sesión automático y sin suspensión en el plan de energía (en
+  macOS, `pmset`; en Linux, desactivar la suspensión).
+- **Hacerlo a mano:** `atta watch print-service` imprime la definición y los comandos.
+- **Pausar un proyecto** sin desinstalar nada: `atta work --pause` en ese proyecto (el supervisor lo
+  marca `pausado`). **Dar de baja un proyecto:** `atta watch remove <nombre>`.
 
 ---
 
@@ -2309,9 +2439,23 @@ pendiente que superó el límite de su etapa. Lleva `limit_s`, `elapsed_s`, el m
 ```powershell
 atta-board                                   # jobs del proyecto actual (atta/jobs)
 atta-board --jobs-dir tests/fixtures/jobs    # jobs de ejemplo, desde un checkout de Atta
+atta-board --machine                         # todos los proyectos de watch.json (lo arranca atta watch)
 ```
 
 Abre <http://127.0.0.1:8765/>.
+
+**Un hormiguero para toda la máquina (`atta-board --machine`).** Con el servicio de `atta watch`
+instalado (sección 7.6), el supervisor arranca el hormiguero con todos los proyectos de `watch.json`
+en el `board_port` (8765 por defecto); a mano, `atta-board --machine`. Es la misma pantalla, con esto
+de más:
+
+- Cada job muestra el **nombre de su proyecto** (un chip) y un **filtro por proyecto**.
+- **Un conductor por proyecto**: el chip de la cabecera muestra el de cada uno (en marcha, en pausa,
+  detenido), y la rama, las rondas y las estadísticas son las de ese proyecto.
+- **Responder y los botones van al job correcto**: las rutas de la API llevan `?project=<nombre>`,
+  `gh` corre en el repo de ese proyecto y se mantienen los mismos controles (token, `Origin`, loopback).
+  Sin `project` o con uno desconocido, `404`.
+- `atta-board --project X` (o sin opciones) sirve un solo proyecto, sin cambios; no acepta `?project=`.
 
 - **Dos vistas** que se alternan con «Mesa | Camino» en la cabecera (se recuerda la elegida; por
   defecto, Mesa) y comparten los mismos datos, el job seleccionado, el detalle, el cuadro

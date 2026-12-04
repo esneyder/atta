@@ -41,10 +41,10 @@ Backlog U1 y U2 de `docs/PLAN.md` §6.8, que van como una sola pieza. Rama: `fea
 
 | ID | Specs | Tarea | Ruta | Estado | Commit |
 |---|---|---|---|---|---|
-| T1 | S1-S3, S9 | Registro `atta/spine/registry.py`, `atta watch add/remove/list`, registro desde `atta init` (`--no-watch`); tests aislados con `ATTA_HOME` | inline | pendiente | |
-| T2 | S4-S6, S9 | Supervisor `atta watch run`, latido y `status`, `install/uninstall/print-service` por sistema. Risk: item 5 (entorno: servicio del sistema) → verify | writer A | pendiente | |
-| T3 | S7-S8, S9 | `atta-board --machine`: jobs por proyecto, filtro, conductor por proyecto, rutas con `?project=`, `gh` en el repo del proyecto. Risk: item 2 (escrituras del tablero hacia el job correcto) → verify | writer B | pendiente | |
-| T4 | S1-S9 | Integración, README, PLAN §6.8, suite completa | inline | pendiente | |
+| T1 | S1-S3, S9 | Registro `atta/spine/registry.py`, `atta watch add/remove/list`, registro desde `atta init` (`--no-watch`); tests aislados con `ATTA_HOME` | inline | hecho (16 tests; sin RED previo: código escrito antes del test) | 0c762ea |
+| T2 | S4-S6, S9 | Supervisor `atta watch run`, latido y `status`, `install/uninstall/print-service` por sistema. Risk: item 5 (entorno: servicio del sistema) → verify | writer A | hecho (verify: S4/S5 FAIL → corregido: B1 `PYTHONPATH`, B2 UTF-16, B3 wrapper de Windows, B4 archivo de parada portable; re-verify S4/S6 PASS; S5 FAIL por carpeta movida y recreada → corregido con RED observado) | 8d23d01 |
+| T3 | S7-S8, S9 | `atta-board --machine`: jobs por proyecto, filtro, conductor por proyecto, rutas con `?project=`, `gh` en el repo del proyecto. Risk: item 2 (escrituras del tablero hacia el job correcto) → verify | writer B | hecho (verify: S7 FAIL por el filtro «all» → corregido; re-verify S7/S8 PASS) | fb49d8c |
+| T4 | S1-S9 | Integración, README, PLAN §6.8, suite completa | inline | hecho (README §3, 4.1, 5.5, 7.5, 7.6, 12 y estado; PLAN §6.8; este documento) | este commit |
 
 ## Log
 
@@ -59,3 +59,9 @@ Backlog U1 y U2 de `docs/PLAN.md` §6.8, que van como una sola pieza. Rama: `fea
   - El hormiguero es de un solo proyecto (`board.py` `make_server` y `jobs_payload`), con un token por arranque.
   - `github.run` corre sin `cwd`, así que `gh` resuelve el repo desde la carpeta del proceso.
   - El conductor guarda su estado en `<jobs>/.work/` (`.lock`, `status.json`, `paused`).
+- **L4** Cierre (T4):
+  - Rondas de verify: T2 falló S4/S5 (B1 `PYTHONPATH`, B2 UTF-16, B3 wrapper de Windows, B4 archivo de parada portable) y se corrigió; el re-verify dio S4/S6 PASS y S5 FAIL por una carpeta movida y recreada, corregido con RED observado. T3 falló S7 por el filtro «all» y se corrigió; el re-verify dio S7/S8 PASS.
+  - Suite completa: 2248 OK antes de la última corrección.
+  - Sin verificar: el servicio nunca se corrió en un Linux ni un Windows reales (solo definición y simulación); en Windows puede abrirse una ventana de consola; los tiempos de punta a punta (arranque, latido, parada esperando agentes) no se midieron.
+  - Límites de las rebanadas: los tres commits de código (0c762ea, 8d23d01, fb49d8c) pasan cada uno de ~400 líneas; quedó así porque registro, supervisor y hormiguero se verificaron como piezas completas.
+  - S9: README (§3, 4.1, 5.5, 7.5, 7.6 nueva, 12 y la tabla de estado) y PLAN §6.8 (U1 y U2 ✅, orden sugerido: U11 → U3, más el seguimiento de U13); `fabrica-automatica.md` ya estaba al día.
