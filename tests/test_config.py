@@ -13,6 +13,19 @@ class ConfigTests(TempDirMixin, unittest.TestCase):
         path.write_text(json.dumps(data), encoding="utf-8")
         return path
 
+    def test_bugfix_red_defaults_and_validation(self):  # S4
+        cfg = config.with_defaults({})
+        self.assertEqual(cfg["gate"], {"baseline": "warn"})  # optional: absent means off
+        self.assertEqual(config.label(cfg, "bug"), "bug")
+        config.validate(cfg)
+        for mode in config.BUGFIX_RED_MODES:
+            config.validate(config.with_defaults({"gate": {"bugfix_red": mode}}))
+        with self.assertRaises(config.ConfigError) as ctx:
+            config.validate(config.with_defaults({"gate": {"bugfix_red": "warn"}}))
+        self.assertIn("gate.bugfix_red «warn» no es válido (usa: off, enforce).", str(ctx.exception))
+        with self.assertRaises(config.ConfigError):
+            config.validate(config.with_defaults({"labels": {"bug": ""}}))
+
     def test_repo_config_loads_with_defaults(self):
         cfg = config.load_config()
         self.assertEqual(cfg["integration_branch"], "develop")

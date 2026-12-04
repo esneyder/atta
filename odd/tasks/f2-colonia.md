@@ -35,7 +35,7 @@ Rama: `feat/f2-colonia` (apilada sobre `docs/readme-guia`, PR #3). Base de dise�
 | T11 | S3, S9 | Cierre del ciclo en GitHub: comentarios por rol en el issue (decisión de intake, PR abierto, merge), cerrar el issue tras el merge a `develop` (GitHub no lo cierra con «Closes» fuera de la rama por defecto), quitar la label `atta`, borrar la rama remota `atta/<id>` | hecho (588 tests) | ver commit feat(flow): close |
 | T12 | S9, S10 | Telemetría: `events.jsonl` con `model` y `tier` de cada etapa hecha por un agente (hoy vacío → costo «-») | hecho (588 tests) | ver commit feat(flow): close |
 | T13 | S13, S4 | Entrega por riesgo: `delivery.auto_merge_up_to` (`none` = siempre PR, por defecto en `atta init`; `low`/`medium`/`high`); etapa nueva `awaiting-merge` (PR listo, la Reina comenta y espera al humano); `atta queue`/`atta merge` detectan el merge humano y cierran el ciclo | hecho (676 tests) | ver commit feat(flow): deliver |
-| T14 | S14 | `atta settings`: ver, consultar, cambiar y restablecer cada clave de `atta/config.json` con descripción, valor por defecto y validación; registro de claves para que cada configuración nueva (p. ej. `delivery.auto_merge_up_to` de T13) aparezca sola | pendiente | — |
+| T14 | S14 | `atta settings`: ver, consultar, cambiar y restablecer cada clave de `atta/config.json` con descripción, valor por defecto y validación; registro de claves para que cada configuración nueva (p. ej. `delivery.auto_merge_up_to` de T13) aparezca sola | hecho (L26) | — |
 | T8 | S1-S10 | README y docs de F2 + corrección de desajustes | hecho (507 tests) | 1932c0b + commit fix(flow) |
 
 ## Log

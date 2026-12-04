@@ -112,12 +112,18 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .config import label as config_label
 from . import ids, risk as risk_rules, scope as scope_rules, voice
 
 CHECKS_RELPATH = Path("atta") / "checks.json"
 KINDS = ("checks", "merge-checks")
 BASE_RED_SECTION = "## Base en rojo"
 BASE_SECTION = "## Ya fallaban en la base"
+BUGFIX_RED_SECTION = "## Bugfix en rojo"
+BUGFIX_NO_TESTS = ("El issue es un bug y el job no agrega ni cambia tests: un bugfix empieza con "
+                   "un test que falla sin el arreglo.")
+BUGFIX_GREEN_ON_BASE = ("El test nuevo pasa también en la base ({sha7}): no reproduce el bug. Un "
+                        "bugfix empieza con un test que falla sin el arreglo.")
 DEFAULT_TIMEOUT_S = 900
 # Default shell candidates by platform, in order of preference (first one found on PATH wins).
 DEFAULT_SHELLS = {"windows": ("pwsh", "powershell", "cmd"), "default": ("bash", "sh")}
@@ -1004,6 +1010,32 @@ def _job_base_sha(job, round_dir: Path) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _job_labels(job, round_dir: Path) -> list[str]:
+    """The issue labels `atta start` stored on the job (job.json first); none for an older job."""
+    value = job.get("labels") if isinstance(job, dict) else None
+    try:
+        data = json.loads((round_dir.parent / "job.json").read_text(encoding="utf-8"))
+        if isinstance(data, dict) and "labels" in data:
+            value = data["labels"]
+    except (OSError, ValueError):
+        pass
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _bugfix_red_failure(main_checkout: Path, worktree: Path, job, round_dir: Path, config: dict,
+                        spec: dict, entries, base: str) -> str | None:
+    """S4: the message when a bug-labelled job (gate.bugfix_red = enforce) does not start red:
+    no test added or changed, or those tests pass on the base too. None otherwise."""
+    from . import baseline  # lazy: baseline imports gate
+    files = baseline.job_test_files(entries)
+    if not files:
+        return BUGFIX_NO_TESTS
+    base_sha = _job_base_sha(job, round_dir) or base
+    if baseline.passes_on_base(main_checkout, spec, base_sha, worktree, files):
+        return BUGFIX_GREEN_ON_BASE.format(sha7=base_sha[:7])
+    return None
+
+
 def _sentence(text: str) -> str:
     """`text` starting with a capital letter (for a standalone sentence)."""
     return text[:1].upper() + text[1:]
@@ -1145,6 +1177,15 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
             summary += f" ({len(skipped)} salteado{plural} por riesgo bajo)"
         summary += "."
     passed = not blocked and not scope_fail and not sg_fail and failed is None
+    bugfix_msg = None
+    gate_cfg = config.get("gate") if isinstance(config.get("gate"), dict) else {}
+    if (passed and build and gate_cfg.get("bugfix_red") == "enforce"
+            and config_label(config, "bug") in _job_labels(job, round_dir)):
+        bugfix_msg = _bugfix_red_failure(main_checkout, worktree, job, round_dir, config, spec,
+                                         entries, base)
+        if bugfix_msg:
+            passed = False
+            summary = f"El Filtro no pasó: {_after_colon(bugfix_msg)}"
     failure_kind = None
     if not passed:
         config_fail = bool(problems) or (sg_fail is not None and sg.get("kind") == KIND_CONFIG)
@@ -1191,6 +1232,8 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
         md += [BASE_SECTION, "", f"Base `{base_sha[:7]}`: estos checks ya fallaban en ella; "
                "arregla solo los fallos nuevos y no toques archivos fuera del alcance para "
                "que pasen.", "", *[f"- `{n}`" for n in base_failed], ""]
+    if bugfix_msg:
+        md += [BUGFIX_RED_SECTION, "", bugfix_msg, ""]
     if problems:
         md += ["## Configuración", "", *[f"- {p}" for p in problems], "", CONFIG_NOTE, ""]
     md += ["## Protected paths", "", f"Base: `{base}`", ""]

@@ -78,6 +78,9 @@ DEFAULTS = {
     # before a job starts: `off`, `warn` (default) or `enforce` (see baseline.py).
     "gate": {"baseline": "warn"},
 }
+# Optional key of `gate`, not defaulted here (absent = off): `bugfix_red` (`off` | `enforce`, S4);
+# with `enforce` the job of a bug-labelled issue must add or change tests that fail on the base
+# (see baseline.py and gate.py).
 # Optional keys, never defaulted: `profile` (id of a packaged profile, F2.y T3; absent or null =
 # no profile = factory models; see profiles.py and `atta profiles`), `models` (per-runtime tier and role overrides, S12; see
 # models.py and `atta models`) and `routing_matrix` (bool; false turns off the stage×risk model
@@ -88,10 +91,12 @@ DEFAULTS = {
 
 # Labels that may be absent from `labels` and take these defaults (S13). They are kept out of
 # DEFAULTS["labels"] so a config's `labels` keeps its F1 shape; read them with `label()`.
-OPTIONAL_LABELS = {"needs_review": "atta:needs-review", "ratchet": "atta:ratchet"}
+OPTIONAL_LABELS = {"needs_review": "atta:needs-review", "ratchet": "atta:ratchet",
+                   "bug": "bug"}
 
 MERGE_METHODS = ("merge", "squash", "rebase")
 BASELINE_MODES = ("off", "warn", "enforce")
+BUGFIX_RED_MODES = ("off", "enforce")
 RISK_LEVELS = ("none", "low", "medium", "high")
 
 
@@ -205,6 +210,9 @@ def validate(cfg: dict) -> dict:
     if gate.get("baseline") not in BASELINE_MODES:
         raise _err(f"gate.baseline «{gate.get('baseline')}» no es válido "
                    f"(usa: {', '.join(BASELINE_MODES)}).")
+    if gate.get("bugfix_red", "off") not in BUGFIX_RED_MODES:
+        raise _err(f"gate.bugfix_red «{gate.get('bugfix_red')}» no es válido "
+                   f"(usa: {', '.join(BUGFIX_RED_MODES)}).")
     prices = cfg["prices_usd_per_mtok"]
     if not isinstance(prices, dict):
         raise _err("prices_usd_per_mtok debe ser un objeto.")

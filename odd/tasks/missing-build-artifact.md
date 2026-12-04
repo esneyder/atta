@@ -15,7 +15,7 @@ Rama: `fix/missing-build-artifact` (desde `origin/develop`).
 | ID | Specs | Route | Estado | Commit |
 |---|---|---|---|---|
 | T1 | S1-S4 | Plantilla de la Cortadora, reintento único y needs-human en `next._build`, prompt tras sync_conflict, skill, tests y README (worker) | hecho (L2) | 03f074b, 56ff532, 7c06b2b |
-| T2 | S1-S4 | Verificación independiente (Risk item 3: `atta next` lo usan todos los jobs) y destrabe de #41/#43 en el sandbox | verificación hecha (L2); destrabe pendiente | — |
+| T2 | S1-S4 | Verificación independiente (Risk item 3: `atta next` lo usan todos los jobs) y destrabe de #41/#43 en el sandbox | verificación hecha (L2); destrabe hecho: #41 y #43 fusionados en el sandbox | — |
 
 ## Log
 
