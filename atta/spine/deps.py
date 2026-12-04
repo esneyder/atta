@@ -14,6 +14,8 @@ about blockers whose job is neither merged nor rejected.
 
 from __future__ import annotations
 
+import re
+
 from . import machine
 
 MERGED, REJECTED = "merged", "rejected"
@@ -36,13 +38,49 @@ def by_issue(job_list: list[dict]) -> dict[int, dict]:
     return {n: job_for_issue(job_list, n) for n in numbers}
 
 
-def blocked_by(job: dict) -> list[int]:
-    """The issues this job waits for (empty when the intake has no BLOCKED-BY)."""
-    intake = job.get("intake")
-    numbers = intake.get("blocked_by") if isinstance(intake, dict) else None
-    if not isinstance(numbers, list):
+_DEPENDS = re.compile(r"depende\s+de\s+(#\d+(?:\s*(?:,|\by\b)\s*#\d+)*)", re.IGNORECASE)
+
+
+def parse_depends(body, own: int | None = None) -> list[int]:
+    """U4 (S2): the issues named by «Depende de #n[, #m y #k]» anywhere in an issue body, in
+    order, without repeats and without the issue's own number («Ninguna» names nobody)."""
+    if not isinstance(body, str):
         return []
-    return [n for n in numbers if isinstance(n, int) and not isinstance(n, bool)]
+    found: list[int] = []
+    for match in _DEPENDS.finditer(body):
+        for n in re.findall(r"#(\d+)", match.group(1)):
+            number = int(n)
+            if number != own and number not in found:
+                found.append(number)
+    return found
+
+
+def _numbers(value) -> list[int]:
+    if not isinstance(value, list):
+        return []
+    return [n for n in value if isinstance(n, int) and not isinstance(n, bool)]
+
+
+def blocked_by(job: dict) -> list[int]:
+    """The issues this job waits for: the intake's BLOCKED-BY plus the «Depende de #n» read from
+    the issue body (`job["depends_on"]`, U4 S4), without repeats."""
+    intake = job.get("intake")
+    out = _numbers(intake.get("blocked_by") if isinstance(intake, dict) else None)
+    return out + [n for n in _numbers(job.get("depends_on")) if n not in out]
+
+
+def candidate(number: int, body) -> dict:
+    """A stand-in for an issue with no job yet, so `check` can judge its body dependencies."""
+    return {"issue": number, "stage": "new", "depends_on": parse_depends(body, number)}
+
+
+def with_candidates(issues: list[dict], jobs_by_issue: dict) -> dict:
+    """`jobs_by_issue` plus a `candidate` for every issue that has no job (cycles among them)."""
+    out = dict(jobs_by_issue)
+    for it in issues:
+        if out.get(it["number"]) is None:
+            out[it["number"]] = candidate(it["number"], it.get("body"))
+    return out
 
 
 def state(number: int, jobs_by_issue: dict, closed=None) -> str:

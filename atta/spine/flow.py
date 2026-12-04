@@ -331,11 +331,14 @@ def plan_queue(issues: list[dict], job_list: list[dict], cfg: dict,
     otherwise it is `wait`. needs-human jobs are `hold`. awaiting-merge jobs are `resume` without
     taking a slot: `atta merge` checks whether the person merged the PR (S13). A running job
     whose BLOCKED-BY is not merged is `wait` (a rejected blocker or a cycle: `hold`) and frees
-    its slot; `closed(number)` says whether a blocker's issue is closed (F4 S7, `deps`).
+    its slot; `closed(number)` says whether a blocker's issue is closed (F4 S7, `deps`). An issue
+    with no job whose body says «Depende de #n» gets the same `wait`/`hold` (U4 S4), takes no slot
+    and creates no job; the order stays the issue number (S1).
     """
     cap = cfg["concurrency"]
     blocked = _blocked(job_list, closed)
     running = _running(job_list, blocked)
+    index = deps.with_candidates(issues, deps.by_issue(job_list))  # U4: body dependencies
     hold_labels = [cfg["labels"]["needs_human"], cfg["labels"]["needs_info"]]
     rows = []
     for it in sorted(issues, key=lambda i: i["number"]):
@@ -373,6 +376,9 @@ def plan_queue(issues: list[dict], job_list: list[dict], cfg: dict,
             held = next((lb for lb in hold_labels if lb in labels), None)
             if held:
                 row.update(action="hold", reason=f"tiene la label {held}.")
+            elif (verdict := deps.check(index[number], index, closed)) is not None:
+                # U4 (S4): «Depende de #n» of the body: no job, no slot.
+                row.update(action=verdict["action"], reason=verdict["reason"])
             elif running < cap:
                 row.update(action="new", reason=f"sin job; hay cupo ({running} de {cap} corriendo).")
                 running += 1
@@ -456,8 +462,77 @@ def _mark_stalled(rows: list[dict], job_list: list[dict], cfg: dict) -> None:
                        stalled=found)
 
 
+def plan_waves(rows: list[dict], issues: list[dict], job_list: list[dict], cfg: dict,
+               closed=None) -> dict:
+    """U4 (S5): the queue as waves, pure. Wave 1 is what `rows` say starts now (`new`); a later
+    wave takes, up to `concurrency`, the issues whose unresolved blockers sit in earlier waves
+    (a running job counts as wave 1). Also `running` (jobs in flight), `waiting` (blocked by
+    something outside the plan or by no free slot) and `held` (cycle, rejected blocker, label)."""
+    cap = cfg["concurrency"]
+    titles = {i["number"]: i.get("title") or "" for i in issues}
+    index = deps.with_candidates(issues, deps.by_issue(job_list))
+    placed = {r["issue"] for r in rows if r["job"] is not None and r["action"] in ("resume", "wait")
+              and r["stage"] not in machine.TERMINAL and r["stage"] != "needs-info"}
+    running = [{"issue": r["issue"], "title": titles.get(r["issue"], ""), "stage": r["stage"]}
+               for r in rows if r["issue"] in placed]
+    finished = [{"issue": r["issue"], "title": titles.get(r["issue"], ""), "stage": r["stage"]}
+                for r in rows if r["stage"] in machine.TERMINAL]
+    first = [r["issue"] for r in rows if r["action"] == "new"]
+    waves = [{"wave": 1, "issues": first, "after": []}] if first else []
+    placed |= set(first)
+    held = [{"issue": r["issue"], "reason": r["reason"]} for r in rows
+            if r["action"] == "hold" and r["job"] is None]
+    stopped = {h["issue"] for h in held}
+    rest = [r["issue"] for r in rows if r["job"] is None and r["action"] == "wait"
+            and r["issue"] not in stopped]
+    while rest:
+        ready = []
+        for n in rest:
+            pending = deps.unresolved(index[n], index, closed)
+            if all(b in placed for b in pending):
+                ready.append((n, pending))
+        ready = ready[:cap]
+        if not ready:
+            break
+        after = sorted({b for _, pending in ready for b in pending})
+        waves.append({"wave": len(waves) + 1, "issues": [n for n, _ in ready], "after": after})
+        placed |= {n for n, _ in ready}
+        rest = [n for n in rest if n not in placed]
+    waiting = []
+    for n in rest:
+        verdict = deps.check(index[n], index, closed)
+        waiting.append({"issue": n, "reason": verdict["reason"] if verdict else
+                        next(r["reason"] for r in rows if r["issue"] == n)})
+    for w in waves:
+        w["issues"] = [{"issue": n, "title": titles.get(n, "")} for n in w["issues"]]
+    for entry in held + waiting:
+        entry["title"] = titles.get(entry["issue"], "")
+    return {"waves": waves, "running": running, "finished": finished, "waiting": waiting,
+            "held": held}
+
+
+def _print_plan(plan: dict) -> None:
+    def ref(i):
+        return f"#{i['issue']} {i['title']}".rstrip()
+
+    for r in plan["running"]:
+        print(f"En curso: {ref(r)} ({r['stage']})")
+    for r in plan["finished"]:
+        print(f"Terminado: {ref(r)} ({r['stage']})")
+    for w in plan["waves"]:
+        when = ("arranca ya" if w["wave"] == 1 else
+                f"después de {', '.join(f'#{n}' for n in w['after'])}" if w["after"] else
+                "cuando haya cupo")
+        print(f"Tanda {w['wave']} ({when}): {', '.join(ref(i) for i in w['issues'])}")
+    for h in plan["held"]:
+        print(f"Detenido: #{h['issue']} {h['reason']}")
+    for h in plan["waiting"]:
+        print(f"En espera: #{h['issue']} {h['reason']}")
+
+
 def cmd_queue(args, cfg, jobs: JobStore) -> int:
-    _refuse_beside_conductor(jobs)
+    if not args.plan:
+        _refuse_beside_conductor(jobs)
     label = cfg["labels"]["queue"]
     operator_login: list[str] = []
 
@@ -467,12 +542,20 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
             operator_login.append(github.operator())
         return author_answered(github.view_issue(number), operator_login[0])
 
-    if baseline.mode_of(cfg) != "off":
+    if baseline.mode_of(cfg) != "off" and not args.plan:
         baseline.backfill(jobs)  # B2: results that arrived since the jobs started
     issues = github.list_issues(label)
     closed = _issue_closed(i["number"] for i in issues)
     job_list = _all_jobs(jobs)
     rows = plan_queue(issues, job_list, cfg, answered, closed)
+    if args.plan:  # U4 (S5): read-only preview, no stall marks, no base check, no writes
+        if args.json:
+            print(json.dumps(plan_waves(rows, issues, job_list, cfg, closed), ensure_ascii=False))
+        elif not rows:
+            print(f"No hay issues abiertos con la label {label}.")
+        else:
+            _print_plan(plan_waves(rows, issues, job_list, cfg, closed))
+        return OK
     _mark_stalled(rows, job_list, cfg)
     _hold_on_red_base(args, cfg, jobs, rows)
     if args.json:
@@ -516,6 +599,18 @@ def cmd_start(args, cfg, jobs: JobStore) -> int:
         if held in labels:
             raise FlowError(f"El issue #{number} tiene la label {held}: espera a una persona; "
                             "quítala para empezar.")
+    depends_on = deps.parse_depends(data.get("body"), number)
+    if depends_on:  # U4 (S4): a blocker that is not merged (or closed) stops the start
+        index = deps.by_issue(job_list)
+        index[number] = {"issue": number, "stage": "new", "depends_on": depends_on}
+        verdict = deps.check(index[number], index, _issue_closed())
+        if verdict is not None:
+            if verdict["action"] == "wait":
+                many = len(verdict["blockers"]) > 1
+                raise FlowError(f"#{number} depende de {deps._issues(verdict['blockers'])}, que "
+                                f"todavía no {'están mergeados' if many else 'está mergeado'}: "
+                                "no lo arranco.")
+            raise FlowError(f"#{number}: {verdict['reason']}")
     comments = github.filter_comments(data.get("comments"), github.login_of(data.get("author")),
                                       github.operator())
     title = data.get("title") or ""
@@ -530,7 +625,7 @@ def cmd_start(args, cfg, jobs: JobStore) -> int:
         line = baseline.warning(cfg, sha, result)
         if line:
             print(line, file=sys.stderr)
-    job = jobs.create(number, title, data.get("url"), cfg, labels=labels)
+    job = jobs.create(number, title, data.get("url"), cfg, labels=labels, depends_on=depends_on)
     issue.write_issue_md(jobs.job_dir(job["id"]), number, title, data.get("body"), comments,
                          allowed_authors={c["author"] for c in comments})
     if base is not None:
@@ -1562,17 +1657,26 @@ def register(subparsers) -> None:
                                           "de la pregunta de la Exploradora. Un job con "
                                           "BLOCKED-BY sale wait hasta que su bloqueante se "
                                           "mergee o se cierre, y hold si el bloqueante fue "
-                                          "rechazado o hay un ciclo. Antes de ofrecer jobs nuevos chequea la "
+                                          "rechazado o hay un ciclo. Lo mismo vale para un "
+                                          "issue sin job cuyo cuerpo dice «Depende de #n»: "
+                                          "sale wait sin crear el job ni ocupar cupo. "
+                                          "Con --plan muestra las tandas. Antes de ofrecer jobs nuevos chequea la "
                                           "base (gate.baseline): en rojo avisa por stderr, y con "
                                           "enforce los new salen hold.")
-    q.add_argument("--json", action="store_true", help="salida JSON (una lista de filas)")
+    q.add_argument("--json", action="store_true",
+                   help="salida JSON (una lista de filas; con --plan, un objeto con las tandas)")
+    q.add_argument("--plan", action="store_true",
+                   help="vista previa de solo lectura: las tandas (qué arranca ya y qué espera "
+                        "a qué) sin crear jobs ni escribir en GitHub")
     q.set_defaults(func=_guarded(cmd_queue))
 
     s = subparsers.add_parser("start", help="Crea el job de un issue de GitHub.",
                               description="Lee el issue con gh, crea el job e issue.md con los "
                                           "comentarios del autor y del operador, citados. "
                                           "Exige la label de la cola, rechaza las labels de "
-                                          "espera y respeta concurrency. Chequea la base antes (gate.baseline): "
+                                          "espera y respeta concurrency. Se niega (sale 2) "
+                                          "mientras un «Depende de #n» del cuerpo del issue no "
+                                          "esté mergeado o cerrado. Chequea la base antes (gate.baseline): "
                                           "en rojo avisa, y con enforce no crea el job (sale 2).")
     s.add_argument("issue", type=int, help="número del issue")
     s.set_defaults(func=_guarded(cmd_start))

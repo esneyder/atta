@@ -1083,7 +1083,7 @@ La misma tabla con todos los jobs y una línea de totales:
 
 ### 7.2 GitHub
 
-#### `queue [--json]`
+#### `queue [--json] [--plan]`
 
 Lista los issues abiertos con la label `atta` y qué hacer con cada uno, respetando `concurrency`:
 
@@ -1097,10 +1097,34 @@ new     #9     -                        -       sin job; hay cupo (1 de 3 corrie
 | Acción | Cuándo |
 |---|---|
 | `new` | Sin job y hay cupo |
-| `wait` | Sin job y sin cupo («sin cupo: 3 de 3 jobs corriendo.»); o su job está en `needs-info` y el autor todavía no respondió («espera la respuesta del autor del issue (needs-info).») o no hay cupo para retomarlo |
+| `wait` | Sin job y sin cupo («sin cupo: 3 de 3 jobs corriendo.»); sin job y con un «Depende de #n» en el cuerpo del issue cuyo bloqueador no está mergeado ni cerrado («espera a #3: todavía no está mergeado.»; no crea el job ni ocupa cupo, y el siguiente issue libre toma el cupo); o su job está en `needs-info` y el autor todavía no respondió («espera la respuesta del autor del issue (needs-info).») o no hay cupo para retomarlo |
 | `resume` | Tiene un job en curso; o su job está en `needs-info` y el autor comentó después de la pregunta de la Exploradora («el autor respondió (needs-info): toca atta refresh.»), lo que ocupa un cupo; o su job está en `awaiting-merge` («espera que mergees el PR #M: toca atta merge.»), sin ocupar cupo |
-| `hold` | Su job espera una decisión humana (`needs-human`), o no tiene job y el issue tiene una label de espera |
+| `hold` | Su job espera una decisión humana (`needs-human`), o no tiene job y el issue tiene una label de espera, o sus «Depende de #n» forman un ciclo o apuntan a un job rechazado («decide una persona») |
 | `skip` | Su job ya terminó (`merged` o `rejected`) |
+
+**Dependencias entre issues.** La plantilla del ticket termina con `## Dependencias` y líneas como
+`- Depende de #3` o `Depende de #3, #5` («Ninguna» si no hay). La espina lee «Depende de #n»
+(sin importar mayúsculas; uno o varios `#n`, separados por coma o «y»; solo de este repositorio)
+del cuerpo del issue, sin depender de que ningún modelo lo copie. Se suma al `BLOCKED-BY` de la
+Exploradora, no lo reemplaza. Un bloqueador está resuelto cuando su job está `merged` o su issue
+cerrado. El orden sigue siendo el número de issue (no hay prioridad aparte): puedes encolar todos
+los issues de una vez y la fábrica los toma en el orden correcto.
+
+`--plan` es una vista previa de solo lectura (no crea jobs ni escribe en GitHub): muestra las tandas
+antes de lanzar `atta work`.
+
+```text
+> atta queue --plan
+Tanda 1 (arranca ya): #1 Crear el CLI base
+Tanda 2 (después de #1): #2 Agregar exportación, #3 Agregar login
+Detenido: #4 dependencia circular (#4 → #5 → #4): decide una persona.
+En espera: #9 espera a #7 y #8: todavía no están mergeados.
+```
+
+La tanda 1 es lo que `atta queue` marcaría `new` ahora (respeta `concurrency` y los jobs en curso, que
+salen como «En curso: …»); cada tanda siguiente reúne lo que queda libre cuando se mergean sus
+bloqueadores. Con `--json` imprime un objeto con `waves`, `running`, `finished`, `waiting` y `held`.
+Sale `0`; `2` si `gh` falla.
 
 Sin issues: «No hay issues abiertos con la label atta.». `--json` imprime una lista de filas con
 `issue`, `title`, `job`, `stage`, `action` y `reason` (más `stalled` con `elapsed_s` y `limit_s` en
@@ -1120,6 +1144,7 @@ en 64 KB. Rechaza con `2` (sin crear nada) si:
 - el issue está cerrado;
 - no tiene la label `atta` («… Atta solo toma issues de la cola.»);
 - tiene `atta:needs-info` o `atta:needs-human` («… espera a una persona; quítala para empezar.»);
+- el cuerpo dice «Depende de #n» y ese issue no está mergeado ni cerrado («#9 depende de #7, que todavía no está mergeado: no lo arranco.»; un bloqueador rechazado da su motivo, «decide una persona»);
 - con `gate.baseline` en `enforce`, la base está en rojo o su chequeo sigue corriendo en otro proceso
   (sección 9, «La base antes de trabajar»).
 
