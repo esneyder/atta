@@ -74,6 +74,8 @@ class Script:
 class WorkBase(TempDirMixin, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        work._reset_closing()  # a forced exit under test calls kill_inflight
+        self.addCleanup(work._reset_closing)
         self.root = self.tmp / "proj"
         (self.root / "atta").mkdir(parents=True)
         self.jobs_dir = self.tmp / "jobs"
@@ -801,8 +803,9 @@ class ScriptedTests(WorkBase):
         self.assertIn(f"{JID} aviso Aviso: la base cambió", self.once(script))
 
     def test_atta_argv_runs_as_python_m_with_cwd_root_and_no_stdin(self):
-        done = mock.Mock(returncode=0, stdout="[]", stderr="")
-        with mock.patch.object(work.subprocess, "run", return_value=done) as run:
+        done = mock.Mock(returncode=0)
+        done.communicate.return_value = ("[]", "")
+        with mock.patch.object(work.subprocess, "Popen", return_value=done) as run:
             work.run_spine(self.root, self.jobs_dir, ["queue", "--json"], 5)
         (argv,), kw = run.call_args
         self.assertEqual(argv[:3], [sys.executable, "-m", "atta.spine.cli"])
@@ -810,14 +813,15 @@ class ScriptedTests(WorkBase):
                                     "queue", "--json"])
         self.assertEqual(kw["cwd"], str(self.root))
         self.assertIs(kw["stdin"], subprocess.DEVNULL)
-        self.assertEqual(kw["timeout"], 5)
+        done.communicate.assert_called_once_with(timeout=5)
         self.assertIn(str(REPO_ROOT), kw["env"]["PYTHONPATH"])
 
     def test_non_atta_argv_runs_as_given(self):
         self.make_job()
-        done = mock.Mock(returncode=0, stdout="", stderr="")
+        done = mock.Mock(returncode=0)
+        done.communicate.return_value = ("", "")
         run = self.run_action(["git", "status"])
-        with mock.patch.object(work.subprocess, "run", return_value=done) as sub:
+        with mock.patch.object(work.subprocess, "Popen", return_value=done) as sub:
             self.once(Script(next=[nxt(run), nxt(WAIT)]))
         (argv,), kw = sub.call_args
         self.assertEqual(argv, ["git", "status"])
@@ -1254,6 +1258,88 @@ class EndToEndTests(FlowBase):
         import signal
         self.stop_while_an_agent_runs(signal.SIGINT)
 
+    def start_conductor_with_slow_spine_step(self):
+        """A conductor (own session, like a shell job) whose `atta queue` is a 3 s fake step."""
+        fake = self.tmp / "fakepkg"
+        (fake / "atta" / "spine").mkdir(parents=True)
+        (fake / "atta" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "atta" / "spine" / "__init__.py").write_text("", encoding="utf-8")
+        self.marks = self.tmp / "marks"
+        self.marks.mkdir()
+        (fake / "atta" / "spine" / "cli.py").write_text(
+            "import os, sys, time\n"
+            f"m = {str(self.marks)!r}\n"
+            "open(m + '/pid', 'w').write(str(os.getpid()))\n"
+            "open(m + '/started', 'w').write('1')\n"
+            "time.sleep(3)\n"
+            "open(m + '/done', 'w').write('1')\n"
+            "print('[]')\n", encoding="utf-8")
+        driver = self.tmp / "driver.py"
+        driver.write_text(
+            f"import sys\nsys.path.insert(0, {str(REPO_ROOT)!r})\n"
+            "from atta.spine import cli, work\n"
+            f"work._PACKAGE_PARENT = {str(fake)!r}\n"
+            f"sys.exit(cli.main(['--project', {str(self.root)!r}, '--jobs-dir', "
+            f"{str(self.jobs_dir)!r}, 'work', '--interval', '10']))\n", encoding="utf-8")
+        proc = subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                start_new_session=True)
+        self.addCleanup(self.reap, proc)
+        deadline = time.monotonic() + 30
+        while not (self.marks / "started").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue((self.marks / "started").exists(), "the spine step never started")
+        return proc
+
+    def reap(self, proc):
+        import signal
+        for target in (proc.pid, self.child_pid()):
+            try:
+                os.killpg(target, signal.SIGKILL) if target else None
+            except OSError:
+                pass
+        if proc.poll() is None:
+            proc.kill()
+        proc.communicate()
+
+    def child_pid(self):
+        try:
+            return int((self.marks / "pid").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
+    def test_terminal_ctrl_c_lets_the_spine_step_finish(self):  # S3.1
+        import signal
+        proc = self.start_conductor_with_slow_spine_step()
+        os.killpg(proc.pid, signal.SIGINT)  # what the terminal does: the whole foreground group
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, out + err)
+        self.assertTrue((self.marks / "done").exists(), "the spine step was killed by Ctrl+C")
+        self.assertIn("conductor detenido", out)
+
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
+    def test_second_signal_exits_at_once_and_kills_the_spine_child(self):  # S3.2
+        import signal
+        proc = self.start_conductor_with_slow_spine_step()
+        child = self.child_pid()
+        os.killpg(proc.pid, signal.SIGINT)
+        time.sleep(0.5)
+        sent = time.monotonic()
+        os.killpg(proc.pid, signal.SIGINT)
+        out, err = proc.communicate(timeout=30)
+        self.assertLess(time.monotonic() - sent, 2.0, out + err)
+        self.assertFalse((self.marks / "done").exists())
+        deadline = time.monotonic() + 5
+        alive = True
+        while alive and time.monotonic() < deadline:
+            try:
+                os.kill(child, 0)
+                time.sleep(0.05)
+            except OSError:
+                alive = False
+        self.assertFalse(alive, "the spine child was left orphaned")
+
     def test_new_issue_goes_through_intake_to_spec_in_one_pass(self):  # S1, S2
         intake = ("DECISION: ACCEPT\nRISK: low\nSURFACES: none\n\n## Summary\n\nAgregar CSV.\n")
         self.plan.write_text(json.dumps({"agents": {
@@ -1292,6 +1378,127 @@ class EndToEndTests(FlowBase):
         self.assertEqual(self.store.list_ids(), [FLOW_JID])
         self.assertEqual(self.job(FLOW_JID)["stage"], "intake")
         self.assertTrue(before)
+
+
+class SpineChildIsolationTests(WorkBase):  # U10 S3: Ctrl+C no mata el paso de la espina
+    def run_with_popen(self, windows):
+        with mock.patch.object(runner, "_is_windows", return_value=windows), \
+                mock.patch.object(work.subprocess, "Popen") as popen:
+            popen.return_value.communicate.return_value = ("[]", "")
+            popen.return_value.returncode = 0
+            proc = work.run_spine(self.root, self.jobs_dir, ["queue", "--json"], 5)
+        return proc, popen.call_args.kwargs
+
+    def test_spine_child_gets_its_own_session_on_posix(self):  # S3.1
+        proc, kw = self.run_with_popen(False)
+        self.assertEqual((proc.code, proc.out), (0, "[]"))
+        self.assertIs(kw["start_new_session"], True)
+        self.assertNotIn("creationflags", kw)
+
+    def test_spine_child_gets_a_new_process_group_on_windows(self):  # S3.1
+        _, kw = self.run_with_popen(True)
+        self.assertEqual(kw["creationflags"], 0x200)
+        self.assertNotIn("start_new_session", kw)
+
+    def test_timeout_kills_the_whole_child_tree(self):  # S3.2 (timeout)
+        proc = mock.Mock(pid=4242, returncode=None)
+        proc.communicate.side_effect = [subprocess.TimeoutExpired("x", 1), ("", "")]
+        with mock.patch.object(work.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(runner, "_kill") as kill:
+            got = work._run(["atta", "gate"], self.root, timeout=1)
+        kill.assert_called_once_with(proc)
+        self.assertIsNone(got.code)
+        self.assertIn("no terminó en 1 s", got.err)
+
+    def test_forced_exit_kills_the_inflight_child(self):  # S3.2
+        proc = mock.Mock(pid=4242, returncode=None)
+        proc.communicate.side_effect = [KeyboardInterrupt(), ("", "")]
+        with mock.patch.object(work.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(runner, "_kill") as kill:
+            with self.assertRaises(KeyboardInterrupt):
+                work._run(["atta", "gate"], self.root)
+        kill.assert_called_once_with(proc)
+
+    SLEEPER = [sys.executable, "-c", "import time; time.sleep(30)"]
+
+    def test_kill_inflight_during_spawn_window_kills_the_child(self):  # S3.2
+        real = subprocess.Popen
+        spawned = []
+
+        def slow_popen(*a, **kw):
+            proc = real(*a, **kw)
+            spawned.append(proc)
+            time.sleep(0.6)  # spawned, not yet registered
+            return proc
+
+        result = []
+        with mock.patch.object(work.subprocess, "Popen", side_effect=slow_popen):
+            t = threading.Thread(target=lambda: result.append(
+                work._run(self.SLEEPER, self.root, timeout=20)))
+            t.start()
+            while not spawned:
+                time.sleep(0.02)
+            work.kill_inflight()
+            t.join(15)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(len(spawned), 1)
+        self.assertIsNotNone(spawned[0].poll())
+        self.assertNotEqual(result[0].code, 0)
+        self.assertEqual(work._INFLIGHT, set())
+
+    def test_run_after_kill_inflight_does_not_spawn(self):  # S3.2
+        work.kill_inflight()
+        with mock.patch.object(work.subprocess, "Popen") as popen:
+            got = work._run(["atta", "gate"], self.root)
+        popen.assert_not_called()
+        self.assertIsNone(got.code)
+        self.assertIn("se está deteniendo", got.err)
+
+    @unittest.skipIf(os.name == "nt", "POSIX sessions")
+    def test_kill_inflight_stops_children_of_every_thread(self):  # S3.2
+        procs, lock = [], threading.Lock()
+        real = subprocess.Popen
+
+        def tracking(*a, **kw):
+            p = real(*a, **kw)
+            with lock:
+                procs.append(p)
+            return p
+
+        with mock.patch.object(work.subprocess, "Popen", side_effect=tracking):
+            threads = [threading.Thread(target=work._run, args=(self.SLEEPER, self.root, None, 30))
+                       for _ in range(4)]
+            for t in threads:
+                t.start()
+            deadline = time.time() + 10
+            while time.time() < deadline and len(work._INFLIGHT) < 4:
+                time.sleep(0.02)
+            self.assertEqual(len(work._INFLIGHT), 4)
+            work.kill_inflight()
+            for t in threads:
+                t.join(15)
+        self.assertFalse(any(t.is_alive() for t in threads))
+        self.assertTrue(all(p.poll() is not None for p in procs))
+        self.assertEqual(work._INFLIGHT, set())
+
+    @unittest.skipIf(os.name == "nt", "POSIX sessions")
+    def test_timeout_kills_a_grandchild(self):  # S3.2 (timeout)
+        pidfile = Path(self.tmp) / "gc.pid"
+        code = ("import subprocess,sys,time;"
+                "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)']);"
+                f"open({str(pidfile)!r},'w').write(str(p.pid));time.sleep(30)")
+        got = work._run([sys.executable, "-c", code], self.root, timeout=2)
+        self.assertIsNone(got.code)
+        pid = int(pidfile.read_text())
+        deadline = time.time() + 5
+        alive = True
+        while alive and time.time() < deadline:
+            try:
+                os.kill(pid, 0)
+                time.sleep(0.1)
+            except ProcessLookupError:
+                alive = False
+        self.assertFalse(alive, "grandchild survived the timeout")
 
 
 if __name__ == "__main__":

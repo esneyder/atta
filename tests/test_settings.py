@@ -16,9 +16,9 @@ from atta.spine.settings_registry import Setting
 
 KEYS = ("integration_branch", "forbidden_branches", "branch_prefix", "max_rounds",
         "max_total_rounds", "concurrency", "merge_method", "labels.queue", "labels.needs_info",
-        "labels.needs_human", "labels.needs_review", "labels.ratchet", "protected_paths",
+        "labels.needs_human", "labels.needs_review", "labels.ratchet", "labels.bug", "protected_paths",
         "delivery.auto_merge_up_to", "scope.enforce", "scope.max_files",
-        "gate.baseline", "guard.deny_commands", "prices_usd_per_mtok", "routing", "risk_rules", "models",
+        "gate.baseline", "gate.bugfix_red", "guard.deny_commands", "prices_usd_per_mtok", "routing", "risk_rules", "models",
         "profile")
 NOT_KEY = "La clave «foo» no existe; mira las claves con `atta settings`."
 FLAG = Setting("experimental.flag", "bool", False, "Bandera de prueba.")
@@ -161,6 +161,27 @@ class SetTest(SettingsBase):
                              value + "\n")
         self.ok("settings", "reset", "delivery.auto_merge_up_to")
         self.assertEqual(self.ok("settings", "get", "delivery.auto_merge_up_to"), "high\n")
+
+    def test_bugfix_red_keys_defaults_get_set_reset_and_invalid(self):
+        by = {s.key: s for s in settings_registry.SETTINGS}
+        self.assertEqual((by["labels.bug"].default, by["labels.bug"].type), ("bug", "str"))
+        self.assertEqual((by["gate.bugfix_red"].default, by["gate.bugfix_red"].choices),
+                         ("off", ("off", "enforce")))
+        self.assertIn("labels.bug", self.ok("settings"))
+        self.assertIn("gate.bugfix_red", self.ok("settings"))
+        self.assertEqual(self.ok("settings", "get", "gate.bugfix_red"), "off\n")
+        self.ok("settings", "set", "gate.bugfix_red", "enforce")
+        self.assertEqual(self.stored()["gate"]["bugfix_red"], "enforce")
+        self.ok("settings", "set", "labels.bug", "defecto")
+        self.assertEqual(self.stored()["labels"]["bug"], "defecto")
+        code, _, err = self.atta("settings", "set", "gate.bugfix_red", "warn")
+        self.assertEqual(code, 2)
+        self.assertIn("gate.bugfix_red", err)
+        self.assertEqual(self.stored()["gate"]["bugfix_red"], "enforce")
+        self.ok("settings", "reset", "gate.bugfix_red")
+        self.ok("settings", "reset", "labels.bug")
+        self.assertEqual(self.ok("settings", "get", "gate.bugfix_red"), "off\n")
+        self.assertEqual(self.ok("settings", "get", "labels.bug"), "bug\n")
 
     def test_needs_review_label_get_and_set(self):
         self.assertEqual(self.ok("settings", "get", "labels.needs_review"),

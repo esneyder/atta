@@ -530,7 +530,7 @@ def cmd_start(args, cfg, jobs: JobStore) -> int:
         line = baseline.warning(cfg, sha, result)
         if line:
             print(line, file=sys.stderr)
-    job = jobs.create(number, title, data.get("url"), cfg)
+    job = jobs.create(number, title, data.get("url"), cfg, labels=labels)
     issue.write_issue_md(jobs.job_dir(job["id"]), number, title, data.get("body"), comments,
                          allowed_authors={c["author"] for c in comments})
     if base is not None:
