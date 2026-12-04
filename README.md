@@ -870,8 +870,12 @@ Guía copia tal cual), lo que queda fuera de alcance y las dependencias.
 - Nunca crea el issue sin mostrarte el borrador y recibir un sí explícito, y **nunca lo encola
   por su cuenta**: la label `atta` (o `labels.queue`) solo la pone si se lo pides, porque ese gesto
   es el que autoriza a la fábrica a trabajar y gastar.
-- Si el pedido no cabe en un PR chico, propone dividirlo en varios issues enlazados con
-  `Depende de #n`.
+- Si el pedido no cabe en un PR chico, o el proyecto está vacío, entra en **modo plan**: ordena los
+  PRs en tandas (en un proyecto vacío, primero un PR de base con esqueleto y tests), te muestra el
+  plan y los borradores, y crea los issues en ese orden, los bloqueadores primero, enlazados con
+  `Depende de #n`. Puedes encolarlos todos de una vez: la espina lee esa línea y no arranca un issue
+  hasta que sus dependencias se fusionen (ver `atta queue --plan`). No hay campo de prioridad: el
+  orden lo dan las dependencias y luego el número de issue.
 
 
 ---
