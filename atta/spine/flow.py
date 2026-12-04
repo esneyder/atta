@@ -90,7 +90,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import baseline, branches, config, deps, fresh, gate, github, intake, issue, machine, memory, project, stall, voice
+from . import baseline, branches, config, deps, feedback, fresh, gate, github, intake, issue, machine, memory, project, stall, voice
 from .board import summary as artifact_summary
 from .github import GhError
 from .ids import InvalidId, job_id as make_job_id
@@ -600,6 +600,42 @@ def _refresh_main_checkout(args, cfg, jobs: JobStore) -> None:
         print(f"Aviso: {result['message']}", file=sys.stderr)
 
 
+def _apply_operator_answers(jobs: JobStore, job_list: list[dict], issue_data=None,
+                            stream=None) -> None:
+    """S5: a needs-human job whose issue or PR has a new comment of the operator is answered
+    like `atta feedback` (feedback.submit_comment). Bounded: only needs-human jobs read comments
+    (`issue_data` is an issue already read, for `atta refresh`); `gh api user` once; if the
+    operator is unknown nothing is applied. Notes go to `stream` (stderr, so `queue --json` stays
+    clean; `refresh` passes stdout); failures only warn."""
+    stream = stream or sys.stderr
+    waiting = [j for j in job_list if j["stage"] == "needs-human"]
+    if not waiting:
+        return
+    try:
+        login = github.operator()
+    except GhError as exc:
+        print(f"Aviso: no sé quién opera Atta, no leo comentarios de needs-human: {exc}",
+              file=stream)
+        return
+    for job in waiting:
+        jid = job["id"]
+        try:
+            data = issue_data if issue_data is not None else github.view_issue(job["issue"])
+            found = [("issue", job["issue"], c) for c in data.get("comments") or ()]
+            if job.get("pr"):
+                found += [("PR", job["pr"], c) for c in github.pr_comments(job["pr"])]
+            pick = feedback.operator_answer(jobs.job_dir(jid), login, [c for _, _, c in found])
+            if pick is None:
+                continue
+            where = next((k, n) for k, n, c in found if c is pick)
+            path, _, _ = feedback.submit_comment(jobs, jid, pick)
+        except (GhError, feedback.NotWaiting, machine.Refused, StoreError, LockTimeout) as exc:
+            print(f"Aviso: no apliqué el comentario del operador a {jid}: {exc}", file=stream)
+            continue
+        print(f"Aviso: tu comentario en el {where[0]} #{where[1]} es la respuesta de {jid}: "
+              f"guardado en {path.name}; el job vuelve a build.", file=stream)
+
+
 def cmd_queue(args, cfg, jobs: JobStore) -> int:
     if not args.plan:
         _refuse_beside_conductor(jobs)
@@ -618,6 +654,9 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
     issues = github.list_issues(label)
     closed = _issue_closed(i["number"] for i in issues)
     job_list = _all_jobs(jobs)
+    if not args.plan:  # S5: answers to needs-human jobs written as comments
+        _apply_operator_answers(jobs, job_list)
+        job_list = _all_jobs(jobs)
     rows = plan_queue(issues, job_list, cfg, answered, closed)
     if args.plan:  # U4 (S5): read-only preview, no stall marks, no base check, no writes
         if args.json:
@@ -850,6 +889,8 @@ def cmd_refresh(args, cfg, jobs: JobStore) -> int:
     with job_lock(job_dir):
         _write_issue_md_atomic(job_dir, text)
     print(f"issue.md de {jid} actualizado desde el issue #{number}.")
+    if job["stage"] == "needs-human":
+        _apply_operator_answers(jobs, [job], data, sys.stdout)
     if job["stage"] == "needs-info":
         machine.check(job, "intake")
         held = cfg["labels"]["needs_info"]
@@ -1132,7 +1173,8 @@ def _escalate(jobs: JobStore, job: dict, reason: str, code: int, cfg: dict) -> i
     _retire_decision(jobs.job_dir(jid))
     machine.advance(jobs, jid, "needs-human")
     try:
-        github.comment("pr", job["pr"], github.sign("reina", voice.reina_escalates(reason)))
+        github.comment("pr", job["pr"], github.sign("reina", voice.reina_escalates(reason) + "\n\n"
+                                                    + voice.needs_human_reply()))
     except GhError as exc:
         _err(f"Aviso: no se pudo comentar en el PR #{job['pr']}: {exc}")
     try:

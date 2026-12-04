@@ -112,6 +112,13 @@ def view_issue(number: int) -> dict:
     return data
 
 
+def pr_comments(ref) -> list[dict]:
+    """The comments of a PR (conversation tab; review comments on diff lines are not read)."""
+    data = run_json(["pr", "view", str(ref), "--json", "comments"])
+    rows = data.get("comments") if isinstance(data, dict) else None
+    return [c for c in rows or [] if isinstance(c, dict)]
+
+
 def find_pr(head: str) -> dict | None:
     """The open PR whose head is `head`, or None."""
     rows = run_json(["pr", "list", "--head", head, "--state", "open", "--json", PR_FIELDS])

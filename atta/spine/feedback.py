@@ -17,19 +17,23 @@ calls never share a `k`; the second one then finds the job already in `build` an
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
 
-from . import machine
+from . import events, github, machine
 from .ids import sanitize_id
 from .lock import job_lock
+from .timeutil import from_iso
 
 OK, REFUSED = 0, 2
 TARGET = "build"
 # Per-job lock dir that serialises whole submissions (see `submit`).
 GATE_DIR = ".feedback"
 ACCEPTS = ("needs-human",)
+# Ids of the issue/PR comments already applied as feedback (S5), so none is applied twice.
+COMMENTS_FILE = "human-comments.json"
 _FILE = re.compile(r"feedback-([0-9]+)\.md\Z")
 
 _INSTEAD = {
@@ -120,6 +124,64 @@ def submit(jobs, jid: str, text: str) -> tuple[Path, str, dict]:
             path.unlink(missing_ok=True)
             raise
     return path, stage, new
+
+
+def escalated_at(job_dir: Path):
+    """When the job last entered needs-human (its last transition event), or None."""
+    stamps = [e.get("ts") for e in events.read_events(job_dir) if e.get("to") == "needs-human"]
+    try:
+        return from_iso(stamps[-1]) if stamps and stamps[-1] else None
+    except (TypeError, ValueError):
+        return None
+
+
+def consumed_comments(job_dir: Path) -> list[str]:
+    try:
+        data = json.loads((job_dir / COMMENTS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [str(i) for i in data] if isinstance(data, list) else []
+
+
+def operator_answer(job_dir: Path, operator_login: str | None, comments) -> dict | None:
+    """S5: the oldest comment that counts as the operator's answer to a needs-human job, or None.
+
+    It counts only when its API author login is the operator's (case-insensitive; no operator
+    login, no answer), it was created after the escalation, it carries no Atta marker, it has an
+    id not yet consumed and a non-empty body. The claimed identity is never read from the body."""
+    since = escalated_at(job_dir)
+    if not operator_login or since is None:
+        return None
+    seen = set(consumed_comments(job_dir))
+    found = []
+    for c in comments or ():
+        if not isinstance(c, dict):
+            continue
+        login = github.login_of(c.get("author"))
+        body = c.get("body")
+        cid = c.get("id")
+        if (not login or login.casefold() != operator_login.casefold() or not cid
+                or str(cid) in seen or not isinstance(body, str) or not body.strip()
+                or github.MARKER in body):
+            continue
+        try:
+            created = from_iso(c.get("createdAt"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if created > since:
+            found.append((created, c))
+    return min(found, key=lambda pair: pair[0])[1] if found else None
+
+
+def submit_comment(jobs, jid: str, comment: dict) -> tuple[Path, str, dict]:
+    """Apply an operator comment exactly like `atta feedback <jid> "<body>"` (`submit`), then
+    record its id. Same errors as `submit`."""
+    done = submit(jobs, jid, comment["body"])
+    job_dir = jobs.job_dir(jid)
+    with job_lock(job_dir):
+        ids = consumed_comments(job_dir) + [str(comment["id"])]
+        (job_dir / COMMENTS_FILE).write_text(json.dumps(ids), encoding="utf-8", newline="\n")
+    return done
 
 
 def _waiting(job, jid) -> str:
