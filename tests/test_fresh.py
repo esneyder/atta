@@ -128,6 +128,79 @@ class RefreshTests(FreshBase):
         git(self.root, "remote", "remove", "origin")
         self.assertEqual(self.refresh()["kind"], "skip")
 
+    def test_autostash_config_does_not_stash_or_conflict(self):  # B1, S2
+        git(self.root, "config", "merge.autoStash", "true")
+        before = self.head()
+        self.push_to_develop("src/app.py", "print('remoto')\n")
+        write(self.root / "src" / "app.py", "print('local')\n")
+        got = self.refresh()
+        self.assertEqual((got["ok"], got["kind"]), (False, "dirty"))
+        self.assertEqual(self.head(), before)
+        self.assertEqual((self.root / "src" / "app.py").read_text(encoding="utf-8"),
+                         "print('local')\n")
+        self.assertEqual(git(self.root, "stash", "list"), "")
+
+    def test_untracked_file_in_the_way_is_refused_and_named(self):  # S2
+        before = self.head()
+        self.push_to_develop("src/nuevo.py", "x = 1\n")
+        write(self.root / "src" / "nuevo.py", "mio\n")
+        got = self.refresh()
+        self.assertEqual((got["ok"], got["kind"]), (False, "dirty"))
+        self.assertIn("src/nuevo.py", got["message"])
+        self.assertEqual(self.head(), before)
+        self.assertEqual((self.root / "src" / "nuevo.py").read_text(encoding="utf-8"), "mio\n")
+
+    def test_staged_overlapping_change_is_refused_untouched(self):  # S2
+        before = self.head()
+        self.push_to_develop("src/app.py", "print('remoto')\n")
+        write(self.root / "src" / "app.py", "print('staged')\n")
+        git(self.root, "add", "src/app.py")
+        got = self.refresh()
+        self.assertEqual((got["ok"], got["kind"]), (False, "dirty"))
+        self.assertEqual(self.head(), before)
+        self.assertEqual(git(self.root, "diff", "--cached", "--name-only"), "src/app.py")
+        self.assertEqual((self.root / "src" / "app.py").read_text(encoding="utf-8"),
+                         "print('staged')\n")
+
+    def test_merge_in_progress_is_left_alone(self):  # S2
+        git(self.root, "switch", "-q", "-c", "lado")
+        write(self.root / "src" / "lado.py", "l = 1\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "lado")
+        git(self.root, "switch", "-q", "develop")
+        write(self.root / "src" / "main.py", "m = 1\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "main")
+        git(self.root, "merge", "--no-ff", "--no-commit", "lado")
+        self.push_to_develop("src/nuevo.py", "x = 1\n")
+        merge_head = git(self.root, "rev-parse", "MERGE_HEAD")
+        got = self.refresh()
+        self.assertFalse(got["ok"])
+        self.assertEqual(git(self.root, "rev-parse", "MERGE_HEAD"), merge_head)
+
+    def test_git_runs_with_c_locale(self):  # A3
+        seen = []
+        real = subprocess.run
+
+        def spy(argv, *a, **kw):
+            if "merge" in argv or "fetch" in argv:  # the commands whose text is parsed
+                seen.append(kw.get("env") or {})
+            return real(argv, *a, **kw)
+
+        self.push_to_develop("src/nuevo.py", "x = 1\n")
+        with mock.patch.object(subprocess, "run", side_effect=spy):
+            self.refresh()
+        self.assertTrue(seen)
+        for env in seen:
+            self.assertEqual((env.get("LC_ALL"), env.get("LANG")), ("C", "C"))
+
+    def test_fetch_failure_message_uses_the_fatal_line(self):  # A7
+        git(self.root, "remote", "set-url", "origin", str(self.tmp / "no-existe.git"))
+        got = self.refresh()
+        self.assertEqual((got["ok"], got["kind"]), (False, "fetch"))
+        self.assertIn("fatal:", got["message"])
+        self.assertNotIn("(and the repository exists.)", got["message"])
+
     def test_never_forces_resets_or_stashes(self):
         calls = []
         real = subprocess.run
@@ -239,6 +312,27 @@ class NextWaitTests(FreshBase):
         self.assertEqual(self.next_action()["action"], "wait")
         git(self.root, "merge", "-q", "--ff-only", "origin/develop")
         self.assertEqual(self.next_action()["action"], "spawn")
+
+    def test_fetch_record_ignored_after_manual_fix(self):  # B2
+        self.make_job()
+        self.push_to_develop("src/nuevo.py", "x = 1\n")
+        with mock.patch.object(baseline, "fetch_origin", return_value="sin red"):
+            fresh.record(self.store.root, self.refresh())
+        self.assertEqual(self.next_action()["action"], "wait")
+        git(self.root, "fetch", "-q", "origin")
+        git(self.root, "merge", "-q", "--ff-only", "origin/develop")
+        self.assertEqual(self.next_action()["action"], "spawn")
+
+    def test_dirty_record_ignored_after_switching_branch(self):  # A1
+        self.make_job()
+        self.push_to_develop("src/app.py", "print('remoto')\n")
+        write(self.root / "src" / "app.py", "print('local')\n")
+        fresh.record(self.store.root, self.refresh())
+        git(self.root, "stash", "-q")
+        git(self.root, "switch", "-q", "-c", "otra")
+        got = self.next_action()
+        self.assertEqual(got["action"], "wait")
+        self.assertIn("«otra»", got["reason"])
 
     def test_build_is_unaffected_by_a_stale_checkout(self):  # S3
         jid = self.make_job()

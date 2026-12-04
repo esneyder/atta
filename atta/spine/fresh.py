@@ -38,7 +38,7 @@ ROOT_READERS = ("atta-exploradora", "atta-guia", "atta-vigia")   # agents that r
 
 
 def _git(root, *args: str):
-    env = dict(gate._git_env(), GIT_TERMINAL_PROMPT="0")
+    env = dict(gate._git_env(), GIT_TERMINAL_PROMPT="0", LC_ALL="C", LANG="C")
     try:
         return subprocess.run(["git", "--no-replace-objects", "-C", str(root), *args],
                               capture_output=True, stdin=subprocess.DEVNULL, env=env,
@@ -87,7 +87,20 @@ def _refused_files(stderr: str) -> list[str]:
     return [ln.strip() for ln in stderr.splitlines() if ln[:1] in ("\t", " ") and ln.strip()]
 
 
+def _branch(root) -> str:
+    proc = _git(root, "symbolic-ref", "--short", "-q", "HEAD")
+    return _out(proc) if proc is not None and proc.returncode == 0 else ""
+
+
 def refresh_main(root, cfg) -> dict:
+    """`_refresh` plus the HEAD and branch at record time (`at_head`, `at_branch`): a record
+    only speaks for the checkout state it was made in."""
+    result = _refresh(root, cfg)
+    result["at_head"], result["at_branch"] = _head(root), _branch(root)
+    return result
+
+
+def _refresh(root, cfg) -> dict:
     """Fetch and fast-forward the main checkout; the result dict (`ok`, `kind`, `message`, and
     `from`/`to` when it moved). Network only through `baseline.fetch_origin`."""
     branch = cfg["integration_branch"]
@@ -110,7 +123,7 @@ def refresh_main(root, cfg) -> dict:
     if head == target:
         return _result(True, "same")
     if _is_ancestor(root, head, target):
-        proc = _git(root, "merge", "--ff-only", "--quiet", remote)
+        proc = _git(root, "merge", "--ff-only", "--no-autostash", "--quiet", remote)
         if proc is not None and proc.returncode == 0:
             now = _head(root)
             return _result(True, "updated", (
@@ -179,6 +192,9 @@ def read_record(jobs_root) -> dict | None:
 def wait_reason(root, cfg, jobs_root) -> str | None:
     """The reason a stage that reads the main checkout must wait, else None. No network."""
     rec = read_record(jobs_root) or {}
+    if ("at_head" in rec and rec["at_head"] != _head(root)) or (
+            "at_branch" in rec and rec["at_branch"] != _branch(root)):
+        rec = {}  # the checkout changed since the record (a fix, another branch): it is stale
     local = local_problem(root, cfg)
     if local:
         return rec["message"] if rec.get("kind") == "dirty" and rec.get("message") else local
