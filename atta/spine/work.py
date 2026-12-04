@@ -51,7 +51,9 @@ small JSON written each pass: the per-job outcome (`summary`), the reason of eve
 Stopping: SIGINT/SIGTERM (POSIX) only set a flag; workers finish their current step (the `then`
 of a `run` included), start no new `atta next`, and the main thread waits on per-worker Events
 (never `join`: CPython <= 3.12 loses a live thread when a signal lands in it), then writes the
-status. A second signal exits at once. On Windows Ctrl+C is caught around the wait the same way.
+status. A second signal exits at once: spine children run in their own session (a terminal's Ctrl+C does
+not reach them), so the forced exit calls `kill_inflight`, which kills their trees and refuses any
+new spawn. On Windows Ctrl+C is caught around the wait the same way.
 `/atta run` is kept out (S5): `atta queue`/`atta start` refuse while this lock is held, except for
 the conductor's own children (`ATTA_CONDUCTOR` = its pid) or while paused with no pass in flight.
 There is no cost cap (S6); the cost `claude -p` reports for each run is added to the job's
@@ -106,12 +108,23 @@ class Proc:
 
 _INFLIGHT: set = set()          # spine children launched by this process (any thread)
 _INFLIGHT_LOCK = threading.Lock()
+_CLOSING = False                # set by kill_inflight: nothing new may be spawned or survive
+
+
+def _reset_closing() -> None:
+    """A new conductor run starts open; in production the process exits after kill_inflight."""
+    global _CLOSING
+    with _INFLIGHT_LOCK:
+        _CLOSING = False
 
 
 def kill_inflight() -> None:
-    """Kill the process tree of every spine child still running. They live in their own session,
-    so a terminal's Ctrl+C no longer reaches them: a forced exit must stop them itself."""
+    """Kill the process tree of every spine child still running and refuse any new one. They live
+    in their own session, so a terminal's Ctrl+C no longer reaches them: a forced exit must stop
+    them itself."""
+    global _CLOSING
     with _INFLIGHT_LOCK:
+        _CLOSING = True
         procs = list(_INFLIGHT)
     for proc in procs:
         runner._kill(proc)
@@ -119,6 +132,8 @@ def kill_inflight() -> None:
 
 def _run(argv, cwd, env=None, timeout=SPINE_TIMEOUT_S) -> Proc:
     """Run `argv` in its own session/process group (U10): the first Ctrl+C lets it finish."""
+    if _CLOSING:
+        return Proc(None, "", "el conductor se está deteniendo")
     try:
         proc = subprocess.Popen(argv, cwd=str(cwd), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -128,7 +143,10 @@ def _run(argv, cwd, env=None, timeout=SPINE_TIMEOUT_S) -> Proc:
         return Proc(None, "", f"No se pudo ejecutar {argv[0]}: {exc}.")
     with _INFLIGHT_LOCK:
         _INFLIGHT.add(proc)
+        closing = _CLOSING
     try:
+        if closing:  # kill_inflight ran between the spawn and the registration
+            runner._kill(proc)
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -715,6 +733,7 @@ def cmd_work(args, cfg, jobs) -> int:
 
 
 def _serve(args, jobs, work) -> int:
+    _reset_closing()  # a new serve is a new lifecycle (tests run several in one process)
     started = to_iso(utcnow())
     _write_json(work / HOLDER_FILE, {"pid": os.getpid(), "host": socket.gethostname(),
                                      "since": started})

@@ -74,6 +74,8 @@ class Script:
 class WorkBase(TempDirMixin, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        work._reset_closing()  # a forced exit under test calls kill_inflight
+        self.addCleanup(work._reset_closing)
         self.root = self.tmp / "proj"
         (self.root / "atta").mkdir(parents=True)
         self.jobs_dir = self.tmp / "jobs"
@@ -1398,7 +1400,7 @@ class SpineChildIsolationTests(WorkBase):  # U10 S3: Ctrl+C no mata el paso de l
         self.assertEqual(kw["creationflags"], 0x200)
         self.assertNotIn("start_new_session", kw)
 
-    def test_timeout_kills_the_whole_child_tree(self):  # S3.3
+    def test_timeout_kills_the_whole_child_tree(self):  # S3.2 (timeout)
         proc = mock.Mock(pid=4242, returncode=None)
         proc.communicate.side_effect = [subprocess.TimeoutExpired("x", 1), ("", "")]
         with mock.patch.object(work.subprocess, "Popen", return_value=proc), \
@@ -1416,6 +1418,87 @@ class SpineChildIsolationTests(WorkBase):  # U10 S3: Ctrl+C no mata el paso de l
             with self.assertRaises(KeyboardInterrupt):
                 work._run(["atta", "gate"], self.root)
         kill.assert_called_once_with(proc)
+
+    SLEEPER = [sys.executable, "-c", "import time; time.sleep(30)"]
+
+    def test_kill_inflight_during_spawn_window_kills_the_child(self):  # S3.2
+        real = subprocess.Popen
+        spawned = []
+
+        def slow_popen(*a, **kw):
+            proc = real(*a, **kw)
+            spawned.append(proc)
+            time.sleep(0.6)  # spawned, not yet registered
+            return proc
+
+        result = []
+        with mock.patch.object(work.subprocess, "Popen", side_effect=slow_popen):
+            t = threading.Thread(target=lambda: result.append(
+                work._run(self.SLEEPER, self.root, timeout=20)))
+            t.start()
+            while not spawned:
+                time.sleep(0.02)
+            work.kill_inflight()
+            t.join(15)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(len(spawned), 1)
+        self.assertIsNotNone(spawned[0].poll())
+        self.assertNotEqual(result[0].code, 0)
+        self.assertEqual(work._INFLIGHT, set())
+
+    def test_run_after_kill_inflight_does_not_spawn(self):  # S3.2
+        work.kill_inflight()
+        with mock.patch.object(work.subprocess, "Popen") as popen:
+            got = work._run(["atta", "gate"], self.root)
+        popen.assert_not_called()
+        self.assertIsNone(got.code)
+        self.assertIn("se está deteniendo", got.err)
+
+    @unittest.skipIf(os.name == "nt", "POSIX sessions")
+    def test_kill_inflight_stops_children_of_every_thread(self):  # S3.2
+        procs, lock = [], threading.Lock()
+        real = subprocess.Popen
+
+        def tracking(*a, **kw):
+            p = real(*a, **kw)
+            with lock:
+                procs.append(p)
+            return p
+
+        with mock.patch.object(work.subprocess, "Popen", side_effect=tracking):
+            threads = [threading.Thread(target=work._run, args=(self.SLEEPER, self.root, None, 30))
+                       for _ in range(4)]
+            for t in threads:
+                t.start()
+            deadline = time.time() + 10
+            while time.time() < deadline and len(work._INFLIGHT) < 4:
+                time.sleep(0.02)
+            self.assertEqual(len(work._INFLIGHT), 4)
+            work.kill_inflight()
+            for t in threads:
+                t.join(15)
+        self.assertFalse(any(t.is_alive() for t in threads))
+        self.assertTrue(all(p.poll() is not None for p in procs))
+        self.assertEqual(work._INFLIGHT, set())
+
+    @unittest.skipIf(os.name == "nt", "POSIX sessions")
+    def test_timeout_kills_a_grandchild(self):  # S3.2 (timeout)
+        pidfile = Path(self.tmp) / "gc.pid"
+        code = ("import subprocess,sys,time;"
+                "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)']);"
+                f"open({str(pidfile)!r},'w').write(str(p.pid));time.sleep(30)")
+        got = work._run([sys.executable, "-c", code], self.root, timeout=2)
+        self.assertIsNone(got.code)
+        pid = int(pidfile.read_text())
+        deadline = time.time() + 5
+        alive = True
+        while alive and time.time() < deadline:
+            try:
+                os.kill(pid, 0)
+                time.sleep(0.1)
+            except ProcessLookupError:
+                alive = False
+        self.assertFalse(alive, "grandchild survived the timeout")
 
 
 if __name__ == "__main__":
