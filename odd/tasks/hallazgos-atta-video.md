@@ -18,13 +18,13 @@ Reporte del usuario tras una sesión en atta-video (L1). Rama: `feat/hallazgos-a
 
 | ID | Specs | Tarea | Estado | Commit |
 |---|---|---|---|---|
-| T1 | S1-S3, S8 | Filtro y baseline: artefactos de los checks, árbol limpio tras el baseline, reintento de fallas de config al cambiar checks.json. Risk: item 3 (Filtro compartido) → verify | pendiente | — |
-| T2 | S4, S8 | Responder con el conductor corriendo: feedback/advance sobre jobs que esperan a una persona, bajo el candado del job; mensaje. Risk: item 4 (concurrencia) → verify | pendiente | — |
-| T3 | S6, S8 | `atta reopen <issue>`. Risk: item 1 (mueve datos del job: archivar, no borrar) → verify | pendiente | — |
-| T4 | S5, S8 | needs-human por comentario del operador (issue o PR) después de la escalada. Risk: item 2 (quién puede reanudar un job) → verify | pendiente | — |
-| T5 | S7 | Skill `atta-ticket`: «Decisiones tomadas» y notas con archivos concretos (atta-skills + copia instalada) | pendiente | — |
-| T7 | S9, S8 | Hormiguero: panel «te necesita» por causa (13 causas), acciones con botón (rechazar, reintentar Filtro, reintentar entrega) con confirmación. Risk: item 2 (nuevas escrituras desde el tablero) → verify | pendiente | — |
-| T6 | S1-S9 | Integración, PLAN §6.8, suite, PRs | pendiente | — |
+| T1 | S1-S3, S8 | Filtro y baseline: artefactos de los checks, árbol limpio tras el baseline, reintento de fallas de config al cambiar checks.json. Risk: item 3 (Filtro compartido) → verify | hecho; verify con 2 bloqueantes corregidos | 51f9372, ec4c19d |
+| T2 | S4, S8 | Responder con el conductor corriendo: feedback/advance sobre jobs que esperan a una persona, bajo el candado del job; mensaje. Risk: item 4 (concurrencia) → verify | hecho; verify con 1 bloqueante corregido | 3e6c581, ec4c19d |
+| T3 | S6, S8 | `atta reopen <issue>`. Risk: item 1 (mueve datos del job: archivar, no borrar) → verify | hecho; verify PASS | 309eaa7, ec4c19d |
+| T4 | S5, S8 | needs-human por comentario del operador (issue o PR) después de la escalada. Risk: item 2 (quién puede reanudar un job) → verify | hecho; verify con 1 bloqueante corregido | 0d1520d, ec4c19d |
+| T5 | S7 | Skill `atta-ticket`: «Decisiones tomadas» y notas con archivos concretos (atta-skills + copia instalada) | hecho | atta-skills f83e352 |
+| T7 | S9, S8 | Hormiguero: panel «te necesita» por causa (13 causas), acciones con botón (rechazar, reintentar Filtro, reintentar entrega) con confirmación. Risk: item 2 (nuevas escrituras desde el tablero) → verify | hecho; verify con 3 bloqueantes corregidos | 7c08be0 y siguiente |
+| T6 | S1-S9 | Integración, PLAN §6.8, suite, PRs | hecho salvo PR (L5) | este commit |
 
 ## Log
 
@@ -32,3 +32,4 @@ Reporte del usuario tras una sesión en atta-video (L1). Rama: `feat/hallazgos-a
 - **L2** (usuario) Alcance: «Filtro: archivos generados por los checks (5)», «Responder sin detener el conductor (1)», «atta reopen <issue> (4)», «Skill: sección «Decisiones tomadas»»; needs-human por comentario: «Solo el operador de Atta».
 - **L3** (usuario, con captura del #23 en needs-human: «La colonia lo deja en tus manos: dime cómo seguir.») «revisemos en el dashboard como mejorar la experiencia para que cuando una tarea tenga que intervenir, pueda tener claro que es lo que me esta pidiendo». Mapa: `board.py:411-412` solo lee el `## Summary` de `decision.md` ESCALATE; `board.js` `humanQuestion` (:1104-1115) reconoce 3 fuentes (decision.md, *timeout*.md, build.md BLOCKED); hay 13 causas (Reina ESCALATE, merge FAIL con decision.md renombrado, handoff FAIL, Filtro config/base, rondas agotadas, tope de la Vigía, Cortadora BLOCKED, build.md roto o ausente dos veces, revisión ausente o malformada, Refutador malformado, timeout de etapa); la respuesta siempre va a build (`feedback.submit`); el tablero solo escribe `POST /reply`. Decisiones: «Botones que actúan» e «Implementar directo (Recomendada)».
 - **L4** Correcciones de la verificación de T1-T4 (ec4c19d): listado de archivos a nivel de archivo (B1/B2 de T1), `expect_from` en `machine.advance` y `atta advance --from` (B1 de T2), `pass_active` limpio al arrancar, `escalated_at` y `human-comments.json` fallan cerrado (B1 de T4), ids de `reopen` seguros (carpetas sueltas, rama solo en origin), comentarios del operador solo en issues abiertos y en la cola. Suite 2070 OK.
+- **L5** T7 (7c08be0 + corrección): panel por causa (15 causas con `reina_declined` y `unknown`), botones `/reject`, `/retry-gate`, `/retry-handoff` con los mismos controles que `/reply` y `expect_from`. Verificación: seguridad PASS (25 casos de cabeceras, ids, réplicas, carreras, XSS); 3 bloqueantes de causa (entrega vs merge, etiqueta que nombraba un botón ausente, Refutador malformado) y el subtítulo genérico corregidos con RED→GREEN. PLAN §6.8: U15-U19. Suite 2124 OK.
