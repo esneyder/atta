@@ -172,6 +172,18 @@ class WatchE2E(FlowBase):
         self.assertNotIn("No module named", text)
         self.assertIn(info["state"], ("arrancado", "corriendo"), info)
         self.assertTrue(wait_for(self.calls.exists), "the conductor never ran an agent")
+        # `--once` leaves its children running: stop the conductor gracefully (portable stop
+        # file) so nothing keeps the project folder open on Windows when the test cleans up.
+        work = self.root / "atta" / "jobs" / ".work"
+        (work / "stop").write_text("", encoding="utf-8")
+
+        def stopped():
+            try:
+                return not json.loads((work / "status.json").read_text(encoding="utf-8"))["running"]
+            except (OSError, ValueError, KeyError):
+                return False
+        self.assertTrue(wait_for(stopped, 60), "the conductor did not stop on its stop file")
+        time.sleep(1)  # the conductor process exits right after writing running: false
 
 
 if __name__ == "__main__":
