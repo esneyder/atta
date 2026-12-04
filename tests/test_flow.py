@@ -233,7 +233,7 @@ class QueueTests(FlowBase):
         self.assertEqual(reasons[5], "tiene la label atta:needs-info.")
         self.assertEqual(self.gh_by("issue", "list"),
                          [["issue", "list", "--label", "atta", "--state", "open", "--json",
-                           "number,title,url,labels", "--limit", "100"]])
+                           "number,title,body,url,labels", "--limit", "100"]])
 
     def test_concurrency_running_jobs_hold_slots(self):
         st = self.state()
