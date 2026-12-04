@@ -397,6 +397,23 @@ class ScriptedTests(WorkBase):
         self.assertNotIn("detenido", out)
         self.assertEqual(len(self.replies()), 2)
 
+    def test_serve_clears_a_stale_pass_active_from_a_killed_conductor(self):  # T2 A1
+        wd = self.jobs_dir / ".work"
+        wd.mkdir(parents=True)
+        (wd / "status.json").write_text(json.dumps({"running": True, "pass_active": True,
+                                                    "passes": 3}), encoding="utf-8")
+        seen = {}
+        real = work.Conductor.paused
+
+        def paused(conductor):
+            seen["status"] = json.loads((wd / "status.json").read_text(encoding="utf-8"))
+            return real(conductor)
+
+        with mock.patch.object(work.Conductor, "paused", paused):
+            self.once(Script())
+        self.assertIs(seen["status"]["pass_active"], False)
+        self.assertEqual(seen["status"]["passes"], 3)
+
     # ------------------------------------------------------------ queue
     def test_pass_is_marked_active_during_the_queue_phase(self):  # S5, L12 blocker 1
         seen = {}

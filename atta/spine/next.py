@@ -1041,7 +1041,7 @@ def _gate_config_retry(c: _Ctx) -> dict | None:
         return {"action": "wait", "reason": (
             "El Filtro está detenido por configuración y no gasta ronda; cuando lo corrijas, "
             f"/atta run lo vuelve a correr en la misma ronda. {problems[0]}")}
-    action = _run("advance", c.jid, "gate")
+    action = _run("advance", c.jid, "gate", "--from", "needs-human")
     action["then"] = [_gate_run(c)["argv"]]
     return action
 

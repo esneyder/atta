@@ -1482,7 +1482,7 @@ class GateConfigRecoveryTest(NextBase):
     def test_fixed_runs_the_gate_again_in_the_same_round(self):
         self.checks(OK_CHECKS)
         self.stop()
-        self.assertEqual(self.decide(), self.run_action("advance", JID, "gate",
+        self.assertEqual(self.decide(), self.run_action("advance", JID, "gate", "--from", "needs-human",
                                                         then=[self.gate_argv()]))
 
     def stop_hashed(self, text):
@@ -1499,7 +1499,7 @@ class GateConfigRecoveryTest(NextBase):
         self.stop_hashed('{"checks": []}')
         self.assertEqual(self.decide()["action"], "wait")  # unchanged: waits as before
         self.checks('{"checks": [], "timeout_s": 5}')
-        self.assertEqual(self.decide(), self.run_action("advance", JID, "gate",
+        self.assertEqual(self.decide(), self.run_action("advance", JID, "gate", "--from", "needs-human",
                                                         then=[self.gate_argv()]))
         before = self.jobs.load(JID)
         machine.advance(self.jobs, JID, "gate")
@@ -1553,7 +1553,7 @@ class GateConfigRecoveryTest(NextBase):
             "El checkout principal está en «main»; Atta lee checks.json y las reglas desde "
             "develop. Corre: git switch develop"), action["reason"])
         _git(self.root, "checkout", "-q", "develop")
-        self.assertEqual(self.decide(), self.run_action("advance", JID, "gate",
+        self.assertEqual(self.decide(), self.run_action("advance", JID, "gate", "--from", "needs-human",
                                                         then=[self.gate_argv()]))
 
 
@@ -1610,7 +1610,7 @@ class GateConfigEndToEndTest(NextBase):
         self.assertEqual(self.now()["action"], "wait")
         self.checks(OK_CHECKS)
         action = self.now()
-        self.assertEqual(action, self.run_action("advance", JID, "gate", then=[gate_argv]))
+        self.assertEqual(action, self.run_action("advance", JID, "gate", "--from", "needs-human", then=[gate_argv]))
         machine.advance(self.jobs, JID, "gate")
         self.assertEqual(self.counters(), (0, 0, 0))
         result = self.gate()

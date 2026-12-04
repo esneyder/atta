@@ -1,5 +1,9 @@
 """S1: the Filtro tells the files its own checks create from real uncommitted changes."""
 
+import os
+import stat
+import subprocess
+import sys
 import unittest
 
 import support  # noqa: F401
@@ -97,6 +101,97 @@ class ArtifactTests(GateFixture, unittest.TestCase):
         left = gate._remove_untracked(self.wt, ["../afuera.txt"])
         self.assertEqual(left, ["../afuera.txt"])
         self.assertTrue(outside.exists())
+
+    # verifier findings B1/B2 + advisories
+    def test_artifact_in_a_dir_that_only_had_ignored_files_is_cleaned(self):
+        write(self.wt / ".gitignore", "*.log\n")
+        self.commit_wt("ignore logs")
+        write(self.wt / "logs" / "old.log", "viejo\n")
+        self.assertEqual(gate.dirty_entries(self.wt), [])
+        self.set_checks([check("junit", py("open('logs/junit.xml', 'w').write('x')"))])
+        result = self.run_gate(kind="merge-checks")
+        self.assertTrue(result.passed, result.summary)
+        self.assertFalse((self.wt / "logs" / "junit.xml").exists())
+        self.assertTrue((self.wt / "logs" / "old.log").exists())  # ignored file untouched
+        self.assertEqual(gate.dirty_entries(self.wt), [])
+        self.assertIn("`logs/junit.xml`", self.section(SECTION, "merge-checks"))
+
+    def test_self_ignored_cache_dir_is_not_an_artifact(self):
+        self.set_checks([check("cache", py(
+            "import os; os.makedirs('.pytest_cache'); "
+            "open('.pytest_cache/.gitignore', 'w').write('*\\n'); "
+            "open('.pytest_cache/v', 'w').write('x')"))])
+        result = self.run_gate()
+        self.assertTrue(result.passed, result.summary)
+        self.assertNotIn(SECTION, self.report())
+        self.assertTrue((self.wt / ".pytest_cache" / "v").exists())  # not ours to delete
+
+    def test_empty_dirs_and_dirs_with_only_ignored_files_are_not_untracked(self):
+        write(self.wt / ".gitignore", "*.log\n")
+        self.commit_wt("ignore logs")
+        write(self.wt / "logs" / "old.log", "x")
+        (self.wt / "vacio").mkdir()
+        self.assertEqual(gate.untracked_paths(self.wt), [])
+
+    def test_pre_existing_empty_dir_is_kept(self):
+        (self.wt / "vacio").mkdir()
+        self.set_checks([check("w", py("open('vacio/a.txt', 'w').write('x')"))])
+        self.assertTrue(self.run_gate().passed)
+        self.assertFalse((self.wt / "vacio" / "a.txt").exists())
+        self.assertTrue((self.wt / "vacio").is_dir())
+
+    def test_new_empty_dirs_are_pruned_after_removing_their_files(self):
+        self.set_checks([check("w", py(
+            "import os; os.makedirs('a/b/c'); open('a/b/c/f.txt', 'w').write('x')"))])
+        self.assertTrue(self.run_gate().passed)
+        self.assertFalse((self.wt / "a").exists())
+
+    def test_nested_repo_under_a_new_dir_is_kept(self):
+        self.set_checks([check("w", py(
+            "import os, subprocess; os.makedirs('vendor/lib'); "
+            "subprocess.run(['git', 'init', '-q', 'vendor/lib'], check=True); "
+            "open('vendor/lib/f.txt', 'w').write('x')"))])
+        self.assertTrue(self.run_gate().passed)
+        self.assertTrue((self.wt / "vendor" / "lib" / ".git").exists())
+        self.assertTrue((self.wt / "vendor" / "lib" / "f.txt").exists())
+
+    def test_git_dir_is_never_touched(self):
+        left = gate._remove_untracked(self.wt, [".git/config", "x/.git/HEAD", ".git/"])
+        self.assertEqual(sorted(left), sorted([".git/config", "x/.git/HEAD", ".git/"]))
+        self.assertTrue((self.wt / ".git").exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions")
+    def test_read_only_artifact_dir_is_removed(self):
+        self.set_checks([check("w", py(
+            "import os; os.makedirs('ro'); open('ro/f.txt', 'w').write('x'); "
+            "os.chmod('ro/f.txt', 0o444); os.chmod('ro', 0o555)"))])
+        result = self.run_gate()
+        self.assertTrue(result.passed, result.summary)
+        self.assertFalse((self.wt / "ro").exists())
+        self.assertEqual(gate.dirty_entries(self.wt), [])
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "needs POSIX non-root")
+    def test_an_undeletable_artifact_is_reported_not_hidden(self):
+        (self.wt / "keep").mkdir()
+        write(self.wt / "keep" / "f.txt", "x")
+        real = os.unlink
+        def deny(path, *a, **k):
+            raise PermissionError(13, "denegado", str(path))
+        from unittest import mock
+        with mock.patch.object(os, "unlink", deny), mock.patch.object(os, "remove", deny), \
+                mock.patch.object(gate.Path, "unlink", lambda self, *a, **k: deny(self)):
+            left = gate._remove_untracked(self.wt, ["keep/f.txt"])
+        self.assertEqual(left, ["keep/f.txt"])
+        self.assertTrue((self.wt / "keep" / "f.txt").exists())
+
+    @unittest.skipIf(sys.platform in ("win32", "darwin"), "needs byte-exact file names")
+    def test_non_utf8_names_round_trip(self):
+        name = os.fsdecode(b"raro-\xff.txt")
+        (self.wt / name).write_text("x")
+        self.assertEqual(gate._untracked_files(self.wt), [name])
+        self.assertEqual(gate._remove_untracked(self.wt, [name]), [])
+        self.assertFalse((self.wt / name).exists())
 
 
 class ConfigHashTests(GateFixture, unittest.TestCase):

@@ -480,7 +480,8 @@ def red_text(cfg: dict, sha: str, result: dict) -> str:
 def artifacts_text(result: dict) -> str | None:
     """S2: «Los checks dejan archivos sin seguimiento: …», None when they left none (or the
     cache file is from an older Atta, without `artifacts`)."""
-    paths = [p for p in (result.get("artifacts") or []) if isinstance(p, str)]
+    raw = result.get("artifacts")
+    paths = [p for p in raw if isinstance(p, str)] if isinstance(raw, list) else []
     if not paths:
         return None
     shown = ", ".join(f"`{p}`" for p in paths[:5]) + (", …" if len(paths) > 5 else "")

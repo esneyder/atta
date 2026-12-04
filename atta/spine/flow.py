@@ -601,7 +601,7 @@ def _refresh_main_checkout(args, cfg, jobs: JobStore) -> None:
 
 
 def _apply_operator_answers(jobs: JobStore, job_list: list[dict], issue_data=None,
-                            stream=None) -> None:
+                            stream=None, queue_label: str | None = None) -> None:
     """S5: a needs-human job whose issue or PR has a new comment of the operator is answered
     like `atta feedback` (feedback.submit_comment). Bounded: only needs-human jobs read comments
     (`issue_data` is an issue already read, for `atta refresh`); `gh api user` once; if the
@@ -621,6 +621,12 @@ def _apply_operator_answers(jobs: JobStore, job_list: list[dict], issue_data=Non
         jid = job["id"]
         try:
             data = issue_data if issue_data is not None else github.view_issue(job["issue"])
+            # Same rule as `atta refresh`: a closed issue or one out of the queue is not answered.
+            if str(data.get("state", "OPEN")).upper() != "OPEN" or (
+                    queue_label and queue_label not in github.labels_of(data)):
+                print(f"Aviso: el issue #{job['issue']} está cerrado o salió de la cola; no "
+                      f"apliqué comentarios del operador a {jid}.", file=stream)
+                continue
             found = [("issue", job["issue"], c) for c in data.get("comments") or ()]
             if job.get("pr"):
                 found += [("PR", job["pr"], c) for c in github.pr_comments(job["pr"])]
@@ -629,7 +635,8 @@ def _apply_operator_answers(jobs: JobStore, job_list: list[dict], issue_data=Non
                 continue
             where = next((k, n) for k, n, c in found if c is pick)
             path, _, _ = feedback.submit_comment(jobs, jid, pick)
-        except (GhError, feedback.NotWaiting, machine.Refused, StoreError, LockTimeout) as exc:
+        except (GhError, feedback.NotWaiting, machine.Refused, StoreError, LockTimeout,
+                OSError) as exc:
             print(f"Aviso: no apliqué el comentario del operador a {jid}: {exc}", file=stream)
             continue
         print(f"Aviso: tu comentario en el {where[0]} #{where[1]} es la respuesta de {jid}: "
@@ -655,7 +662,7 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
     closed = _issue_closed(i["number"] for i in issues)
     job_list = _all_jobs(jobs)
     if not args.plan:  # S5: answers to needs-human jobs written as comments
-        _apply_operator_answers(jobs, job_list)
+        _apply_operator_answers(jobs, job_list, queue_label=label)
         job_list = _all_jobs(jobs)
     rows = plan_queue(issues, job_list, cfg, answered, closed)
     if args.plan:  # U4 (S5): read-only preview, no stall marks, no base check, no writes
@@ -785,6 +792,15 @@ def _git_ref_exists(root, ref: str) -> bool:
     return git(root, "rev-parse", "--verify", "--quiet", ref, check=False).returncode == 0
 
 
+def _remote_branch_exists(root, branch: str) -> bool:
+    """One bounded `git ls-remote --heads origin <branch>`; any failure counts as "not found"."""
+    try:
+        res = git(root, "ls-remote", "--heads", "origin", branch, check=False)
+    except Exception:  # noqa: BLE001 - network trouble must not stop a reopen
+        return False
+    return res.returncode == 0 and bool(res.stdout.strip())
+
+
 def _free_job_id(args, cfg, jobs: JobStore, old: dict, title: str) -> str:
     """The id of the reopened job: the usual one, or `<id>-rN` while the old job's branch or
     worktree (or any later one's) still exist, so `atta worktree` never collides with them and
@@ -793,11 +809,12 @@ def _free_job_id(args, cfg, jobs: JobStore, old: dict, title: str) -> str:
     n, candidate = 1, base
     while True:
         branch = branches.work_branch(candidate, cfg)
-        taken = (_git_ref_exists(args.root, f"refs/heads/{branch}")
+        taken = ((jobs.job_dir(candidate).exists() and candidate != old["id"])
+                 or _git_ref_exists(args.root, f"refs/heads/{branch}")
                  or _git_ref_exists(args.root, f"refs/remotes/origin/{branch}")
                  or (Path(args.root) / WORKTREES_DIR / candidate).exists()
                  or (candidate == old["id"] and (old.get("worktree") or old.get("pr")))
-                 or (candidate != old["id"] and (jobs.job_dir(candidate) / JOB_FILE).exists()))
+                 or _remote_branch_exists(args.root, branch))
         if not taken:
             return candidate
         n += 1
@@ -836,12 +853,15 @@ def cmd_reopen(args, cfg, jobs: JobStore) -> int:
     prep = _start_prepare(args, cfg, jobs, job_list)
     new_id = _free_job_id(args, cfg, jobs, old, prep["title"])
     archive = _archive_job(jobs, old["id"])
+    # Only a folder that did not exist before `_start_create` is ours to remove on failure.
+    created_dir = not jobs.job_dir(new_id).exists()
     try:
         new = _start_create(cfg, jobs, prep, new_id)
     except BaseException:
         # Put the job back: a failed reopen leaves the issue as it was. The new id had no folder
         # before (`_free_job_id`), so what is there now is only this attempt's partial job.
-        shutil.rmtree(jobs.job_dir(new_id), ignore_errors=True)
+        if created_dir:
+            shutil.rmtree(jobs.job_dir(new_id), ignore_errors=True)
         os.replace(archive, jobs.job_dir(old["id"]))
         raise
     now = to_iso(utcnow())
@@ -890,7 +910,7 @@ def cmd_refresh(args, cfg, jobs: JobStore) -> int:
         _write_issue_md_atomic(job_dir, text)
     print(f"issue.md de {jid} actualizado desde el issue #{number}.")
     if job["stage"] == "needs-human":
-        _apply_operator_answers(jobs, [job], data, sys.stdout)
+        _apply_operator_answers(jobs, [job], data, sys.stdout, queue_label)
     if job["stage"] == "needs-info":
         machine.check(job, "intake")
         held = cfg["labels"]["needs_info"]

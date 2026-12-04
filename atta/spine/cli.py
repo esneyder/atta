@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import (baseline, branches, config, events, gate, intake, issue, machine, project, router, stall,
                store, term, voice)
-from .ids import InvalidId
+from .ids import InvalidId, sanitize_id
 from .lock import LockTimeout, job_lock
 from .timeutil import from_iso, utcnow
 
@@ -86,6 +86,10 @@ def _voice_line(new: dict, frm: str, to: str, cfg: dict) -> str:
 def cmd_advance(args, cfg, jobs: store.JobStore) -> int:
     job = jobs.load(args.job)
     frm, to = job["stage"], args.stage
+    wanted = getattr(args, "from_stage", None)
+    if wanted is not None and wanted != frm:
+        raise machine.Refused(f"El job {job['id']} ya no está en {wanted} (ahora: {frm}): "
+                              "no lo muevo.")
     counter = "sync_attempts" if to == "merging" else _BUDGET.get((frm, to))
     if counter:
         machine.check(job, to)
@@ -93,7 +97,9 @@ def cmd_advance(args, cfg, jobs: store.JobStore) -> int:
             branches.assert_round_budget(job, counter, cfg)
         except branches.RoundBudgetExhausted as exc:
             raise Refusal(str(exc)) from None
-    new = machine.advance(jobs, args.job, to)
+    # The stage observed above must still hold under the job lock: the budget counter was
+    # picked from it, and a moved job is never advanced.
+    new = machine.advance(jobs, args.job, to, expect_from=frm)
     print(_voice_line(new, frm, to, cfg))
     return OK
 
@@ -276,6 +282,8 @@ def build_parser() -> argparse.ArgumentParser:
                                    "esperan a una persona).")
     a.add_argument("job", help="id del job")
     a.add_argument("stage", help="etapa destino: " + ", ".join(machine.STAGES))
+    a.add_argument("--from", dest="from_stage", metavar="<etapa>",
+                   help="solo mueve si el job sigue en esta etapa (si ya se movió, lo rechaza)")
     a.set_defaults(func=cmd_advance)
 
     r = sub.add_parser("route", help="Lee intake.md y guarda los reviewers del job.",
@@ -354,6 +362,17 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _own_error_applies(args, jobs) -> bool:
+    """feedback/advance on an unknown or terminal job: the command's own error is the useful
+    one, not the conductor's («está llevando el job», «Páusalo»), so the guard is skipped."""
+    if args.command not in ("feedback", "advance"):
+        return False
+    try:
+        return jobs.load(sanitize_id(args.job))["stage"] in machine.TERMINAL
+    except (store.StoreError, InvalidId, OSError, KeyError, ValueError):
+        return True
+
+
 def main(argv: list[str] | None = None) -> int:
     project.utf8_streams()
     parser = build_parser()
@@ -372,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
             cfg = None
         jobs_dir = args.jobs_dir or project.jobs_dir(args.root)
         jobs = store.JobStore(jobs_dir)
-        if _mutates_jobs(args):
+        if _mutates_jobs(args) and not _own_error_applies(args, jobs):
             from . import flow
             try:
                 flow._refuse_beside_conductor(

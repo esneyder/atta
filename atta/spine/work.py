@@ -772,7 +772,9 @@ def _serve(args, jobs, work) -> int:
                                      "since": started})
     prior = _read_json(work / STATUS_FILE) or {}
     _write_json(work / STATUS_FILE, {**prior, "running": True, "pid": os.getpid(),
-                                     "started": started})
+                                     "started": started,
+                                     # a SIGKILLed predecessor may have left it stuck
+                                     "pass_active": False})
     conductor = Conductor(args.root, jobs)
     old = []
     if threading.current_thread() is threading.main_thread():

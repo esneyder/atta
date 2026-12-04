@@ -860,6 +860,19 @@ class ArtifactTests(BaselineBase):
         self.assertEqual(baseline.describe(self.root, cfg_with("warn"),
                                            jobs_dir=self.jobs_dir)[0], "ok")
 
+    def test_a_self_ignored_dir_is_not_reported(self):
+        write(self.script, "import os, sys\nos.makedirs('.pytest_cache', exist_ok=True)\n"
+                           "open('.pytest_cache/.gitignore', 'w').write('*\\n')\n"
+                           "open('.pytest_cache/v', 'w').write('x')\nsys.exit(0)\n")
+        result = self.check()
+        self.assertEqual(result["result"], "pass")
+        self.assertEqual(result["artifacts"], [])
+        self.assertIsNone(baseline.warning(self.cfg, self.sha, result))
+
+    def test_artifacts_text_ignores_a_non_list_value(self):
+        for bad in ("pkg/", 5, {"a": 1}):
+            self.assertIsNone(baseline.artifacts_text({"result": "pass", "artifacts": bad}))
+
     def test_an_older_cache_without_artifacts_does_not_warn(self):
         old = {"sha": self.sha, "result": "pass", "attempts": 1, "duration_s": 1.0}
         self.assertIsNone(baseline.warning(self.cfg, self.sha, old))

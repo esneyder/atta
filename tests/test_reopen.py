@@ -118,6 +118,93 @@ class ReopenTests(ReopenBase):
         self.assertEqual(self.snapshot(), before)
 
 
+class ReopenDataSafetyTests(ReopenBase):
+    def test_archive_keeps_nested_and_binary_files_byte_identical(self):
+        self.rejected()
+        jd = self.store.job_dir(JID)
+        (jd / "sub" / "deep").mkdir(parents=True)
+        (jd / "sub" / "deep" / "n.txt").write_bytes(b"anidado\n")
+        blob = bytes(range(256)) * 4
+        (jd / "datos.bin").write_bytes(blob)
+        self.ok("reopen", "12")
+        (archive,) = self.archives()
+        self.assertEqual((archive / "sub" / "deep" / "n.txt").read_bytes(), b"anidado\n")
+        self.assertEqual((archive / "datos.bin").read_bytes(), blob)
+
+    def test_dependent_sees_the_reopened_job(self):
+        self.rejected()
+        self.ok("reopen", "12")
+        self.assertEqual(self.job()["issue"], 12)
+        self.assertEqual(self.job()["stage"], "intake")
+        rows = json.loads(self.ok("queue", "--json"))
+        self.assertEqual([(r["issue"], r["action"]) for r in rows], [(12, "resume")])
+
+    def test_second_reopen_gets_r3_and_keeps_every_ref(self):
+        self.ok("start", "12")
+        self.ok("worktree", JID)
+        self.set_job(stage="rejected")
+        self.ok("reopen", "12")
+        r2 = f"{JID}-r2"
+        self.ok("worktree", r2)
+        self.set_job(r2, stage="rejected")
+        out = self.ok("reopen", "12")
+        r3 = f"{JID}-r3"
+        self.assertTrue(out.endswith(f"y creé {r3}.\n"), out)
+        self.assertEqual(self.store.list_ids(), [r3])
+        for jid in (JID, r2):
+            git(self.root, "rev-parse", "--verify", f"atta/{jid}")
+            self.assertTrue((self.root / ".worktrees" / jid).is_dir())
+        self.assertEqual(len(self.archives()), 2)
+
+    def test_retitled_issue_gets_the_new_slug(self):
+        self.rejected()
+        self.set_issue(title="Un titulo completamente distinto")
+        self.ok("reopen", "12")
+        (new,) = self.store.list_ids()
+        self.assertNotEqual(new, JID)
+        self.assertIn("titulo-completamente-distinto", new)
+
+    def test_stray_folder_at_r2_is_never_reused_or_deleted(self):
+        self.ok("start", "12")
+        self.ok("worktree", JID)
+        self.set_job(stage="rejected")
+        stray = self.jobs_dir / f"{JID}-r2"
+        stray.mkdir()
+        (stray / "notas.md").write_text("mías\n", encoding="utf-8")
+        out = self.ok("reopen", "12")
+        self.assertTrue(out.endswith(f"y creé {JID}-r3.\n"), out)
+        self.assertEqual((stray / "notas.md").read_text(encoding="utf-8"), "mías\n")
+        self.assertEqual(sorted(p.name for p in stray.iterdir()), ["notas.md"])
+
+    def test_stray_folder_survives_a_failed_reopen(self):
+        self.ok("start", "12")
+        self.ok("worktree", JID)
+        self.set_job(stage="rejected")
+        stray = self.jobs_dir / f"{JID}-r2"
+        stray.mkdir()
+        (stray / "notas.md").write_text("mías\n", encoding="utf-8")
+        from unittest import mock
+        with mock.patch("atta.spine.flow.issue.write_issue_md", side_effect=OSError("disco")):
+            with self.assertRaises(OSError):
+                self.run_cmd("reopen", "12")
+        self.assertEqual((stray / "notas.md").read_text(encoding="utf-8"), "mías\n")
+        self.assertEqual(self.job()["stage"], "rejected")
+
+    def test_branch_only_on_origin_makes_the_id_taken(self):
+        self.rejected()  # no worktree, no PR: only the remote has atta/<id>
+        git(self.root, "push", "-q", "origin", f"HEAD:refs/heads/{BRANCH}")
+        git(self.root, "update-ref", "-d", f"refs/remotes/origin/{BRANCH}")
+        out = self.ok("reopen", "12")
+        self.assertTrue(out.endswith(f"y creé {JID}-r2.\n"), out)
+        self.assertIn(["ls-remote", "--heads", "origin", BRANCH], self.git_calls)
+
+    def test_ls_remote_failure_falls_back_to_the_local_checks(self):
+        self.rejected()
+        git(self.root, "remote", "set-url", "origin", str(self.tmp / "no-existe.git"))
+        out = self.ok("reopen", "12")
+        self.assertTrue(out.endswith(f"y creé {JID}.\n"), out)
+
+
 class ReopenRefusalTests(ReopenBase):
     def test_issue_closed(self):
         self.rejected()

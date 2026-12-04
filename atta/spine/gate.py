@@ -474,34 +474,129 @@ def dirty_entries(worktree: Path) -> list[str]:
     return out
 
 
+def _untracked_files(worktree: Path) -> list[str]:
+    """Untracked, not ignored FILES (file level: a directory holding only ignored files, or
+    nothing, is never listed). A nested repository comes as one `dir/` entry. Names are decoded
+    with surrogateescape so any byte name round-trips through the filesystem calls."""
+    raw = _git(Path(worktree), "ls-files", "--others", "--exclude-standard", "-z")
+    return [os.fsdecode(e) for e in raw.split(b"\0") if e]
+
+
+def _tracked_dirs(worktree: Path) -> set[str]:
+    raw = _git(Path(worktree), "ls-files", "-z")
+    dirs: set[str] = set()
+    for e in raw.split(b"\0"):
+        parts = os.fsdecode(e).split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            dirs.add("/".join(parts[:i]))
+    return dirs
+
+
+def _display(p: str) -> str:
+    return p.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def _collapse(files: list[str], tracked: set[str], existing: set[str] = frozenset()) -> list[str]:
+    """Report entries: a file under a directory that holds no tracked file (and did not exist
+    before the run) is shown as that topmost directory with a trailing slash."""
+    out: list[str] = []
+    for f in files:
+        if f.endswith("/"):
+            entry = f
+        else:
+            parts = f.split("/")
+            entry = f
+            for i in range(1, len(parts)):
+                d = "/".join(parts[:i])
+                if d not in tracked and d not in existing:
+                    entry = d + "/"
+                    break
+        entry = _display(entry)
+        if entry not in out:
+            out.append(entry)
+    return out
+
+
 def untracked_paths(worktree: Path) -> list[str]:
-    """Untracked, not ignored paths (a fully untracked directory is one entry with a trailing
-    slash), straight from git."""
-    raw = _git(Path(worktree), "ls-files", "--others", "--exclude-standard", "--directory",
-               "-z").decode("utf-8", "replace")
-    return [e for e in raw.split("\0") if e]
+    """Untracked, not ignored paths as the report shows them (files grouped under the topmost
+    untracked directory, with a trailing slash)."""
+    return _collapse(_untracked_files(worktree), _tracked_dirs(worktree))
 
 
-def _remove_untracked(worktree: Path, rels: list[str]) -> list[str]:
-    """Delete exactly the given untracked paths inside `worktree` (never anything outside it,
-    never a nested repository); returns the ones that could not be removed."""
-    import shutil
+def _dir_snapshot(worktree: Path) -> set[str]:
+    """Relative paths of every directory now in the worktree (never `.git`, never inside a
+    nested repository): what a later prune must not remove."""
+    root = Path(worktree)
+    dirs: set[str] = set()
+    for cur, names, _files in os.walk(root):
+        names[:] = [n for n in names if n != ".git"
+                    and not os.path.islink(os.path.join(cur, n))]
+        rel = os.path.relpath(cur, root).replace(os.sep, "/")
+        if rel != ".":
+            dirs.add(rel)
+        if rel != "." and os.path.exists(os.path.join(cur, ".git")):
+            names[:] = []
+    return dirs
+
+
+def _retry_writable(fn, path: Path) -> None:
+    """Run `fn(path)`; on a permission error make the file and its directory writable and
+    retry once (read-only artifacts, Windows read-only attribute)."""
+    import stat
+    try:
+        fn(path)
+        return
+    except PermissionError:
+        pass
+    parent = path.parent
+    for item in (parent, path):
+        try:
+            if not item.is_symlink():
+                os.chmod(item, os.stat(item).st_mode | stat.S_IWRITE | stat.S_IRUSR
+                         | (stat.S_IXUSR if item.is_dir() else 0))
+        except OSError:
+            pass
+    fn(path)
+
+
+def _remove_untracked(worktree: Path, rels: list[str],
+                      keep_dirs: set[str] = frozenset()) -> list[str]:
+    """Delete exactly the given untracked FILES inside `worktree` (never anything outside it,
+    never `.git`, never anything in a nested repository), then prune the directories that
+    became empty unless they are in `keep_dirs` (they existed before the run). Returns the
+    entries that could not be removed."""
     root = Path(worktree).resolve()
     left = []
+    pruned: set[str] = set()
     for rel in rels:
-        target = root / rel.rstrip("/")
+        parts = [x for x in rel.split("/") if x]
         try:
-            inside = target.parent.resolve() == root or root in target.parent.resolve().parents
-            if not inside or target.resolve() == root:
+            if rel.endswith("/") or ".git" in parts or not parts:
+                left.append(rel)  # nested repository entry or a `.git` component
+                continue
+            target = root.joinpath(*parts)
+            parent = target.parent.resolve()
+            inside = parent == root or root in parent.parents
+            nested = any((root.joinpath(*parts[:i]) / ".git").exists()
+                         for i in range(1, len(parts)))
+            if not inside or nested:
                 left.append(rel)
             elif target.is_symlink() or target.is_file():
-                target.unlink()
-            elif target.is_dir() and not (target / ".git").exists():
-                shutil.rmtree(target)
+                _retry_writable(lambda t: t.unlink(), target)
+                pruned.update("/".join(parts[:i]) for i in range(1, len(parts)))
             elif target.exists():
                 left.append(rel)
         except OSError:
             left.append(rel)
+    for d in sorted(pruned, key=lambda x: x.count("/"), reverse=True):
+        if d in keep_dirs:
+            continue
+        path = root.joinpath(*d.split("/"))
+        try:
+            if path.is_dir() and not path.is_symlink() and not any(path.iterdir()):
+                _retry_writable(lambda t: t.rmdir(), path)
+        except OSError:
+            left.append(d + "/")
     return left
 
 
@@ -1199,7 +1294,8 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
         base_red = baseline.failing_checks(main_checkout, config, base_sha,
                                            jobs_dir=round_dir.parent.parent) or None
     failures: list[_CheckRun] = []
-    untracked_before = untracked_paths(worktree) if not blocked else []
+    untracked_before = _untracked_files(worktree) if not blocked else []
+    dirs_before = _dir_snapshot(worktree) if not blocked else set()
     scope_fail = scope["fail"] if scope is not None else None
     if not blocked and not scope_fail:
         sg = run_ast_grep(main_checkout, worktree, _scan_files(entries), spec["timeout_s"])
@@ -1257,10 +1353,15 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
     artifacts, left_over, modified = [], [], []
     if runs or bugfix_msg is not None or (build and not blocked and passed):
         after = dirty_entries(worktree)
-        artifacts = [p for p in untracked_paths(worktree) if p not in untracked_before]
+        new_files = [p for p in _untracked_files(worktree) if p not in untracked_before]
+        artifacts = _collapse(new_files, _tracked_dirs(worktree), dirs_before)
         modified = [e for e in after if e not in dirty and not e.startswith("?? ")]
         if artifacts:
-            left_over = _remove_untracked(worktree, artifacts)
+            left_over = [_display(p) for p in _remove_untracked(worktree, new_files, dirs_before)]
+            if left_over:
+                shown = ", ".join(f"`{p}`" for p in left_over[:3])
+                summary += (f" Aviso: no pude borrar archivos generados por los checks "
+                            f"({shown}); bórralos a mano.")
         if modified and passed:
             passed = False
             shown = ", ".join(f"`{e[3:] if e[2:3] == ' ' else e}`" for e in modified[:5])

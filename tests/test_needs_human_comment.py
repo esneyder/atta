@@ -3,6 +3,7 @@
 
 import json
 import unittest
+from pathlib import Path
 
 import support  # noqa: F401
 from test_flow import FlowBase, JID, QUESTION, ANSWER, issue
@@ -116,6 +117,52 @@ class QueueApplyTests(HumanCommentBase):
         machine.advance(self.store, JID, "build")
         self.queue_rows()
         self.assertEqual(self.gh_by("pr", "view"), [])
+
+
+class FailClosedTests(HumanCommentBase):
+    def test_corrupt_events_fails_closed_without_crashing(self):
+        job_dir = self.store.job_dir(JID)
+        events_path = job_dir / "events.jsonl"
+        good = events_path.read_text(encoding="utf-8")
+        for damage in ("{broken\n", '{"to": "needs-hu'):
+            with self.subTest(damage=damage):
+                events_path.write_text(good + damage, encoding="utf-8")
+                self.put([comment("IC_1", "operador", "hola")])
+                rows, _ = self.queue_rows()
+                self.assert_untouched()
+                self.assertEqual(rows[0]["action"], "hold")
+        self.assertIsNone(feedback.escalated_at(job_dir))
+
+    def test_corrupt_comments_file_fails_closed_and_warns(self):
+        job_dir = self.store.job_dir(JID)
+        (job_dir / feedback.COMMENTS_FILE).write_text("{not json", encoding="utf-8")
+        self.put([comment("IC_1", "operador", "hola")])
+        rows, err = self.queue_rows()
+        self.assert_untouched()
+        self.assertIn(feedback.COMMENTS_FILE, err)
+        self.assertEqual((job_dir / feedback.COMMENTS_FILE).read_text(encoding="utf-8"), "{not json")
+
+    def test_comments_file_is_written_atomically(self):
+        job_dir = self.store.job_dir(JID)
+        calls = []
+        real = feedback.os.replace
+        feedback.os.replace = lambda a, b: (calls.append((Path(a).name, Path(b).name)), real(a, b))[1]
+        self.addCleanup(setattr, feedback.os, "replace", real)
+        self.put([comment("IC_1", "operador", "hola")])
+        self.queue_rows()
+        self.assertTrue(any(dst == feedback.COMMENTS_FILE for _, dst in calls), calls)
+        self.assertEqual(json.loads((job_dir / feedback.COMMENTS_FILE).read_text(encoding="utf-8")),
+                         ["IC_1"])
+        self.assertEqual([p.name for p in job_dir.iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_write_error_after_the_job_moved_warns_and_does_not_crash(self):
+        self.put([comment("IC_1", "operador", "hola")])
+        # the temp file's name is taken by a directory: writing it raises an OSError
+        (self.store.job_dir(JID) / (feedback.COMMENTS_FILE + ".tmp")).mkdir()
+        rows, err = self.queue_rows()
+        self.assertEqual(self.job()["stage"], "build")
+        self.assertEqual(self.feedback_files(), ["feedback-1.md"])
+        self.assertIn("no pude registrarlo", err)
 
 
 class RefreshApplyTests(HumanCommentBase):

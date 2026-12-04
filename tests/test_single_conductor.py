@@ -11,7 +11,7 @@ from unittest import mock
 
 import support  # noqa: F401
 from support import TempDirMixin
-from atta.spine import cli, runner, store, work
+from atta.spine import cli, feedback, machine, runner, store, work
 from atta.spine.lock import job_lock
 
 MESSAGE = ("Hay un conductor `atta work` en marcha en este checkout (pid 4242, desde "
@@ -245,6 +245,88 @@ class SingleConductorTests(TempDirMixin, unittest.TestCase):
             self.assertEqual(self.atta("feedback", "J", "hola")[0], 0)
             with job_lock(self.jobs_dir / self.job, timeout=0):
                 pass
+
+    # ---- T2 verification fixes: the stage the caller saw must still hold under the lock
+    def test_stale_config_retry_does_not_skip_the_feedback(self):
+        self.at_stage("needs-human")
+        with self.conductor(running=True, pass_active=True):
+            self.assertEqual(self.atta("feedback", "J", "usa B")[0], 0)  # user moved it to build
+            with mock.patch.dict(os.environ, {"ATTA_CONDUCTOR": "4242"}):  # the conductor's child
+                code, _, err = self.atta("advance", "J", "gate", "--from", "needs-human")
+        self.assertEqual(code, 2)
+        self.assertIn(f"El job {self.job} ya no está en needs-human (ahora: build)", err)
+        self.assertEqual(self.stage(), "build")
+
+    def test_advance_from_matching_stage_still_works(self):
+        self.at_stage("needs-human")
+        self.assertEqual(self.atta("advance", "J", "rejected", "--from", "needs-human")[0], 0)
+        self.assertEqual(self.stage(), "rejected")
+
+    def test_advance_does_not_land_on_a_moved_job_and_spends_no_round(self):
+        self.at_stage("review")
+        real = cli.branches.assert_round_budget
+
+        def moved(job, counter, cfg):
+            machine.advance(self.store, self.job, "needs-human")  # the conductor got there first
+            return real(job, counter, cfg)
+
+        with mock.patch.object(cli.branches, "assert_round_budget", moved):
+            code, _, err = self.atta("advance", "J", "build")
+        self.assertEqual(code, 2)
+        self.assertIn("ya no está en review (ahora: needs-human)", err)
+        job = self.store.load(self.job)
+        self.assertEqual((job["stage"], job["gate_rounds"], job["review_rounds"],
+                          job["total_rounds"]), ("needs-human", 0, 0, 0))
+
+    def test_machine_advance_expect_from_refuses_a_moved_job(self):
+        self.at_stage("review")
+        with self.assertRaises(machine.Refused) as ctx:
+            machine.advance(self.store, self.job, "build", expect_from="gate")
+        self.assertEqual(str(ctx.exception), f"El job {self.job} ya no está en gate (ahora: "
+                                             "review): no lo muevo.")
+        self.assertEqual(self.store.load(self.job)["total_rounds"], 0)
+
+    def test_feedback_after_a_stale_check_is_refused_and_leaves_no_file(self):
+        self.at_stage("needs-human")
+        real = machine.advance
+
+        def late(store_, jid, to, **kw):
+            self.at_stage("gate")  # moved between the check and the advance
+            return real(store_, jid, to, **kw)
+
+        with mock.patch.object(feedback.machine, "advance", late):
+            code, _, err = self.atta("feedback", "J", "hola")
+        self.assertEqual(code, 2)
+        self.assertIn("ya no está en needs-human (ahora: gate)", err)
+        self.assertEqual(self.stage(), "gate")
+        self.assertEqual(list((self.jobs_dir / self.job).glob("feedback-*.md")), [])
+
+    def test_feedback_after_an_operator_comment_was_applied_is_applied_once(self):
+        self.at_stage("needs-human")
+        c = {"id": "IC_1", "body": "del operador"}
+        feedback.submit_comment(self.store, self.job, c)
+        with self.assertRaises(feedback.NotWaiting):
+            feedback.submit_comment(self.store, self.job, c)
+        code, _, err = self.atta("feedback", "J", "tarde")
+        self.assertEqual(code, 2)
+        files = sorted(p.name for p in (self.jobs_dir / self.job).glob("feedback-*.md"))
+        self.assertEqual(files, ["feedback-1.md"])
+        self.assertEqual(feedback.consumed_comments(self.jobs_dir / self.job), ["IC_1"])
+
+    # ---- T2 A2: terminal and unknown jobs show the command's own error beside a conductor
+    def test_terminal_and_unknown_jobs_get_their_own_error_beside_a_conductor(self):
+        self.at_stage("merged")
+        with self.conductor(running=True, pass_active=True):
+            for argv in (("feedback", "J", "hola"), ("advance", "J", "build")):
+                code, _, err = self.atta(*argv)
+                self.assertEqual(code, 2)
+                self.assertNotIn("conductor", err)
+                self.assertNotIn("Páusalo", err)
+            for argv in (("feedback", "nope", "hola"), ("advance", "nope", "build")):
+                code, _, err = self.atta(*argv)
+                self.assertEqual(code, 2)
+                self.assertNotIn("conductor", err)
+                self.assertNotIn("Páusalo", err)
 
     def test_without_a_conductor_nothing_changes(self):
         self.assertNotEqual(self.atta("next", "J")[2], MESSAGE)

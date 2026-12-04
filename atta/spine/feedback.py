@@ -18,13 +18,14 @@ calls never share a `k`; the second one then finds the job already in `build` an
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 from . import events, github, machine
 from .ids import sanitize_id
-from .lock import job_lock
+from .lock import LockTimeout, job_lock
 from .timeutil import from_iso
 
 OK, REFUSED = 0, 2
@@ -119,7 +120,7 @@ def submit(jobs, jid: str, text: str) -> tuple[Path, str, dict]:
             machine.check(job, TARGET)
             path = write_next(job_dir, text)
         try:
-            new = machine.advance(jobs, jid, TARGET)
+            new = machine.advance(jobs, jid, TARGET, expect_from=stage)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
@@ -128,19 +129,23 @@ def submit(jobs, jid: str, text: str) -> tuple[Path, str, dict]:
 
 def escalated_at(job_dir: Path):
     """When the job last entered needs-human (its last transition event), or None."""
-    stamps = [e.get("ts") for e in events.read_events(job_dir) if e.get("to") == "needs-human"]
     try:
+        stamps = [e.get("ts") for e in events.read_events(job_dir) if e.get("to") == "needs-human"]
         return from_iso(stamps[-1]) if stamps and stamps[-1] else None
-    except (TypeError, ValueError):
-        return None
+    except (TypeError, ValueError, AttributeError, OSError):
+        return None  # damaged or unreadable log: fail closed, nothing is applied
 
 
-def consumed_comments(job_dir: Path) -> list[str]:
+def consumed_comments(job_dir: Path) -> list[str] | None:
+    """Ids already applied; [] when there is no file, None when it exists but is unreadable or
+    damaged (callers fail closed: nothing is applied or overwritten)."""
     try:
         data = json.loads((job_dir / COMMENTS_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return []
-    return [str(i) for i in data] if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return None
+    return [str(i) for i in data] if isinstance(data, list) else None
 
 
 def operator_answer(job_dir: Path, operator_login: str | None, comments) -> dict | None:
@@ -152,7 +157,12 @@ def operator_answer(job_dir: Path, operator_login: str | None, comments) -> dict
     since = escalated_at(job_dir)
     if not operator_login or since is None:
         return None
-    seen = set(consumed_comments(job_dir))
+    consumed = consumed_comments(job_dir)
+    if consumed is None:
+        print(f"Aviso: {COMMENTS_FILE} de {job_dir.name} está dañado: no aplico comentarios "
+              "hasta que lo revises (bórralo o corrígelo).", file=sys.stderr)
+        return None
+    seen = set(consumed)
     found = []
     for c in comments or ():
         if not isinstance(c, dict):
@@ -178,9 +188,21 @@ def submit_comment(jobs, jid: str, comment: dict) -> tuple[Path, str, dict]:
     record its id. Same errors as `submit`."""
     done = submit(jobs, jid, comment["body"])
     job_dir = jobs.job_dir(jid)
-    with job_lock(job_dir):
-        ids = consumed_comments(job_dir) + [str(comment["id"])]
-        (job_dir / COMMENTS_FILE).write_text(json.dumps(ids), encoding="utf-8", newline="\n")
+    try:
+        with job_lock(job_dir):
+            ids = consumed_comments(job_dir)
+            if ids is None:
+                print(f"Aviso: {COMMENTS_FILE} de {jid} está dañado: no registré el comentario "
+                      f"{comment['id']}.", file=sys.stderr)
+                return done
+            target = job_dir / COMMENTS_FILE
+            tmp = job_dir / (COMMENTS_FILE + ".tmp")
+            tmp.write_text(json.dumps(ids + [str(comment["id"])]), encoding="utf-8", newline="\n")
+            os.replace(tmp, target)
+    except (OSError, LockTimeout) as exc:
+        # The job already moved: warn, never crash; escalation time keeps it from reapplying.
+        print(f"Aviso: apliqué el comentario {comment['id']} a {jid} pero no pude registrarlo: "
+              f"{exc}", file=sys.stderr)
     return done
 
 
