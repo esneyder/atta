@@ -2441,6 +2441,19 @@ odd/tasks/             seguimiento de cada fase
 python -m unittest discover -s tests -v
 ```
 
+Para repartir los módulos de `tests/` entre los núcleos hay un runner solo con la librería estándar:
+
+```text
+python -m tests.run_parallel          # un proceso por núcleo
+python -m tests.run_parallel -j 4     # fija el número de procesos
+```
+
+Ejecuta exactamente los mismos tests que `discover` (usa el mismo descubrimiento y corre cada
+módulo en un subproceso `python -m unittest <módulo>`). Si todos pasan, sale con 0; si alguno falla
+o un módulo se cae, sale con 1 y la salida muestra el nombre del test y su traceback. Con `-j 1` corre
+todos los módulos en un solo proceso, como la corrida secuencial. `--list` imprime los ids
+descubiertos sin correrlos.
+
 Más de 1800 tests, sin red, con estado en carpetas temporales; GitHub se simula con
 `tests/fakegh/fakegh.py` vía `ATTA_GH`. El CI (`.github/workflows/ci.yml`) corre la suite en Ubuntu
 y Windows con Python 3.10 y 3.12 en cada PR contra `develop` (una vez por commit) y en cada push a
