@@ -165,6 +165,37 @@ class WatchCommandTests(Base):
         self.assertEqual((code, err), (0, ""))
 
 
+class Encoding(Base):
+    def write_bytes(self, data):
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "watch.json").write_bytes(data)
+
+    def test_utf16_watch_json_is_a_clear_error_not_a_crash(self):  # B2 (PowerShell default)
+        self.write_bytes('{"projects": []}'.encode("utf-16"))
+        with self.assertRaises(registry.RegistryError) as ctx:
+            registry.load()
+        self.assertIn("UTF-8", str(ctx.exception))
+
+    def test_watch_list_exits_two_on_utf16(self):
+        self.write_bytes('{"projects": []}'.encode("utf-16"))
+        code, out, err = run_cli("watch", "list")
+        self.assertEqual(code, 2)
+        self.assertIn("UTF-8", err)
+        self.assertEqual(out, "")
+
+    def test_add_refuses_on_utf16_and_leaves_the_file(self):
+        raw = '{"projects": []}'.encode("utf-16")
+        self.write_bytes(raw)
+        code, _, err = run_cli("watch", "add", str(self.project("a")))
+        self.assertEqual(code, 2)
+        self.assertIn("UTF-8", err)
+        self.assertEqual((self.home / "watch.json").read_bytes(), raw)
+
+    def test_utf8_with_bom_is_accepted(self):
+        self.write_bytes(b"\xef\xbb\xbf" + b'{"interval_s": 30}')
+        self.assertEqual(registry.load()["interval_s"], 30)
+
+
 class InitRegistersTests(Base):
     def run_init(self, *extra):
         root = self.project("nuevo")

@@ -1230,8 +1230,7 @@ class EndToEndTests(FlowBase):
         return ([json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
                 if path.exists() else [])
 
-    @unittest.skipIf(os.name == "nt", "POSIX signals")
-    def stop_while_an_agent_runs(self, sig):
+    def stop_while_an_agent_runs(self, sig, creationflags=0):
         intake = "DECISION: ACCEPT\nRISK: low\nSURFACES: none\n\n## Summary\n\nAgregar CSV.\n"
         self.plan.write_text(json.dumps({"agents": {"atta-exploradora": {
             "delay": 3, "json": ok_json(f"Listo.\n{OPEN_MARK}\n{intake}{CLOSE_MARK}\n")}}}),
@@ -1241,7 +1240,7 @@ class EndToEndTests(FlowBase):
         proc = subprocess.Popen(
             [sys.executable, "-m", "atta.spine.cli", "--project", str(self.root), "--jobs-dir",
              str(self.jobs_dir), "work", "--interval", "10"], env=env, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, encoding="utf-8")
+            stderr=subprocess.PIPE, text=True, encoding="utf-8", creationflags=creationflags)
         try:
             calls = Path(str(self.plan) + ".calls")
             deadline = time.monotonic() + 30
@@ -1250,7 +1249,10 @@ class EndToEndTests(FlowBase):
             self.assertTrue(calls.exists(), "the agent never started")
             time.sleep(0.5)
             sent = time.monotonic()
-            proc.send_signal(sig)
+            if callable(sig):
+                sig()
+            else:
+                proc.send_signal(sig)
             out, err = proc.communicate(timeout=60)
             waited = time.monotonic() - sent
         finally:
@@ -1266,14 +1268,70 @@ class EndToEndTests(FlowBase):
         status = json.loads((self.jobs_dir / ".work" / "status.json").read_text(encoding="utf-8"))
         self.assertIn(FLOW_JID, status["summary"])
         self.assertFalse(status["running"])
+        self.assertFalse((self.jobs_dir / ".work" / "stop").exists(), "the stop file is consumed")
 
+    def request_stop_file(self):
+        code = cli.main(["--project", str(self.root), "--jobs-dir", str(self.jobs_dir),
+                         "work", "--stop"])
+        self.assertEqual(code, 0)
+
+    def test_stop_file_waits_for_the_running_agent(self):  # U1 B4: portable stop, no signals
+        self.stop_while_an_agent_runs(self.request_stop_file)
+
+    def test_stale_stop_file_does_not_stop_a_new_conductor(self):  # U1 B4
+        work_dir = self.jobs_dir / ".work"
+        work_dir.mkdir(parents=True)
+        (work_dir / "stop").write_text("", encoding="utf-8")
+        intake = "DECISION: ACCEPT\nRISK: low\nSURFACES: none\n\n## Summary\n\nAgregar CSV.\n"
+        self.plan.write_text(json.dumps({"agents": {"atta-exploradora": {
+            "json": ok_json(f"Listo.\n{OPEN_MARK}\n{intake}{CLOSE_MARK}\n")}}}), encoding="utf-8")
+        code, out, err = self.work_once()
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"{FLOW_JID} atta-exploradora ok", out)
+        self.assertFalse((work_dir / "stop").exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
     def test_sigterm_waits_for_the_running_agent(self):  # B1, S5
         import signal
         self.stop_while_an_agent_runs(signal.SIGTERM)
 
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
     def test_sigint_waits_for_the_running_agent(self):  # B1, S5
         import signal
         self.stop_while_an_agent_runs(signal.SIGINT)
+
+    @unittest.skipUnless(os.name == "nt", "Ctrl+Break is Windows only")
+    def test_ctrl_break_waits_for_the_running_agent(self):  # U1 S5: how `atta watch run` stops it
+        import signal
+        self.stop_while_an_agent_runs(signal.CTRL_BREAK_EVENT,
+                                      creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+
+    def test_work_stop_without_a_conductor_writes_nothing(self):  # U1 B4
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(["--project", str(self.root), "--jobs-dir", str(self.jobs_dir),
+                             "work", "--stop"])
+        self.assertEqual(code, 0)
+        self.assertIn("No hay un conductor corriendo en este checkout", out.getvalue())
+        self.assertFalse((self.jobs_dir / ".work" / "stop").exists())
+
+    def test_work_stop_with_a_conductor_writes_the_stop_file(self):  # U1 B4
+        work_dir = self.jobs_dir / ".work"
+        work_dir.mkdir(parents=True)
+        out = io.StringIO()
+        with job_lock(work_dir, timeout=0), contextlib.redirect_stdout(out):
+            code = cli.main(["--project", str(self.root), "--jobs-dir", str(self.jobs_dir),
+                             "work", "--stop"])
+        self.assertEqual(code, 0)
+        self.assertIn("Pedí al conductor que se detenga", out.getvalue())
+        self.assertTrue((work_dir / "stop").exists())
+
+    def test_work_help_documents_stop(self):  # U1 B4
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+            cli.build_parser().parse_args(["work", "--help"])
+        self.assertIn("--stop", buf.getvalue())
+        self.assertIn("agentes en curso", buf.getvalue())
 
     def start_conductor_with_slow_spine_step(self):
         """A conductor (own session, like a shell job) whose `atta queue` is a 3 s fake step."""

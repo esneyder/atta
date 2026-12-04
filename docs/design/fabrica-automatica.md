@@ -228,7 +228,7 @@ pausa de --interval segundos (60 por defecto, mínimo 10) y otra vuelta
   de su cuenta. El costo que reporta cada corrida de `claude -p` se suma al job y se ve en el
   hormiguero y en `atta status` (U6 de `docs/PLAN.md`).
 - **Registro**: `atta/jobs/.work/work.log`, una línea por acción con hora, job, acción y resultado.
-- **Parada**: la primera señal (Ctrl+C o SIGTERM) espera a los agentes en curso; la segunda sale ya.
+- **Parada**: la primera señal (Ctrl+C o SIGTERM) espera a los agentes en curso; la segunda sale ya. `atta work --stop` hace lo mismo sin señales (archivo `atta/jobs/.work/stop`, igual en todos los sistemas); el conductor lo borra al arrancar y al salir.
 - **Arranque**: en primer plano (`atta work`) para la v1; como servicio del sistema en la
   sección 3, P5.
 - **Pendiente** de la propuesta original: `git fetch` antes de cada vuelta y el latido de varios
@@ -259,39 +259,43 @@ Descartado para la v1:
 #### Muchos repositorios en una máquina
 
 Un servicio por repositorio no escala: con diez repositorios serían diez servicios que instalar,
-actualizar y vigilar. En su lugar, **un solo supervisor por máquina** (`atta watch`, por construir) recorre una lista de
+actualizar y vigilar. En su lugar, **un solo supervisor por máquina** (`atta watch run`) recorre una lista de
 checkouts:
 
 ```json
 {
   "interval_s": 60,
+  "board_port": 8765,
   "projects": [
-    "/Users/esneyder/repos/kerniapp-app",
+    {"path": "/Users/esneyder/repos/kerniapp-app", "name": "kerniapp-app"},
     "/Users/esneyder/repos/kerniapp-api"
   ]
 }
 ```
 
-- El archivo vive fuera de los repositorios (por ejemplo `~/.config/atta/watch.json`, o la ruta
-  equivalente en Windows): describe la máquina, no un proyecto.
-- En cada vuelta, el supervisor consulta la cola de cada checkout con su propia configuración
-  (`atta/config.json` de ese repositorio) y deja trabajando al conductor `atta work` de cada checkout
-  que tenga trabajo (hoy `atta work` atiende un solo checkout).
+- El archivo vive fuera de los repositorios (`$ATTA_HOME/watch.json`; por defecto
+  `~/.config/atta/watch.json`, o `%APPDATA%\atta` en Windows): describe la máquina, no un proyecto.
+  `atta init` registra el proyecto solo (`--no-watch` lo evita); `atta watch add/remove/list` lo gestiona a mano.
+- En cada vuelta, el supervisor relee `watch.json` y deja corriendo un conductor `atta work` por
+  checkout (cada uno con su propia configuración, `atta/config.json` de ese repositorio). Respeta al
+  conductor que ya corra por otro lado (el lock manda) y, si un conductor propio falla tres veces
+  seguidas al arrancar, marca el proyecto «falla» y reintenta cada 10 vueltas. Un proyecto quitado de
+  `watch.json` se detiene con la parada propia del conductor (`atta work --stop`: su archivo de parada), nunca a mitad de un agente.
 - Los límites son los de cada repositorio: su `concurrency` y la cuenta de modelos que use (la
   misma o distinta por repositorio). El supervisor no agrega un tope de máquina.
 - Un checkout que falla (ruta inexistente, `gh` sin acceso, configuración inválida) se salta con
-  un aviso en el registro; no detiene a los demás.
+  un aviso en el registro (`watch.log`); no detiene a los demás.
 
 #### Qué necesita cada máquina
 
 ```text
 Máquina
 ├── un checkout por repositorio que atiende, cada uno con Atta configurada
-├── watch.json   → lista de checkouts e intervalo de consulta
+├── watch.json   → lista de checkouts, intervalo y puerto del hormiguero (en `$ATTA_HOME`)
 ├── gh autenticado como el usuario de Atta, con scope project
 ├── Claude Code autenticado (para los `claude -p --agent` del conductor)
-├── atta watch   → (por construir) un solo servicio: arranca con el sistema y se reinicia si cae
-└── atta-board   → el hormiguero, uno por checkout (ver «Qué revisas y dónde»)
+├── atta watch   → un solo servicio de usuario (`atta watch install`): arranca con el sistema y se reinicia si cae
+└── atta-board --machine → el hormiguero unificado, que arranca el supervisor (ver «Qué revisas y dónde»)
 ```
 
 En cada máquina, `gh` está autenticado con tu propio usuario: es el asignado que dispara la
@@ -312,14 +316,38 @@ conductor ya usa SIGTERM solo en POSIX y Ctrl+C en Windows).
 Se usa un servicio **de usuario**, no del sistema: Claude Code y `gh` guardan sus credenciales en
 la sesión del usuario.
 
-`atta watch --print-service` imprime la definición del servicio para el sistema actual, con las
-rutas de esa máquina, y el comando para instalarla. Atta **no** la instala sola: instalar un
-servicio es un cambio en el entorno que hace la persona.
+En macOS el servicio es `dev.atta.watch` (`~/Library/LaunchAgents`); en Linux, `atta-watch.service`
+(`~/.config/systemd/user`); en Windows, la tarea `AttaWatch`. Los tres ejecutan `atta watch run` con el
+PATH, el `PYTHONPATH` (para instalar desde un checkout) y el `ATTA_HOME` de quien lo instaló.
+
+**Decisión del usuario: Atta instala el servicio.** Primer uso en una máquina: `atta init` y
+`atta watch install` (registra el proyecto actual, escribe la definición y arranca el servicio;
+repetirlo la reescribe y recarga). Variantes: `--no-start` escribe la definición sin cargarla y
+`--dry-run` muestra archivo, contenido y comandos sin escribir ni ejecutar nada.
+`atta watch uninstall` lo detiene y lo quita (no toca `watch.json` ni los proyectos).
+`atta watch print-service` imprime la definición para el sistema actual y los comandos, para
+quien prefiera instalarla a mano. En Linux, `atta watch install` solo sugiere
+`loginctl enable-linger $USER` (para que siga sin sesión abierta); no lo ejecuta.
+
+El supervisor (`atta watch run`) es uno por máquina (lock en la carpeta de Atta) y se detiene con
+Ctrl+C, SIGTERM o creando el archivo `watch.stop` en esa carpeta (lo único que funciona igual en los
+tres sistemas, también bajo `pythonw`, sin consola). Al parar, escribe el archivo de parada de cada
+conductor que arrancó y espera a que terminen sus agentes; mientras espera, `atta watch status` dice
+«se está deteniendo». Qué hace `watch.stop` según el sistema: en macOS el LaunchAgent usa
+`KeepAlive` con `SuccessfulExit: false` y en Linux `Restart=on-failure`, así que una salida limpia
+no se reinicia; en Windows es lo que usa `atta watch uninstall` en vez de `schtasks /End` (que mata
+al supervisor de golpe). La tarea de Windows corre un `.cmd` generado en la carpeta de Atta que fija
+`PATH`, `PYTHONPATH` y `ATTA_HOME` del instalador. Con `--no-start` en Windows no se crea la tarea:
+solo se escriben los archivos y se imprime el comando para registrarla. Un hijo que muere al
+arrancar se marca «falla» y deja el final de su registro en `watch.log`.
 
 #### Latido y máquinas caídas
 
-- El supervisor escribe un latido local (hora de la última vuelta y de la última corrida por
-  checkout). `atta watch --status` lo muestra: si está vivo, pausado o qué checkout falló.
+- El supervisor escribe un latido local (`watch-status.json` en la carpeta de Atta, atómico, en cada
+  vuelta; su registro es `watch.log`). `atta watch status` lo muestra: si el supervisor está vivo
+  o detenido (latido más viejo que 3 intervalos o proceso inexistente), el estado de cada
+  proyecto (corriendo, arrancado, pausado, falta, falla) y la URL del hormiguero. Sale 0 si está
+  vivo y 1 si no.
 - Si una máquina se apaga a mitad de un job, al volver lo reanuda: el estado vive en la espina
   (`resume`). Ninguna otra máquina toma sus jobs.
 - Detectar desde fuera una máquina caída (tarjetas que no avanzan) queda fuera de la v1. La señal
@@ -332,12 +360,13 @@ servicio es un cambio en el entorno que hace la persona.
 | Cola, tareas esperando tu respuesta, tareas en revisión | GitHub Projects: la vista compartida de todas las máquinas |
 | PR listos para merge | GitHub: el PR, la label `atta:needs-review` y tus notificaciones |
 | Preguntas de la Exploradora | Comentario en el issue y columna «Needs info» |
-| Detalle de un job (rondas, costo, veredictos) | El hormiguero de la máquina que lo corrió |
+| Detalle de un job (rondas, costo, veredictos) | El hormiguero de la máquina que lo corrió (`atta-board --machine`) |
+| Si el supervisor está vivo y cómo va cada proyecto | `atta watch status` |
 
-El hormiguero sigue igual: de solo lectura y escuchando solo en `127.0.0.1`. Hoy muestra un
-proyecto por proceso, así que con varios repositorios en una máquina hay un hormiguero por
-checkout, cada uno en su puerto. Un hormiguero que reúna todos los checkouts de `watch.json` es
-una mejora futura, no parte de la v1. Para verlo desde otra máquina se usa un túnel
+El hormiguero sigue escuchando solo en `127.0.0.1`. **Hay un hormiguero por máquina**
+(`atta-board --machine`), que reúne los proyectos de `watch.json`; el supervisor lo arranca y lo
+mantiene en `board_port` (8765 por defecto). `atta-board --project X` sigue sirviendo un solo
+proyecto, como antes. Para verlo desde otra máquina se usa un túnel
 (`ssh -L 8765:localhost:8765 <máquina>`) o una red privada como Tailscale; nunca se expone el
 puerto a la red. Si la tarjeta y el hormiguero no coinciden, manda la espina: el hormiguero la lee
 directamente y la tarjeta es un reflejo que puede atrasarse.
@@ -394,7 +423,7 @@ la v1:
 | A ✅ | P1: skill de tickets en gentle-ai (`atta-ticket`, hecha) | Bajo | — |
 | B | P2: `trigger.source = project` en `atta queue` y sincronización de columnas | Medio (toca la cola) | — |
 | C | P3: conductor `atta work` con lock, pausa, runner sin preguntas (`acceptEdits` + `--allowedTools Bash` + guard + verificación de integridad del cableado) y límite por etapa. **Hecho (A3)**; falta correrlo en el sandbox, en Windows y con errores reales de `claude` | Alto (ejecución sin supervisión) | — |
-| C2 | P5: `watch.json` con varios checkouts (supervisor `atta watch`), servicio por sistema operativo y latido local; primero una máquina, luego las demás | Alto (entorno y ejecución sin supervisión) | C |
+| C2 | P5: `watch.json` con varios checkouts (supervisor `atta watch run`), servicio de usuario que instala `atta watch install`, latido local (`atta watch status`) y hormiguero unificado (`atta-board --machine`); primero una máquina, luego las demás | Alto (entorno y ejecución sin supervisión) | C |
 | D | P4: interfaz de tracker y adaptador de Linear | Medio | B |
 
 A y B son independientes. C ya está hecha y funciona con la cola por label; B (el disparador por tablero) se suma después. A (P1) está hecha; quedan B (P2), C2 (P5) y D. C2 empieza

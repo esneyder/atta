@@ -114,9 +114,13 @@ def load() -> dict:
     """The registry; an empty one when watch.json does not exist."""
     path = watch_file()
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")  # tolerates the BOM Notepad adds
     except FileNotFoundError:
         return parse({}, path)
+    except UnicodeDecodeError:
+        raise RegistryError(
+            f"{path} no está en UTF-8 (PowerShell suele guardar en UTF-16). Guárdalo como "
+            "UTF-8 y vuelve a intentar.") from None
     except OSError as exc:
         raise RegistryError(f"No pude leer {path}: {exc.strerror or exc}.") from exc
     try:
