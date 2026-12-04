@@ -1485,6 +1485,38 @@ class GateConfigRecoveryTest(NextBase):
         self.assertEqual(self.decide(), self.run_action("advance", JID, "gate",
                                                         then=[self.gate_argv()]))
 
+    def stop_hashed(self, text):
+        """A config stop recorded with the hash of the checks.json at failure time (S3)."""
+        self.checks(text)
+        job = self.jobs.load(JID)
+        job["gate_failure"] = {"kind": "config", "reason": "atta/checks.json no tiene checks.",
+                               "config_hash": gate.config_hash(self.root)}
+        self.jobs.save(job)
+        machine.advance(self.jobs, JID, "needs-human")
+        self.job = self.jobs.load(JID)
+
+    def test_changed_checks_json_retries_even_if_still_broken_without_a_round(self):
+        self.stop_hashed('{"checks": []}')
+        self.assertEqual(self.decide()["action"], "wait")  # unchanged: waits as before
+        self.checks('{"checks": [], "timeout_s": 5}')
+        self.assertEqual(self.decide(), self.run_action("advance", JID, "gate",
+                                                        then=[self.gate_argv()]))
+        before = self.jobs.load(JID)
+        machine.advance(self.jobs, JID, "gate")
+        after = self.jobs.load(JID)
+        for key in ("gate_rounds", "review_rounds", "total_rounds"):
+            self.assertEqual(before[key], after[key])
+
+    def test_unchanged_checks_json_does_not_retry_when_hash_is_stored(self):
+        self.stop_hashed('{"checks": []}')
+        self.assertEqual(self.decide()["action"], "wait")
+
+    def test_old_job_without_hash_keeps_waiting_while_broken(self):
+        self.checks('{"checks": []}')
+        self.stop()
+        self.checks('{"checks": [], "timeout_s": 5}')
+        self.assertEqual(self.decide()["action"], "wait")
+
     def test_only_after_a_config_stop(self):
         self.checks(OK_CHECKS)
         self.stop(kind="code")
@@ -1587,6 +1619,12 @@ class GateConfigEndToEndTest(NextBase):
         self.assertNotIn("gate_failure", self.jobs.load(JID))
         self.assertEqual(self.now(), self.run_action("advance", JID, "review"))
         self.assertEqual(self.counters(), (0, 0, 0))
+
+    def test_the_gate_stores_the_config_hash_on_a_config_fail(self):
+        result = self.gate()
+        self.assertEqual(result.kind, "config")
+        failure = self.jobs.load(JID)["gate_failure"]
+        self.assertEqual(failure["config_hash"], gate.config_hash(self.root))
 
     def test_code_fail_still_spends_a_round(self):
         self.checks(json.dumps({"checks": [{"name": "rojo",

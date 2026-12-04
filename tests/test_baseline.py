@@ -826,6 +826,45 @@ class FetchTests(BaselineBase):
                               "referencia origin/develop que ya tenía.\n")
 
 
+class ArtifactTests(BaselineBase):
+    """S2: untracked files the checks leave are recorded and warned about; never a failure."""
+
+    def leave_artifacts(self):
+        write(self.script, "import os, sys\nos.makedirs('pkg.egg-info', exist_ok=True)\n"
+                           "open('pkg.egg-info/x', 'w').write('x')\nsys.exit(0)\n")
+
+    def test_artifacts_are_recorded_in_the_cache_and_the_result_stays_green(self):
+        self.leave_artifacts()
+        result = self.check()
+        self.assertEqual(result["result"], "pass")
+        self.assertEqual(result["artifacts"], ["pkg.egg-info/"])
+        cached = json.loads(self.cache_file().read_text(encoding="utf-8"))
+        self.assertEqual(cached["artifacts"], ["pkg.egg-info/"])
+        self.assertEqual(self.check()["artifacts"], ["pkg.egg-info/"])  # cached read
+
+    def test_warning_and_doctor_line_name_the_paths(self):
+        self.leave_artifacts()
+        result = self.check()
+        self.assertEqual(baseline.warning(self.cfg, self.sha, result), (
+            "Aviso: Los checks dejan archivos sin seguimiento: `pkg.egg-info/`. "
+            "Agrégalos al .gitignore."))
+        status, text = baseline.describe(self.root, cfg_with("warn"), jobs_dir=self.jobs_dir)
+        self.assertEqual(status, "warn")
+        self.assertIn("Los checks dejan archivos sin seguimiento: `pkg.egg-info/`. "
+                      "Agrégalos al .gitignore.", text)
+
+    def test_clean_checks_record_no_artifacts_and_no_warning(self):
+        result = self.check()
+        self.assertEqual(result["artifacts"], [])
+        self.assertIsNone(baseline.warning(self.cfg, self.sha, result))
+        self.assertEqual(baseline.describe(self.root, cfg_with("warn"),
+                                           jobs_dir=self.jobs_dir)[0], "ok")
+
+    def test_an_older_cache_without_artifacts_does_not_warn(self):
+        old = {"sha": self.sha, "result": "pass", "attempts": 1, "duration_s": 1.0}
+        self.assertIsNone(baseline.warning(self.cfg, self.sha, old))
+
+
 class DoctorLineTests(BaselineBase):
     def describe(self, mode="warn"):
         return baseline.describe(self.root, cfg_with(mode), jobs_dir=self.jobs_dir)

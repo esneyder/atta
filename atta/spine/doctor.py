@@ -324,8 +324,12 @@ def _baseline(r: Report, root: Path, cfg: dict, is_repo: bool, jobs_dir=None) ->
     if status == "ok":
         r.ok(text)
     else:
-        r.warn(text, f"Pon {cfg['integration_branch']} en verde y corre atta baseline --refresh "
-                     "(con enforce, Atta no empieza jobs nuevos sobre una base en rojo).")
+        if "dejan archivos sin seguimiento" in text:
+            r.warn(text, "Agrega esos archivos al .gitignore y corre atta baseline --refresh.")
+        else:
+            r.warn(text, f"Pon {cfg['integration_branch']} en verde y corre atta baseline "
+                         "--refresh (con enforce, Atta no empieza jobs nuevos sobre una base "
+                         "en rojo).")
 
 
 def _stalled(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:

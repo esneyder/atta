@@ -474,6 +474,70 @@ def dirty_entries(worktree: Path) -> list[str]:
     return out
 
 
+def untracked_paths(worktree: Path) -> list[str]:
+    """Untracked, not ignored paths (a fully untracked directory is one entry with a trailing
+    slash), straight from git."""
+    raw = _git(Path(worktree), "ls-files", "--others", "--exclude-standard", "--directory",
+               "-z").decode("utf-8", "replace")
+    return [e for e in raw.split("\0") if e]
+
+
+def _remove_untracked(worktree: Path, rels: list[str]) -> list[str]:
+    """Delete exactly the given untracked paths inside `worktree` (never anything outside it,
+    never a nested repository); returns the ones that could not be removed."""
+    import shutil
+    root = Path(worktree).resolve()
+    left = []
+    for rel in rels:
+        target = root / rel.rstrip("/")
+        try:
+            inside = target.parent.resolve() == root or root in target.parent.resolve().parents
+            if not inside or target.resolve() == root:
+                left.append(rel)
+            elif target.is_symlink() or target.is_file():
+                target.unlink()
+            elif target.is_dir() and not (target / ".git").exists():
+                shutil.rmtree(target)
+            elif target.exists():
+                left.append(rel)
+        except OSError:
+            left.append(rel)
+    return left
+
+
+def config_hash(main_checkout: Path) -> str:
+    """Hash of what the Filtro reads as configuration in the main checkout: atta/checks.json,
+    sgconfig.yml and the ast-grep rule files (S3). Missing files count as empty."""
+    import hashlib
+    main_checkout = Path(main_checkout)
+    files = [main_checkout / CHECKS_RELPATH]
+    try:
+        info = ast_grep_rules(main_checkout)
+    except GateError:
+        info = {"config": None}
+    if info.get("config") is not None:
+        files.append(Path(info["config"]))
+        try:
+            keys = _sgconfig_keys(Path(info["config"]).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            keys = {}
+        for d in keys.get("ruleDirs", []):
+            if d and (main_checkout / d).is_dir():
+                files += sorted(f for f in (main_checkout / d).rglob("*") if f.is_file())
+    digest = hashlib.sha256()
+    for f in files:
+        try:
+            data = f.read_bytes()
+        except OSError:
+            data = b""
+        try:
+            name = f.relative_to(main_checkout).as_posix()
+        except ValueError:
+            name = f.name
+        digest.update(name.encode() + b"\0" + data + b"\0")
+    return digest.hexdigest()
+
+
 def _entry_text(paths) -> str:
     return " → ".join(f"`{p}`" for p in paths)
 
@@ -1048,7 +1112,8 @@ def _after_colon(text: str) -> str:
     return text
 
 
-def _record_failure(job_dir: Path, jid: str, kind: str | None, reason: str | None) -> None:
+def _record_failure(job_dir: Path, jid: str, kind: str | None, reason: str | None,
+                    cfg_hash: str | None = None) -> None:
     """job.json `gate_failure` = {kind: config, reason} of a config FAIL; any other outcome
     removes it (job.json is only written when it changes)."""
     from .lock import job_lock
@@ -1060,6 +1125,8 @@ def _record_failure(job_dir: Path, jid: str, kind: str | None, reason: str | Non
         with job_lock(job_dir):
             job = jobs.load(jid)
             value = {"kind": kind, "reason": reason} if kind else None
+            if value is not None and kind == KIND_CONFIG and cfg_hash:
+                value["config_hash"] = cfg_hash
             if job.get("gate_failure") == value:
                 return
             if value is None:
@@ -1132,6 +1199,7 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
         base_red = baseline.failing_checks(main_checkout, config, base_sha,
                                            jobs_dir=round_dir.parent.parent) or None
     failures: list[_CheckRun] = []
+    untracked_before = untracked_paths(worktree) if not blocked else []
     scope_fail = scope["fail"] if scope is not None else None
     if not blocked and not scope_fail:
         sg = run_ast_grep(main_checkout, worktree, _scan_files(entries), spec["timeout_s"])
@@ -1186,6 +1254,18 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
         if bugfix_msg:
             passed = False
             summary = f"El Filtro no pasó: {_after_colon(bugfix_msg)}"
+    artifacts, left_over, modified = [], [], []
+    if runs or bugfix_msg is not None or (build and not blocked and passed):
+        after = dirty_entries(worktree)
+        artifacts = [p for p in untracked_paths(worktree) if p not in untracked_before]
+        modified = [e for e in after if e not in dirty and not e.startswith("?? ")]
+        if artifacts:
+            left_over = _remove_untracked(worktree, artifacts)
+        if modified and passed:
+            passed = False
+            shown = ", ".join(f"`{e[3:] if e[2:3] == ' ' else e}`" for e in modified[:5])
+            summary = ("El Filtro no pasó: los checks modificaron archivos rastreados por git "
+                       f"({shown}); un check reescribe archivos del repo, haz que no lo haga.")
     failure_kind = None
     if not passed:
         config_fail = bool(problems) or (sg_fail is not None and sg.get("kind") == KIND_CONFIG)
@@ -1247,6 +1327,17 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
         md += [f"- `{line}`" for line in dirty[:TAIL_LINES]]
     else:
         md.append("Limpio.")
+    if modified:
+        md += ["", "## Archivos modificados por los checks", "",
+               "Los checks cambiaron archivos rastreados por git (esto es una falla real):", "",
+               *[f"- `{line}`" for line in modified[:TAIL_LINES]]]
+    if artifacts:
+        md += ["", "## Archivos generados por los checks", "",
+               "Los checks crearon estos archivos sin seguimiento; no cuentan como cambios "
+               "sin commitear" + (" y se borraron:" if not left_over else
+                                   " (no se pudieron borrar todos):"), "",
+               *[f"- `{p}`" for p in artifacts[:TAIL_LINES]], "",
+               "Agrégalos al .gitignore para que no aparezcan."]
     if fresh_lines:
         md += ["", *fresh_lines]
     if scope is not None:
@@ -1297,8 +1388,8 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
                       _sentence(summary.removeprefix("El Filtro no pasó: ")))
         elif failure_kind == KIND_BASE:
             reason = _sentence(summary.removeprefix("El Filtro no pasó: "))
-        _record_failure(round_dir.parent, job_id,
-                        failure_kind if reason else None, reason)
+        _record_failure(round_dir.parent, job_id, failure_kind if reason else None, reason,
+                        config_hash(main_checkout) if failure_kind == KIND_CONFIG else None)
 
     return GateResult(passed, commit, failed_name, duration, summary,
                       round_dir / f"{kind}.md", log_path,

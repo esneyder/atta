@@ -972,7 +972,8 @@ atta next 12-agregar-exportacion-a-csv
 #   → {"action": "run", "argv": ["atta", "advance", "12-agregar-exportacion-a-csv", "gate"], "then": [["atta", "gate", "12-agregar-exportacion-a-csv", "--worktree", "…", "--base", "origin/develop"]]}
 ```
 
-Mientras el problema siga, `atta next` espera (`wait`) con el motivo. Una falla de **código**
+Mientras el problema siga, `atta next` espera (`wait`) con el motivo; si cambias `atta/checks.json`
+(o las reglas de ast-grep), `atta next` reintenta el Filtro solo, sin gastar ronda. Una falla de **código**
 (`KIND: code`) sigue como siempre: vuelve a `build` y gasta una ronda.
 
 Si el check que falla **ya fallaba en la base** de la que salió el job (`KIND: base`, sección 9,
@@ -1825,7 +1826,11 @@ niega todo `--force*`, también `--force-with-lease=…`.
    comando que existe y aun así sale `127` sigue siendo una falla `code`. El siguiente `/atta run`
    vuelve a correr el Filtro solo cuando el comando ya existe. También son `config` las reglas de `ast-grep` sin el binario o que no pasan sus propios
    tests. Una falla `config` no corre nada más y nunca gasta ronda: `atta next` manda el job a
-   `needs-human` y, corregida, repite el Filtro en la misma ronda. Todo lo demás (rutas
+   `needs-human` y, corregida, repite el Filtro en la misma ronda. Además, el Filtro guarda en
+    `job.json` (`gate_failure.config_hash`) un hash de `atta/checks.json`, `sgconfig.yml` y sus
+    reglas; si cambian después de la falla, `atta next` reintenta solo, aunque aún quede otro
+    problema (si lo hay, vuelve a detenerse con el motivo nuevo y sin gastar ronda). Un job
+    anterior sin ese hash sigue como antes. Todo lo demás (rutas
    protegidas, worktree sucio, alcance con `scope.enforce`, hallazgos de `ast-grep`, un check que
    falla o vence) es `code`.
 1. **Valida la base** (`--base`): rechaza refs vacías, que empiecen con `-`, que no existan, que sean
@@ -1834,8 +1839,17 @@ niega todo `--force*`, también `--force-with-lease=…`.
 2. **Rutas protegidas**: si el diff **agrega, modifica, renombra o borra** cualquier ruta bajo
    `protected_paths`, falla sin correr checks. La comparación no distingue mayúsculas
    (`ATTA/checks.json` cuenta como `atta/checks.json`) y en un renombre se revisan las dos rutas.
-3. **Worktree limpio**: si hay cambios sin commitear, falla («El Filtro no pasó: el worktree tiene
-   cambios sin commitear.»).
+3. **Worktree limpio**: si hay cambios sin commitear **antes** de correr los checks, falla («El
+   Filtro no pasó: el worktree tiene cambios sin commitear.») y no corre nada. Los archivos que
+   crean los propios checks (`__pycache__/`, `*.egg-info/`, `.pytest_cache`, `node_modules/.cache`…)
+   no cuentan: el Filtro mira el árbol antes y después de los checks, y lo que aparece sin
+   seguimiento en git tras correrlos lo **borra** (solo esas rutas, nunca un archivo rastreado ni
+   uno sin seguimiento que ya existía) y lo lista en `## Archivos generados por los checks` de
+   `checks.md`. Agrégalos al `.gitignore` del proyecto para que ni aparezcan. Si un check **modifica
+   un archivo rastreado** (un formateador que reescribe código), es una falla real de tipo `code`
+   («los checks modificaron archivos rastreados por git (…)»): el Filtro no revierte nada; haz que
+   el check no escriba (por ejemplo `--check`) o commitea el resultado. Vale igual para
+   `merge-checks`.
 4. **Frescura** (solo `checks`): con `git ls-remote` (sin fetch) revisa si `develop` del checkout
    principal está atrás de `origin/develop`. Solo avisa, en `## Frescura`.
 5. **Alcance** (solo `checks`; código en `scope.py`): compara el diff con `FILES:` de `spec.md`
@@ -1979,6 +1993,11 @@ igual en Windows, macOS y Linux.
   `atta/jobs/.baseline/events.jsonl`; `atta start` lo copia al `events.jsonl` del job y guarda
   `base_sha` y `baseline` en `job.json`. Un job que empezó con el resultado pendiente recibe su
   registro cuando está en la caché (siguiente `atta queue` o `atta status`).
+- **Archivos que dejan los checks.** Tras correr los checks, el baseline lista lo que quedó sin
+  seguimiento en su worktree temporal y lo guarda en la caché (`artifacts`). No es una falla: avisa
+  en `atta queue`, `atta start`, `atta baseline` y `atta doctor` («Los checks dejan archivos sin
+  seguimiento: `pkg.egg-info/`. Agrégalos al .gitignore.»), para que un `checks.json` o un
+  `.gitignore` defectuoso se detecten antes de afectar a los jobs.
 - **Limpieza.** Un worktree huérfano (un proceso cortado, o Windows con un archivo abierto) se borra
   en el siguiente chequeo.
 - **Comando.** `atta baseline [--refresh|--clear]` (sección 7.2) y la línea de `atta doctor`
@@ -2582,6 +2601,20 @@ Para verificar las plantillas de los agentes: `python atta/templates/claude/chec
 
 ## 16. Solución de problemas
 
+### «El Filtro no pasó: el worktree tiene cambios sin commitear»
+
+Hay cambios reales sin commitear en el worktree del job (míralos en `## Worktree` de `checks.md`):
+la Cortadora debe commitearlos o descartarlos. Los archivos que generan los checks
+(`__pycache__/`, `*.egg-info/`, `.pytest_cache`…) ya no cuentan: el Filtro los borra y los lista en
+`## Archivos generados por los checks`; agrégalos al `.gitignore` para que no se creen en el árbol.
+Si el motivo es «los checks modificaron archivos rastreados por git», un check reescribe archivos
+del repo (formateador sin `--check`): cámbialo en `atta/checks.json`.
+
+### Un job quedó en `needs-human` por configuración
+
+Corrige `atta/checks.json` (o `sgconfig.yml` y sus reglas) en el checkout principal: `atta next`
+detecta que cambió desde la falla y vuelve a correr el Filtro solo, sin gastar ronda.
+
 ### «Pon al día el checkout principal» (un job espera en intake, spec o spec-review)
 
 `atta next` responde `wait` en esas etapas cuando el checkout principal no está al día, para no
@@ -2615,6 +2648,7 @@ cambia nada; revisa, en orden:
 | Remoto `origin` y `origin/develop` | `✗`: Atta integra solo en `develop`; créala en `origin` |
 | Checkout principal en `develop` | `✗`: «Atta lee checks.json y las reglas desde develop. Corre: git switch develop» (en `main` el Filtro lee otro `checks.json`) |
 | `gate.baseline` (H3): el modo y el último resultado de los checks sobre el `origin/develop` local (no corre nada ni usa la red) | `⚠` si esa base está en rojo: deja `develop` en verde y corre `atta baseline --refresh`; sin resultado dice «sin chequear» (`ok`) |
+| `gate.baseline` con archivos sin seguimiento tras los checks | `⚠`: «Los checks dejan archivos sin seguimiento: … Agrégalos al .gitignore.» (corre `atta baseline --refresh` después) |
 | Checkout principal al día con `origin/develop` | `⚠`: `git pull --ff-only origin develop` (el Filtro lee `checks.json` de ahí) |
 | `gh` instalado, con sesión y con acceso al repo (`gh repo view`) | `✗`: `gh auth login`, o `gh auth switch -u <usuario>` a la cuenta con acceso |
 | Labels de Atta en el repo (incluidas `atta:needs-review` y `atta:ratchet`) | `✗`: corre `atta init` en tu terminal (crea las que faltan) |
