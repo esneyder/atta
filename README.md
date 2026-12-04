@@ -1108,14 +1108,20 @@ new     #9     -                        -       sin job; hay cupo (1 de 3 corrie
 
 **Dependencias entre issues.** La plantilla del ticket termina con `## Dependencias` y líneas como
 `- Depende de #3` o `Depende de #3, #5` («Ninguna» si no hay). La espina lee «Depende de #n»
-(sin importar mayúsculas; uno o varios `#n`, separados por coma o «y»; solo de este repositorio)
+(sin importar mayúsculas; también «Depende de: #n» y «**Depende de** #n»; uno o varios `#n`,
+separados por coma, «y» o «y de»; solo de este repositorio; «No depende de #n» y un `#n` de
+otro repositorio no cuentan)
 del cuerpo del issue, sin depender de que ningún modelo lo copie. Se suma al `BLOCKED-BY` de la
 Exploradora, no lo reemplaza. Un bloqueador está resuelto cuando su job está `merged` o su issue
 cerrado. El orden sigue siendo el número de issue (no hay prioridad aparte): puedes encolar todos
 los issues de una vez y la fábrica los toma en el orden correcto.
 
 `--plan` es una vista previa de solo lectura (no crea jobs ni escribe en GitHub): muestra las tandas
-antes de lanzar `atta work`.
+antes de lanzar `atta work`; funciona también con un conductor `atta work` en marcha. «arranca ya»
+son exactamente las filas que `atta queue` marca `new`; el resto va «después de #n» (o «cuando haya
+cupo» si solo lo frena el límite de concurrencia). Los jobs en curso y los que esperan a una
+persona (`needs-human`, `needs-info`) aparecen aparte («Esperando a una persona: #1 … (needs-human)»).
+Con `--json`: `waves` (cada una con `now` y `after`), `running`, `human`, `finished`, `waiting`, `held`.
 
 ```text
 > atta queue --plan

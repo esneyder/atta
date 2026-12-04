@@ -38,7 +38,12 @@ def by_issue(job_list: list[dict]) -> dict[int, dict]:
     return {n: job_for_issue(job_list, n) for n in numbers}
 
 
-_DEPENDS = re.compile(r"depende\s+de\s+(#\d+(?:\s*(?:,|\by\b)\s*#\d+)*)", re.IGNORECASE)
+# «Depende de #4», «Depende de: #4», «**Depende de** #4», «Depende de #7 y de #4». A «no» right
+# before («No depende de #4») negates it; «o/r#4» (another repo) and «#n» never match.
+_REF = r"(?<![\w/])#\d+"
+_DEPENDS = re.compile(
+    rf"(\bno\s+)?depende\s+de\s*(?::\s*)?(?:\*+\s*)?(?:_+\s*)?"
+    rf"(?P<refs>{_REF}(?:\s*(?:,|\by\b)\s*(?:de\s+)?{_REF})*)", re.IGNORECASE)
 
 
 def parse_depends(body, own: int | None = None) -> list[int]:
@@ -48,7 +53,9 @@ def parse_depends(body, own: int | None = None) -> list[int]:
         return []
     found: list[int] = []
     for match in _DEPENDS.finditer(body):
-        for n in re.findall(r"#(\d+)", match.group(1)):
+        if match.group(1):  # «No depende de #4»
+            continue
+        for n in re.findall(r"#(\d+)", match.group("refs")):
             number = int(n)
             if number != own and number not in found:
                 found.append(number)

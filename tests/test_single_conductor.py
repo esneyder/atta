@@ -65,6 +65,19 @@ class SingleConductorTests(TempDirMixin, unittest.TestCase):
                 self.assertEqual(self.atta(*argv), (2, "", MESSAGE))
                 self.assertEqual(self.snapshot(), before)
 
+    def test_queue_plan_is_read_only_and_passes_but_plain_queue_is_refused(self):
+        with self.conductor():
+            for argv in (("queue", "--plan"), ("queue", "--plan", "--json")):
+                with self.subTest(argv=argv), mock.patch(
+                        "atta.spine.flow.github.list_issues", return_value=[]):
+                    before = self.snapshot()
+                    code, out, err = self.atta(*argv)
+                    self.assertEqual((code, err), (0, ""))
+                    self.assertNotEqual(out, "")
+                    self.assertEqual(self.snapshot(), before)
+            self.assertEqual(self.atta("queue"), (2, "", MESSAGE))
+            self.assertEqual(self.atta("queue", "--json"), (2, "", MESSAGE))
+
     def test_next_is_refused_with_the_exact_message(self):
         with self.conductor():
             self.assertEqual(self.atta("next", "J"), (2, "", MESSAGE))

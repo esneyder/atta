@@ -110,6 +110,12 @@ class QueueDepsTests(DepsBase):
         self.make_job(5, "build", intake=intake)
         self.assertEqual(self.queue()[5]["action"], "wait")
 
+    def test_placeholder_cross_repo_and_own_number_are_ignored(self):
+        self.put((1, "Depende de #n"), (2, "Depende de otro/repo#9"), (3, "Depende de #3"),
+                 (4, "No depende de #1"))
+        rows = self.queue(config.with_defaults({"concurrency": 9}))
+        self.assertEqual([rows[n]["action"] for n in (1, 2, 3, 4)], ["new"] * 4)
+
     def test_one_list_call_and_no_issue_views(self):
         self.put((1, None), (2, "Depende de #1"), (3, "Depende de #2"))
         self.queue()
@@ -140,6 +146,19 @@ class StartDepsTests(DepsBase):
         self.assertEqual(code, 2)
         self.assertIn("rechazado: decide una persona.", err)
         self.assertEqual(self.store.list_ids(), ["1-tarea-1"])
+
+    def test_cycle_among_issues_without_jobs_refuses_with_the_hold_reason(self):
+        self.put((4, "Depende de #5"), (5, "Depende de #4"))
+        code, out, err = self.run_cmd("start", "4")
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err, "#4: dependencia circular (#4 → #5 → #4): decide una persona.\n")
+        self.assertEqual(self.store.list_ids(), [])
+        self.assertEqual([c for c in self.gh_calls() if c[:2] != ["issue", "view"]], [])
+
+    def test_refused_start_writes_nothing_to_github(self):
+        self.put((2, "Depende de #1"), (1, None))
+        self.assertEqual(self.run_cmd("start", "2")[0], 2)
+        self.assertEqual([c for c in self.gh_calls() if c[:2] != ["issue", "view"]], [])
 
     def test_start_goes_through_when_the_blocker_is_merged_and_stores_depends_on(self):
         self.put((2, "Depende de #1"))
@@ -177,11 +196,54 @@ class PlanTests(DepsBase):
         self.put((1, None), (2, None), (3, "Depende de #4"), (4, None))
         self.make_job(4, "build")
         out = self.plan(cfg=config.with_defaults({"concurrency": 2}))
+        # A3: #2 is held only by capacity, so it does not borrow #3's blocker.
         self.assertEqual(out.splitlines(), [
             "En curso: #4 Tarea 4 (build)",
             "Tanda 1 (arranca ya): #1 Tarea 1",
-            "Tanda 2 (después de #4): #2 Tarea 2, #3 Tarea 3",
+            "Tanda 2 (cuando haya cupo): #2 Tarea 2",
+            "Tanda 3 (después de #4): #3 Tarea 3",
         ])
+        data = json.loads(self.plan("--json", cfg=config.with_defaults({"concurrency": 2})))
+        self.assertEqual([(w["wave"], w["now"], w["after"]) for w in data["waves"]],
+                         [(1, True, []), (2, False, []), (3, False, [4])])
+
+    def test_blocked_by_a_running_job_is_never_arranca_ya(self):  # B1
+        self.put((1, None), (2, "Depende de #1"))
+        self.make_job(1, "intake")
+        cfg = config.with_defaults({"concurrency": 3})
+        self.assertEqual(self.queue(cfg)[2]["action"], "wait")
+        out = self.plan(cfg=cfg)
+        self.assertNotIn("arranca ya", out)
+        self.assertEqual(out.splitlines(), ["En curso: #1 Tarea 1 (intake)",
+                                            "Tanda 1 (después de #1): #2 Tarea 2"])
+        data = json.loads(self.plan("--json", cfg=cfg))
+        self.assertEqual([w["now"] for w in data["waves"]], [False])
+
+    def test_diamond_waves_and_read_only(self):
+        self.put((1, None), (2, "Depende de #1"), (3, "Depende de #1"),
+                 (4, "Depende de #2 y #3"))
+        out = self.plan(cfg=config.with_defaults({"concurrency": 3}))
+        self.assertEqual(out.splitlines(), [
+            "Tanda 1 (arranca ya): #1 Tarea 1",
+            "Tanda 2 (después de #1): #2 Tarea 2, #3 Tarea 3",
+            "Tanda 3 (después de #2 y #3): #4 Tarea 4",
+        ])
+        self.assertEqual(self.store.list_ids(), [])
+
+    def test_jobs_waiting_for_a_person_are_listed(self):  # A1
+        self.put((1, None), (2, "Depende de #1"), (3, None))
+        self.make_job(1, "needs-human")
+        self.make_job(3, "needs-info")
+        cfg = config.with_defaults({"concurrency": 3})
+        out = self.plan(cfg=cfg)
+        self.assertEqual(out.splitlines(), [
+            "Esperando a una persona: #1 Tarea 1 (needs-human)",
+            "Esperando a una persona: #3 Tarea 3 (needs-info)",
+            "En espera: #2 espera a #1: todavía no está mergeado.",
+        ])
+        data = json.loads(self.plan("--json", cfg=cfg))
+        self.assertEqual([(h["issue"], h["stage"]) for h in data["human"]],
+                         [(1, "needs-human"), (3, "needs-info")])
 
     def test_json(self):
         self.put((1, None), (2, "Depende de #1"))

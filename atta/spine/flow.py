@@ -464,10 +464,14 @@ def _mark_stalled(rows: list[dict], job_list: list[dict], cfg: dict) -> None:
 
 def plan_waves(rows: list[dict], issues: list[dict], job_list: list[dict], cfg: dict,
                closed=None) -> dict:
-    """U4 (S5): the queue as waves, pure. Wave 1 is what `rows` say starts now (`new`); a later
-    wave takes, up to `concurrency`, the issues whose unresolved blockers sit in earlier waves
-    (a running job counts as wave 1). Also `running` (jobs in flight), `waiting` (blocked by
-    something outside the plan or by no free slot) and `held` (cycle, rejected blocker, label)."""
+    """U4 (S5): the queue as waves, pure. A wave with `now` true is exactly the rows `atta queue`
+    marks `new` («arranca ya»); every later wave takes, up to `concurrency`, the issues whose
+    unresolved blockers sit in earlier waves or run (a running job counts as placed). Inside it,
+    issues held only by capacity (no pending blocker) form their own wave with `after` [] («cuando
+    haya cupo») so they never borrow another issue's blockers; the others carry `after`, the
+    blockers of their wave. Also `running` (jobs in flight), `human` (non-terminal jobs that are
+    not running: needs-human, needs-info, held by a rejected blocker), `waiting` (blocked by
+    something outside the plan) and `held` (cycle, rejected blocker, label)."""
     cap = cfg["concurrency"]
     titles = {i["number"]: i.get("title") or "" for i in issues}
     index = deps.with_candidates(issues, deps.by_issue(job_list))
@@ -475,10 +479,16 @@ def plan_waves(rows: list[dict], issues: list[dict], job_list: list[dict], cfg: 
               and r["stage"] not in machine.TERMINAL and r["stage"] != "needs-info"}
     running = [{"issue": r["issue"], "title": titles.get(r["issue"], ""), "stage": r["stage"]}
                for r in rows if r["issue"] in placed]
+    human = [{"issue": r["issue"], "title": titles.get(r["issue"], ""), "stage": r["stage"]}
+             for r in rows if r["job"] is not None and r["issue"] not in placed
+             and r["stage"] not in machine.TERMINAL
+             and not (r["stage"] == "needs-info" and r["action"] == "resume")]
+    running += [{"issue": r["issue"], "title": titles.get(r["issue"], ""), "stage": r["stage"]}
+                for r in rows if r["stage"] == "needs-info" and r["action"] == "resume"]
     finished = [{"issue": r["issue"], "title": titles.get(r["issue"], ""), "stage": r["stage"]}
                 for r in rows if r["stage"] in machine.TERMINAL]
     first = [r["issue"] for r in rows if r["action"] == "new"]
-    waves = [{"wave": 1, "issues": first, "after": []}] if first else []
+    waves = [{"wave": 1, "now": True, "issues": first, "after": []}] if first else []
     placed |= set(first)
     held = [{"issue": r["issue"], "reason": r["reason"]} for r in rows
             if r["action"] == "hold" and r["job"] is None]
@@ -494,8 +504,14 @@ def plan_waves(rows: list[dict], issues: list[dict], job_list: list[dict], cfg: 
         ready = ready[:cap]
         if not ready:
             break
-        after = sorted({b for _, pending in ready for b in pending})
-        waves.append({"wave": len(waves) + 1, "issues": [n for n, _ in ready], "after": after})
+        free = [n for n, pending in ready if not pending]
+        tied = [(n, pending) for n, pending in ready if pending]
+        if free:
+            waves.append({"wave": len(waves) + 1, "now": False, "issues": free, "after": []})
+        if tied:
+            after = sorted({b for _, pending in tied for b in pending})
+            waves.append({"wave": len(waves) + 1, "now": False, "issues": [n for n, _ in tied],
+                          "after": after})
         placed |= {n for n, _ in ready}
         rest = [n for n in rest if n not in placed]
     waiting = []
@@ -507,8 +523,8 @@ def plan_waves(rows: list[dict], issues: list[dict], job_list: list[dict], cfg: 
         w["issues"] = [{"issue": n, "title": titles.get(n, "")} for n in w["issues"]]
     for entry in held + waiting:
         entry["title"] = titles.get(entry["issue"], "")
-    return {"waves": waves, "running": running, "finished": finished, "waiting": waiting,
-            "held": held}
+    return {"waves": waves, "running": running, "human": human, "finished": finished,
+            "waiting": waiting, "held": held}
 
 
 def _print_plan(plan: dict) -> None:
@@ -517,12 +533,13 @@ def _print_plan(plan: dict) -> None:
 
     for r in plan["running"]:
         print(f"En curso: {ref(r)} ({r['stage']})")
+    for r in plan["human"]:
+        print(f"Esperando a una persona: {ref(r)} ({r['stage']})")
     for r in plan["finished"]:
         print(f"Terminado: {ref(r)} ({r['stage']})")
     for w in plan["waves"]:
-        when = ("arranca ya" if w["wave"] == 1 else
-                f"después de {', '.join(f'#{n}' for n in w['after'])}" if w["after"] else
-                "cuando haya cupo")
+        when = ("arranca ya" if w["now"] else
+                f"después de {deps._issues(w['after'])}" if w["after"] else "cuando haya cupo")
         print(f"Tanda {w['wave']} ({when}): {', '.join(ref(i) for i in w['issues'])}")
     for h in plan["held"]:
         print(f"Detenido: #{h['issue']} {h['reason']}")
@@ -604,6 +621,21 @@ def cmd_start(args, cfg, jobs: JobStore) -> int:
         index = deps.by_issue(job_list)
         index[number] = {"issue": number, "stage": "new", "depends_on": depends_on}
         verdict = deps.check(index[number], index, _issue_closed())
+        if verdict is not None and verdict["action"] == "wait":
+            # A cycle among issues without jobs only shows with their bodies: read (`issue view`)
+            # those blockers, transitively. A blocker gh cannot read stays a plain wait.
+            todo = list(verdict["blockers"])
+            while todo:
+                n = todo.pop()
+                if n in index:
+                    continue
+                try:
+                    body = github.view_issue(n).get("body")
+                except GhError:
+                    continue
+                index[n] = deps.candidate(n, body)
+                todo += deps.blocked_by(index[n])
+            verdict = deps.check(index[number], index, _issue_closed())
         if verdict is not None:
             if verdict["action"] == "wait":
                 many = len(verdict["blockers"]) > 1

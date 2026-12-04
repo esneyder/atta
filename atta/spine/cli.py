@@ -44,6 +44,8 @@ def _mutates_jobs(args) -> bool:
     command = getattr(args, "command", None)
     if command == "memory":
         return getattr(args, "memory_command", None) == "harvest"
+    if command == "queue" and getattr(args, "plan", False):
+        return False  # U4: `queue --plan` is a read-only preview
     return command in JOB_COMMANDS
 
 

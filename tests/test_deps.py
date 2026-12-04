@@ -99,9 +99,6 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(deps.blocked_by({"id": "5-x", "intake": None}), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ParseDependsTests(unittest.TestCase):  # U4 S2
     def test_forms(self):
@@ -118,6 +115,25 @@ class ParseDependsTests(unittest.TestCase):  # U4 S2
         for body, expected in cases.items():
             self.assertEqual(deps.parse_depends(body), expected, body)
 
+    def test_extra_forms(self):
+        cases = {
+            "Depende de: #4": [4],
+            "**Depende de** #4": [4],
+            "**Depende de:** #4": [4],
+            "Depende de #7 y de #4": [7, 4],
+            "depende de #7, de #4": [7, 4],
+            "No depende de #4": [],
+            "no depende de nada": [],
+            "Esto no depende de #4, pero Depende de #5": [5],
+            "Depende de #n": [],
+            "Depende de otro/repo#4": [],
+            "Depende de #7 y de otro/repo#4": [7],
+            "Depende de #3, #5 y #3": [3, 5],
+        }
+        for body, expected in cases.items():
+            self.assertEqual(deps.parse_depends(body), expected, body)
+        self.assertEqual(deps.parse_depends("Depende de: #4 y de #7", own=4), [7])
+
     def test_own_number_and_bad_input_are_ignored(self):
         self.assertEqual(deps.parse_depends("Depende de #7, #2", own=7), [2])
         self.assertEqual(deps.parse_depends(None), [])
@@ -129,3 +145,7 @@ class ParseDependsTests(unittest.TestCase):  # U4 S2
         self.assertEqual(deps.blocked_by(j), [7, 8, 9])
         self.assertEqual(deps.blocked_by(job(5)), [])
         self.assertEqual(deps.blocked_by({"issue": 1, "depends_on": [2]}), [2])
+
+
+if __name__ == "__main__":
+    unittest.main()
