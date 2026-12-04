@@ -138,6 +138,16 @@ class CauseTests(TempDirMixin, unittest.TestCase):
         self.assertIn("configuración", h["why"])
         self.assertIn("Reintentar el Filtro", h["reply"]["label"])
 
+    def test_gate_config_ignores_a_newer_passing_report(self):  # CI: fresh copied round-2 PASS
+        self.check("gate", {
+            "round-1/checks.md": ("GATE: FAIL\nCOMMIT: abc\nKIND: config\n\n## Summary\n\n"
+                                  "El check «tests» no existe en checks.json.\n"),
+            "round-2/checks.md": "GATE: PASS\nCOMMIT: def\n\n## Summary\n\nEl Filtro pasó.\n"},
+            "gate_config", "El Filtro está mal configurado",
+            "El check «tests» no existe en checks.json.", "round-1/checks.md",
+            ["retry-gate", "reject"], reply_ok=False,
+            gate_failure={"kind": "config", "reason": "falta tests"})
+
     def test_gate_base(self):
         h = self.check("gate", {"round-1/checks.md": (
             "GATE: FAIL\nCOMMIT: abc\nKIND: base\n\n## Summary\n\nTodos los checks que "
