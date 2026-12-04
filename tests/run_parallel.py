@@ -114,7 +114,7 @@ def main(argv=None):
     if total == 0:
         print("----------------------------------------------------------------------")
         print("Ran 0 tests in 0.000s\n\nNO TESTS RAN")
-        return 5
+        return 5 if sys.version_info >= (3, 12) else 0  # like unittest: exit 5 is new in 3.12
 
     shards = build_shards(modules, args.jobs)
     workers = min(args.jobs, len(shards))
