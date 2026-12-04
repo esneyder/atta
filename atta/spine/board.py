@@ -589,6 +589,14 @@ def build_human(jid: str, job_dir: Path, raw: dict, events: list[dict],
 
     def gate():
         rel, text = ep.latest("checks.md")
+        if kind in ("config", "base"):
+            # the report that stopped the job says KIND: config|base; a newer round's report (a
+            # PASS, or one copied later) must not hide it
+            for n in ep.rounds:
+                cand = ep.read(f"round-{n}/checks.md")
+                if cand is not None and f"KIND: {kind}" in cand.splitlines()[:6]:
+                    rel, text = f"round-{n}/checks.md", cand
+                    break
         said = summary(text) or _str(failure.get("reason")) or first_line(text)
         if kind == "config":
             return done("gate_config", "El Filtro está mal configurado", said,
