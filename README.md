@@ -227,7 +227,7 @@ approve ──► merging ──► merged  (gh pr merge contra develop)
 | `merging` | `merged`, `review` (el sync cambió el diff del job), `build` (conflicto de sync), `needs-human` |
 | `awaiting-merge` | `merged`, `build` (GitHub marca el PR `CONFLICTING`, sección 8.3), `needs-human` |
 | `needs-human` | `build`, `rejected`, `awaiting-merge` (solo con `atta handoff`, sección 8.2), `gate` (solo si el Filtro se detuvo por configuración o por una base en rojo, sección 9) |
-| `merged`, `rejected` | — (terminales) |
+| `merged`, `rejected` | — (terminales). Para relanzar un `rejected`: `atta reopen <issue>` (sección 7.2) |
 
 Cualquier otra transición se rechaza con código de salida `2` y **no modifica** ni `job.json` ni
 `events.jsonl`.
@@ -621,7 +621,8 @@ independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
   las tres copia tu texto, sin cambios, a `atta/jobs/<job>/feedback-<k>.md` (`k` = 1, 2, …) y
   mueve el job a `build`, igual que `atta advance <job> build`. La Cortadora lee todo el feedback y
   las revisiones anteriores en la siguiente ronda, y el conductor (`atta work`) lo toma en su
-  próxima vuelta. Si el job ya no tiene arreglo: `atta advance <job> rejected`.
+  próxima vuelta. Si el job ya no tiene arreglo: `atta advance <job> rejected`. Un job rechazado no vuelve atrás; para
+  relanzarlo (por ejemplo, tras editar el issue): `atta reopen <issue>` (sección 7.2).
 - **`awaiting-merge`** (la Reina aprobó, pero el riesgo supera `delivery.auto_merge_up_to`): es
   normal, no un error. El PR está listo (fuera de borrador, sincronizado con `develop` y con el
   Filtro pasado), con un comentario de la Reina y la label `atta:needs-review` en el issue. Revísalo
@@ -1185,6 +1186,35 @@ en 64 KB. Rechaza con `2` (sin crear nada) si:
 Con `warn` (por defecto) y una base en rojo ya chequeada, `atta queue` y `atta start` avisan por
 stderr («Aviso: la base origin/develop (a1b2c3d) está en rojo: …») y siguen. `atta queue` pasa a
 `hold` las filas `new` en `enforce` con la base en rojo; las `resume` no cambian.
+
+#### `reopen <issue>`
+
+Relanza un issue cuyo job quedó `rejected` (terminal), sin mover carpetas a mano. Hace antes **todos
+los chequeos de `start`** (con el issue releído de GitHub: si lo editaste tras el rechazo, entra la
+versión nueva); si `start` se negaría, `reopen` se niega igual, con el mismo mensaje y sale `2`, y no
+mueve nada. Si todo pasa:
+
+1. Mueve `atta/jobs/<id>/` entero a `atta/jobs/.archive/<id>-<fecha UTC>/` (un solo `os.replace`;
+   **archiva, nunca borra**). Todos los comandos ignoran `.archive`. Si crear el job nuevo falla, el
+   job vuelve a su lugar.
+2. Crea el job nuevo como `atta start` (etapa `intake`, `issue.md` nuevo).
+3. Anota un evento `reopened` (con `to_job` y `archive`) en el `events.jsonl` archivado y un
+   `reopened_from` (`from_job`, `archive`) en el del job nuevo.
+
+```text
+> atta reopen 21
+Reabrí #21: archivé el job anterior en atta/jobs/.archive/21-agregar-exportacion-20250101T120000Z y creé 21-agregar-exportacion.
+```
+
+- **Solo `rejected`.** Un job `merged` («ya está mergeado: no se reabre.») o en cualquier otra etapa
+  (incluido `needs-human`: respóndele con `atta feedback` o `atta advance`) se rechaza con `2`. No hay
+  `--force`: forzar un job vivo mataría trabajo en curso.
+- **Rama y worktree del job anterior.** Se conservan intactos (no se borra ni se cambia nada, ni en
+  local ni en `origin`; tampoco se cierra ni re-etiqueta ningún PR: si el job tenía un PR abierto,
+  ciérralo tú). Si el job anterior llegó a tener rama, worktree o PR, el job nuevo recibe un id
+  libre con sufijo (`21-agregar-exportacion-r2`, `-r3`…) para que `atta worktree` no choque con
+  ellos.
+- Se rechaza mientras corre un conductor `atta work` en el checkout, como `atta start`.
 
 #### `baseline [--refresh | --clear]`
 
@@ -2659,7 +2689,8 @@ Corrige lo marcado con ✗ antes de correr /atta.
 | `atta models set`, `atta profiles use` o `atta settings set` dicen «corre atta init primero» | La carpeta no tiene `atta/config.json`: corre `atta init`; no se creó nada |
 | `atta status` dice «No hay jobs.» y sí hay | Estás fuera del proyecto, o `--project` / `ATTA_PROJECT` apuntan a otra carpeta |
 | Un job sigue en `needs-info` aunque el autor respondió | `atta queue` lo retoma cuando el autor comenta **después** de la pregunta de la Exploradora y hay cupo; si no, corre `atta refresh <job>` a mano (con el conductor en marcha, pausa antes: `atta work --pause`) |
-| `atta start` rechaza el issue | Lee el motivo: ya tiene job, sin cupo, cerrado, sin la label `atta`, con una label de espera, un «Depende de #n» sin mergear («#9 depende de #7, que todavía no está mergeado: no lo arranco.»; mergea o cierra el bloqueador), un conductor `atta work` en marcha (pausa con `atta work --pause`) o, con `gate.baseline: enforce`, la base en rojo (§7.2) |
+| `atta start` rechaza el issue | Lee el motivo: ya tiene job (si está `rejected`, usa `atta reopen <issue>`), sin cupo, cerrado, sin la label `atta`, con una label de espera, un «Depende de #n» sin mergear («#9 depende de #7, que todavía no está mergeado: no lo arranco.»; mergea o cierra el bloqueador), un conductor `atta work` en marcha (pausa con `atta work --pause`) o, con `gate.baseline: enforce`, la base en rojo (§7.2) |
+| Un job quedó `rejected` y quiero relanzar el issue | `atta reopen <issue>`: archiva el job en `atta/jobs/.archive/` y crea uno nuevo con el issue releído. No muevas la carpeta a mano. Se niega si `start` se negaría (issue cerrado, sin la label `atta`, dependencias, cupo, conductor en marcha) y con jobs que no están `rejected` (§7.2) |
 | `/atta` se detuvo en un job | Un comando salió con `2`, o un agente terminó sin escribir su artefacto: lee el error que muestra y `atta next <job>` |
 | Claude Code pide permiso o una revisión antes de cada cambio | No viene de Atta: los agentes de la colonia no usan RDD ni consentimiento por cambio; trabajan en su worktree bajo el guard, el Filtro y el merge seguro. Si tu entorno agrega ese flujo, desactívalo en ese clon si quieres que la colonia corra sola |
 | En un checkout de Atta, PowerShell no reconoce `atta` | Sin el comando global, usa el lanzador con prefijo: `.\atta <comando>` |

@@ -142,7 +142,7 @@ Resuming is the same command: run `/atta run` again. All state lives in the spin
   them and keep going.
 - `{"action": "wait", "reason": R}`: the job needs someone else (the issue author or a human).
   Report `R` and move on to the next job.
-- `{"action": "done", "stage": S}`: the job ended (`merged` or `rejected`). Move on.
+- `{"action": "done", "stage": S}`: the job ended (`merged` or `rejected`). Move on. Do not relaunch a `rejected` job yourself: tell the human they can run `atta reopen <issue>` (it archives the old job and starts a new one).
 
 If `atta next` prints the same `spawn` or `spawn-group` right after those agents finished, they
 did not write their artifact: stop this job and report it instead of launching them again.

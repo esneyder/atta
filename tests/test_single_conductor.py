@@ -25,7 +25,7 @@ JOB_COMMANDS = (
                                          "--reason", "quota"),
     ("feedback", "J", "hola"), ("refresh", "J"), ("worktree", "J"), ("publish", "J"),
     ("comment", "J", "--role", "x", "--file", "f.md"), ("label", "J", "add", "x"), ("handoff", "J"),
-    ("merge", "J"), ("queue",), ("start", "7"), ("memory", "harvest", "J"),
+    ("merge", "J"), ("queue",), ("start", "7"), ("reopen", "7"), ("memory", "harvest", "J"),
 )
 
 
