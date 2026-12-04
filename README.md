@@ -732,7 +732,7 @@ Claude Code abierta. `/atta run` sigue existiendo y funciona igual a mano.
 | `atta work` | Queda trabajando: una vuelta de cola y jobs, una pausa y otra vuelta, hasta que lo detengas |
 | `atta work --once` | Hace una sola vuelta y termina |
 | `atta work --interval <segundos>` | Pausa entre vueltas (por defecto 60, mínimo 10; menos de 10, `nan` o `inf` salen `2`: «El intervalo mínimo es de 10 segundos.») |
-| `atta work --pause` | Pone la marca de pausa: no empieza vueltas nuevas (la vuelta en curso termina) |
+| `atta work --pause` | Pone la marca de pausa: no empieza vueltas nuevas (la vuelta en curso termina). Úsalo antes de detener el conductor con Ctrl+C |
 | `atta work --resume` | Quita la pausa |
 | `atta work --status` | Muestra si el conductor corre, si está en pausa y el resumen de la última vuelta (por job) |
 
@@ -809,10 +809,12 @@ los comandos de solo lectura (`status`, `summary`, `doctor`, `baseline`, `memory
 `init`, `settings`, `models` y `profiles`. El tablero (`atta-board`) tampoco: responde a los jobs
 directamente, sin pasar por la CLI.
 
-**Detenerlo.** Ctrl+C o SIGTERM: la primera señal espera a los agentes en curso y a los `then` del
-`run` que estaba corriendo, no lanza nada más, guarda el estado y suelta el lock. Una segunda señal
-sale de inmediato y puede dejar huérfano al agente que seguía corriendo. En Windows solo existe
-Ctrl+C.
+**Detenerlo.** Antes de detenerlo, te recomendamos correr `atta work --pause`: así no empieza
+vueltas nuevas mientras lo paras. Ctrl+C o SIGTERM: la primera señal espera a los agentes en curso, al
+paso de la espina que esté corriendo (por ejemplo `atta gate`, que ya no muere con el Ctrl+C de la
+terminal) y a los `then` del `run` que estaba corriendo, no lanza nada más, guarda el estado y suelta
+el lock. Una segunda señal sale de inmediato: termina el paso de la espina en curso y puede dejar
+huérfano al agente que seguía corriendo. En Windows solo existe Ctrl+C.
 
 **Costo, sin tope.** El conductor no limita el gasto: cada persona revisa las cuotas de su cuenta.
 Sí registra el costo que `claude -p` reporta de cada corrida (`total_cost_usd`) y lo suma al
@@ -1253,7 +1255,7 @@ El conductor autónomo (sección 5.5): repite `atta queue` → `atta start`/`att
 `atta next` y ejecuta cada acción sin LLM orquestador. Un conductor por checkout (lock en
 `atta/jobs/.work/`). `--once` hace una sola vuelta; `--interval` es la pausa entre vueltas (60 por
 defecto, mínimo 10); `--pause` y `--resume` ponen y quitan la marca de pausa; `--status` muestra si
-corre, si está en pausa y el resumen de la última vuelta. Sale `0` ok y `2` si ya hay otro conductor
+corre, si está en pausa y el resumen de la última vuelta. Antes de detenerlo, corre `atta work --pause`. Sale `0` ok y `2` si ya hay otro conductor
 o los argumentos no valen. Como `model-failed`, solo lo corre quien opera Atta: el guard lo deniega
 dentro de un subagente («Solo quien opera Atta arranca o controla el conductor (atta work); un
 subagente no puede. Termina tu trabajo o informa en tu respuesta.»).

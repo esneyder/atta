@@ -133,6 +133,15 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
+def own_group_kwargs() -> dict:
+    """Popen options that put a child in its own session (POSIX) / process group (Windows), so a
+    terminal's Ctrl+C (SIGINT to the foreground group) does not reach it."""
+    if _is_windows():
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP",
+                                         _CREATE_NEW_PROCESS_GROUP)}
+    return {"start_new_session": True}
+
+
 def _kill(proc: subprocess.Popen) -> None:
     """Kill `proc` and its children: the process group on POSIX, `taskkill /T /F` on Windows
     (falling back to killing only the direct process)."""
@@ -240,9 +249,7 @@ def classify(agent: str, returncode: int, stdout: str, stderr: str, root=None) -
 
 def run_agent(root, agent: str, model: str, prompt: str, timeout_s: float) -> Result:
     argv = build_argv(agent, model, prompt, bash=declares_bash(root, agent))
-    popen_kw = ({"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP",
-                                          _CREATE_NEW_PROCESS_GROUP)}
-                if _is_windows() else {"start_new_session": True})
+    popen_kw = own_group_kwargs()
     # U9: only the conductor launches agents; its pid lets their `atta next`/`save-artifact` calls
     # pass the single-conductor refusal (work.CONDUCTOR_ENV).
     env = dict(os.environ, ATTA_CONDUCTOR=str(os.getpid()))
