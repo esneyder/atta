@@ -71,7 +71,20 @@ class WatchE2E(FlowBase):
             (work / "stop").write_text("", encoding="utf-8")
         except OSError:
             pass
+        # Children the supervisor left (it was killed, or a test failed): their pids are in the
+        # heartbeat. On Windows os.kill is TerminateProcess; the open log files must be released
+        # before the temp folder is removed.
+        hb = self.heartbeat()
+        pids = [(hb.get("board") or {}).get("pid")]
+        pids += [p.get("pid") for p in (hb.get("projects") or {}).values()]
+        for pid in pids:
+            if isinstance(pid, int) and pid > 0:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
         if os.name == "nt":
+            time.sleep(1)  # let Windows release the handles of the killed children
             return
         patterns = (f"atta.spine.board --machine --port {self.port}", f"spine.cli --project {self.root} work")
 

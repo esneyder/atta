@@ -89,7 +89,8 @@ class Render(Base):
         self.assertIn("KillMode=process", text)  # systemd never kills the conductors
         self.assertIn('Environment="PATH=/usr/bin:/bin"', text)
         self.assertIn('Environment="PYTHONPATH=/src/atta-checkout"', text)
-        self.assertIn(f'Environment="ATTA_HOME={self.home}"', text)
+        home = str(self.home).replace("\\", "\\\\")  # systemd escapes backslashes
+        self.assertIn(f'Environment="ATTA_HOME={home}"', text)
         self.assertIn("WantedBy=default.target", text)
 
     def test_windows(self):

@@ -46,7 +46,7 @@ else:
 
 
 def tree(path):
-    return {str(p.relative_to(path)): p.read_bytes() for p in sorted(Path(path).rglob("*"))
+    return {p.relative_to(path).as_posix(): p.read_bytes() for p in sorted(Path(path).rglob("*"))
             if p.is_file() and p.name != ".lock"}
 
 
@@ -233,8 +233,8 @@ class RoutesTests(MachineMixin, unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, (self.jobs("alfa") / ONLY_ALFA / path).read_bytes())
         # Same id, content that differs per project: the answer is the named project's.
-        (self.jobs("beta") / ESCALATED / "issue.md").write_text("de beta\n", encoding="utf-8")
-        (self.jobs("alfa") / ESCALATED / "issue.md").write_text("de alfa\n", encoding="utf-8")
+        (self.jobs("beta") / ESCALATED / "issue.md").write_bytes(b"de beta\n")
+        (self.jobs("alfa") / ESCALATED / "issue.md").write_bytes(b"de alfa\n")
         for name in ("alfa", "beta"):
             _, _, body = self.request(f"/api/jobs/{ESCALATED}/file?project={name}&path=issue.md")
             self.assertEqual(body.decode(), f"de {name}\n")
