@@ -36,7 +36,7 @@ _NEEDS_PR = {("approve", "merging"), ("merging", "merged")}
 #   guard: the PreToolUse hook of every agent; refusing it would block the agents.
 JOB_COMMANDS = frozenset({
     "create", "advance", "route", "gate", "next", "save-artifact", "model-failed", "feedback",
-    "queue", "start", "refresh", "worktree", "publish", "comment", "label", "handoff", "merge",
+    "queue", "start", "reopen", "refresh", "worktree", "publish", "comment", "label", "handoff", "merge",
 })
 
 

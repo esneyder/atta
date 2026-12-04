@@ -84,6 +84,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -92,12 +93,12 @@ from pathlib import Path
 from . import baseline, branches, config, deps, fresh, gate, github, intake, issue, machine, memory, project, stall, voice
 from .board import summary as artifact_summary
 from .github import GhError
-from .ids import InvalidId
+from .ids import InvalidId, job_id as make_job_id
 from .events import append_event
 from .initcmd import LABEL_STYLE
 from .lock import LockTimeout, job_lock
 from .next import _fresh, build_section_map, handoff_recovery
-from .store import JobStore, StoreError, _replace
+from .store import JOB_FILE, JobStore, StoreError, _replace
 from .timeutil import to_iso, utcnow
 
 OK, NEGATIVE, REFUSED = 0, 1, 2
@@ -645,14 +646,10 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
 
 # ---------------------------------------------------------------- start / worktree / publish
 
-def cmd_start(args, cfg, jobs: JobStore) -> int:
-    _refuse_beside_conductor(jobs)
+def _start_prepare(args, cfg, jobs: JobStore, job_list: list[dict]) -> dict:
+    """Every check `start` makes before a job exists; raises FlowError when it must refuse and
+    writes nothing. Returns what `_start_create` needs (the issue as read from gh now)."""
     number = args.issue
-    job_list = _all_jobs(jobs)
-    existing = _job_for_issue(job_list, number)
-    if existing is not None:
-        # Resume path: the issue already has a job (also while it waits with a hold label).
-        raise FlowError(f"El issue #{number} ya tiene el job {existing['id']}.")
     running, cap = _running(job_list, _blocked(job_list, _issue_closed())), cfg["concurrency"]
     if running >= cap:
         raise FlowError(f"El issue #{number} espera: sin cupo ({running} de {cap} jobs "
@@ -710,7 +707,15 @@ def cmd_start(args, cfg, jobs: JobStore) -> int:
         line = baseline.warning(cfg, sha, result)
         if line:
             print(line, file=sys.stderr)
-    job = jobs.create(number, title, data.get("url"), cfg, labels=labels, depends_on=depends_on)
+    return {"number": number, "title": title, "data": data, "labels": labels,
+            "depends_on": depends_on, "comments": comments, "base": base}
+
+
+def _start_create(cfg, jobs: JobStore, prep: dict, job_id: str | None = None) -> dict:
+    number, title, data, base = prep["number"], prep["title"], prep["data"], prep["base"]
+    job = jobs.create(number, title, data.get("url"), cfg, labels=prep["labels"],
+                      depends_on=prep["depends_on"], job_id=job_id)
+    comments = prep["comments"]
     issue.write_issue_md(jobs.job_dir(job["id"]), number, title, data.get("body"), comments,
                          allowed_authors={c["author"] for c in comments})
     if base is not None:
@@ -718,7 +723,95 @@ def cmd_start(args, cfg, jobs: JobStore) -> int:
             baseline.record_base(jobs, job["id"], base[0])
         else:
             baseline.record_job(jobs, job["id"], *base)
+    return job
+
+
+def cmd_start(args, cfg, jobs: JobStore) -> int:
+    _refuse_beside_conductor(jobs)
+    number = args.issue
+    job_list = _all_jobs(jobs)
+    existing = _job_for_issue(job_list, number)
+    if existing is not None:
+        # Resume path: the issue already has a job (also while it waits with a hold label).
+        raise FlowError(f"El issue #{number} ya tiene el job {existing['id']}.")
+    job = _start_create(cfg, jobs, _start_prepare(args, cfg, jobs, job_list))
     print(job["id"])
+    return OK
+
+
+_ARCHIVE_DIR = ".archive"
+
+
+def _git_ref_exists(root, ref: str) -> bool:
+    return git(root, "rev-parse", "--verify", "--quiet", ref, check=False).returncode == 0
+
+
+def _free_job_id(args, cfg, jobs: JobStore, old: dict, title: str) -> str:
+    """The id of the reopened job: the usual one, or `<id>-rN` while the old job's branch or
+    worktree (or any later one's) still exist, so `atta worktree` never collides with them and
+    nothing of the old job has to be deleted."""
+    base = make_job_id(old["issue"], title)
+    n, candidate = 1, base
+    while True:
+        branch = branches.work_branch(candidate, cfg)
+        taken = (_git_ref_exists(args.root, f"refs/heads/{branch}")
+                 or _git_ref_exists(args.root, f"refs/remotes/origin/{branch}")
+                 or (Path(args.root) / WORKTREES_DIR / candidate).exists()
+                 or (candidate == old["id"] and (old.get("worktree") or old.get("pr")))
+                 or (candidate != old["id"] and (jobs.job_dir(candidate) / JOB_FILE).exists()))
+        if not taken:
+            return candidate
+        n += 1
+        candidate = f"{base}-r{n}"
+
+
+def _archive_job(jobs: JobStore, jid: str) -> Path:
+    """Move the whole job folder to `<jobs>/.archive/<id>-<UTC stamp>/` (same filesystem:
+    one os.replace). Never deletes; never overwrites an earlier archive."""
+    root = jobs.root / _ARCHIVE_DIR
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = utcnow().strftime("%Y%m%dT%H%M%SZ")
+    target, n = root / f"{jid}-{stamp}", 1
+    while target.exists():
+        n += 1
+        target = root / f"{jid}-{stamp}-{n}"
+    os.replace(jobs.job_dir(jid), target)
+    return target
+
+
+def cmd_reopen(args, cfg, jobs: JobStore) -> int:
+    """S6: archive the rejected job of an issue and create a fresh one exactly as `start` would.
+    Every check of `start` runs first: if it would refuse, nothing is moved."""
+    _refuse_beside_conductor(jobs)
+    number = args.issue
+    job_list = _all_jobs(jobs)
+    old = _job_for_issue(job_list, number)
+    if old is None:
+        raise FlowError(f"El issue #{number} no tiene ningún job: usa `atta start {number}`.")
+    if old["stage"] == "merged":
+        raise FlowError(f"El job {old['id']} del issue #{number} ya está mergeado: no se reabre.")
+    if old["stage"] != "rejected":
+        raise FlowError(f"El job {old['id']} del issue #{number} está en {old['stage']}, no "
+                        "rechazado: `atta reopen` solo reabre jobs rechazados. Para responderle "
+                        "usa `atta feedback` o `atta advance`.")
+    prep = _start_prepare(args, cfg, jobs, job_list)
+    new_id = _free_job_id(args, cfg, jobs, old, prep["title"])
+    archive = _archive_job(jobs, old["id"])
+    try:
+        new = _start_create(cfg, jobs, prep, new_id)
+    except BaseException:
+        # Put the job back: a failed reopen leaves the issue as it was. The new id had no folder
+        # before (`_free_job_id`), so what is there now is only this attempt's partial job.
+        shutil.rmtree(jobs.job_dir(new_id), ignore_errors=True)
+        os.replace(archive, jobs.job_dir(old["id"]))
+        raise
+    now = to_iso(utcnow())
+    append_event(archive, {"ts": now, "job": old["id"], "event": "reopened", "to_job": new["id"],
+                           "archive": str(archive)})
+    append_event(jobs.job_dir(new["id"]), {"ts": now, "job": new["id"],
+                                           "event": "reopened_from", "from_job": old["id"],
+                                           "archive": str(archive)})
+    print(f"Reabrí #{number}: archivé el job anterior en {archive} y creé {new['id']}.")
     return OK
 
 
@@ -1769,6 +1862,22 @@ def register(subparsers) -> None:
                                           "en rojo avisa, y con enforce no crea el job (sale 2).")
     s.add_argument("issue", type=int, help="número del issue")
     s.set_defaults(func=_guarded(cmd_start))
+
+    ro = subparsers.add_parser("reopen", help="Reabre un issue rechazado: archiva el job y crea "
+                                              "uno nuevo.",
+                               description="Para el issue cuyo job quedó rejected: archiva la "
+                                           "carpeta del job en atta/jobs/.archive/<id>-<fecha>/ "
+                                           "(no borra nada) y crea un job nuevo igual que "
+                                           "`atta start`, releyendo el issue (si lo editaste "
+                                           "después del rechazo, entra la versión nueva). Hace "
+                                           "antes todos los chequeos de start: si start se "
+                                           "negaría, se niega igual (sale 2) y no mueve nada. "
+                                           "Solo reabre jobs rechazados, nunca uno mergeado. La "
+                                           "rama y el worktree del job anterior se conservan; si "
+                                           "chocan, el job nuevo lleva el sufijo -r2, -r3… No "
+                                           "toca la rama remota ni el PR.")
+    ro.add_argument("issue", type=int, help="número del issue")
+    ro.set_defaults(func=_guarded(cmd_reopen))
 
     r = subparsers.add_parser("refresh", help="Vuelve a leer el issue (needs-info → intake).",
                               description="Vuelve a leer el issue con gh y reescribe issue.md "
