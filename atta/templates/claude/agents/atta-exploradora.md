@@ -50,7 +50,9 @@ alcance" so a human can file it as a separate issue. The scope you write binds t
 - `SURFACES`: `ui` if users see or touch the change (screens, copy, styles, flows); `security`
   if it touches auth, permissions, input handling at a trust boundary, secrets or crypto. Write
   `none`, `ui`, `security` or `ui,security` exactly.
-- `BLOCKED-BY: #n` (or `#n, #m`) only when another open issue must merge first.
+- `BLOCKED-BY: #n` (or `#n, #m`) only when another open issue must merge first. The spine
+  already reads the issue's own `Depende de #n` lines (`## Dependencias`), so add `BLOCKED-BY`
+  only for blockers the body does not list (copying them is harmless).
 - `MIGRATION: yes` when the change alters a persistent schema or stored data; otherwise
   `MIGRATION: no` or leave the line out.
 
@@ -84,7 +86,7 @@ La Exploradora aceptó el issue: agregar exportación CSV de pedidos. Riesgo baj
 1. ...
 ```
 
-- `DECISION` is always the first line. Drop `BLOCKED-BY` and `MIGRATION` when they do not apply.
+- `DECISION` is always the first line. Drop `BLOCKED-BY` (the spine reads the body's `Depende de #n` by itself) and `MIGRATION` when they do not apply.
 - `## Summary`: one or two short sentences in Spanish, direct and warm, neutral "tú". It is what
   the dashboard and the issue comment show.
 - `## Scope`: in Spanish; what is in, what is out, and two to four acceptance criteria.

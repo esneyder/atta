@@ -48,7 +48,7 @@ Decisiones ya tomadas para la v1:
 
 ### P1. Skill de tickets en gentle-ai
 
-Un skill de Pi (fuera de este repositorio, en la configuración de gentle-ai) que:
+Un skill (fuera de este repositorio; hoy `atta-ticket` en [esneyder/atta-skills](https://github.com/esneyder/atta-skills), con modo plan desde U4) que:
 
 - conversa contigo hasta tener: contexto (sin prescribir la implementación), 2 a 4 criterios de
   aceptación verificables, lo que queda fuera de alcance y las dependencias (`#n`);
@@ -56,7 +56,7 @@ Un skill de Pi (fuera de este repositorio, en la configuración de gentle-ai) qu
 - te muestra el ticket y, **con tu confirmación**, corre `gh issue create` y
   `gh project item-add` para agregarlo al tablero en «Backlog» (sin depender del workflow
   «Auto-add to project», que no alcanza para muchos repositorios). Nunca lo asigna;
-- puede rellenar los campos `Priority` y `Size` de la plantilla con lo acordado en la conversación.
+- puede rellenar el campo `Size` de la plantilla con lo acordado en la conversación. *(Desde U4 la plantilla ya no trae `Priority`: el orden son las dependencias «Depende de #n» y luego el número de issue; el modo plan de `atta-ticket` en [esneyder/atta-skills](https://github.com/esneyder/atta-skills) crea los issues en ese orden.)*
 
 El skill nunca mueve la tarjeta a «Ready» ni la asigna: ese gesto es tuyo y es el que autoriza
 el trabajo (sección 4).
@@ -103,8 +103,7 @@ La plantilla también trae:
 
 Campos de la plantilla que la propuesta aprovecha:
 
-- `Priority`: ordenar los candidatos `new` de la cola por prioridad en lugar de por número de
-  issue (fase B; el orden actual se conserva cuando el campo está vacío).
+- `Priority`: **descartado desde U4** (la plantilla ya no trae ese campo): la cola ordena por dependencias («Depende de #n») y luego por número de issue.
 - `Size` y `Estimate`: los rellena gentle-ai al crear el ticket; comparados con el tiempo y el
   costo reales del job (`events.jsonl`) sirven para calibrar estimaciones. Atta solo los lee.
 - `Iteration`: para que planees por ciclos; Atta lo ignora.
@@ -137,7 +136,6 @@ Nueva opción en `atta/config.json`:
     "owner": "esneyder",
     "number": 2,
     "status_field": "Status",
-    "priority_field": "Priority",
     "columns": {
       "backlog": "Backlog",
       "queue": "Ready",
