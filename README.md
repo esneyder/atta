@@ -798,10 +798,16 @@ también salta: es intencional; reinícialo para que tome la nueva configuració
 
 **Un conductor por checkout.** El conductor toma un lock en `atta/jobs/.work/.lock` mientras vive.
 Un segundo `atta work` sale `2`: «Ya hay un conductor trabajando en este checkout (pid …, host …,
-desde …). Solo puede haber uno por checkout.». Mientras corre, `atta queue` y `atta start` (y por
-tanto `/atta run`) salen `2` con «Hay un conductor `atta work` en marcha en este checkout (pid …,
+desde …). Solo puede haber uno por checkout.». Mientras corre, todo comando que crea o modifica un
+job (`create`, `advance`, `route`, `gate`, `next`, `save-artifact`, `model-failed`, `feedback`,
+`queue`, `start`, `refresh`, `worktree`, `publish`, `comment`, `label`, `handoff`, `merge` y
+`memory harvest`; por tanto `/atta run`) sale `2` con «Hay un conductor `atta work` en marcha en este checkout (pid …,
 desde …): no corras /atta run a la vez. Páusalo con `atta work --pause` o detenlo.»; sin conductor,
-su salida no cambia.
+su salida no cambia. No se niegan los hijos del propio conductor (`ATTA_CONDUCTOR` con su pid, que
+también reciben los agentes que lanza), ni nada mientras esté en pausa sin una vuelta en curso, ni
+los comandos de solo lectura (`status`, `summary`, `doctor`, `baseline`, `memory`), ni `atta guard`,
+`init`, `settings`, `models` y `profiles`. El tablero (`atta-board`) tampoco: responde a los jobs
+directamente, sin pasar por la CLI.
 
 **Detenerlo.** Ctrl+C o SIGTERM: la primera señal espera a los agentes en curso y a los `then` del
 `run` que estaba corriendo, no lanza nada más, guarda el estado y suelta el lock. Una segunda señal
