@@ -627,6 +627,13 @@ class StartTests(FlowBase):
                            "number,title,body,url,state,author,labels,comments"]])
         self.assertEqual(self.gh_by("api", "user"), [["api", "user", "--jq", ".login"]])
 
+    def test_start_stores_the_issue_labels_on_the_job(self):  # S4
+        st = self.state()
+        st["issues"]["12"]["labels"] = [{"name": "atta"}, {"name": "bug"}]
+        self.write_state(st)
+        self.ok("start", "12")
+        self.assertEqual(self.job()["labels"], ["atta", "bug"])
+
     def test_second_start_for_the_same_issue_is_refused(self):
         self.ok("start", "12")
         before = (self.store.job_dir(JID) / "job.json").read_bytes()

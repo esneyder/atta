@@ -1944,6 +1944,26 @@ la base también corta en el primer fallo, los checks posteriores no aparecen: s
 - **Base desconocida** (sin caché, `gate.baseline: off`, la caché es de otro SHA o de un Atta
   anterior sin `checks`) → el Filtro corta en el primer fallo y el reporte es idéntico al de siempre.
 
+### Un bugfix empieza en rojo (`gate.bugfix_red`)
+
+Opcional y apagado por defecto. Los prompts ya piden que un bugfix traiga un test que falle sin el
+arreglo; con esta regla el Filtro lo comprueba. Dos claves, visibles en `atta settings`:
+
+- **`labels.bug`** (por defecto `bug`): la label que marca un issue como bug. `atta start` guarda las
+  labels del issue en `job.json` (`labels`); un job sin ese campo no cuenta como bug.
+- **`gate.bugfix_red`** (`off` por defecto, o `enforce`): con `enforce`, un job cuyo issue tiene esa
+  label debe agregar o cambiar tests (`test_*.py`, `*_test.py`, `*_test.go`, `*.test.*`, `*.spec.*`,
+  `*Test.java`, `*_spec.rb` o cualquier archivo bajo `tests/`, `test/` o `__tests__/`). Si los checks
+  normales pasan, el Filtro corre los mismos checks en un worktree temporal de la base con esos tests
+  del job encima. Si pasan también ahí, el Filtro falla (`KIND: code`, sección `## Bugfix en rojo` del
+  reporte); si fallan en la base, sigue como siempre. Los mensajes:
+  - «El test nuevo pasa también en la base (a1b2c3d): no reproduce el bug. Un bugfix empieza con un
+    test que falla sin el arreglo.»
+  - «El issue es un bug y el job no agrega ni cambia tests: un bugfix empieza con un test que falla
+    sin el arreglo.»
+
+Sin la label, o con la regla en `off`, el Filtro no cambia nada (no crea ningún worktree extra).
+
 Límite: con el corte en el primer fallo, una base con **dos** checks en rojo solo registra el
 primero. Si el job falla el segundo, ese resultado es desconocido en la base y el Filtro lo trata como
 fallo del código (`KIND: code`). Todos los prompts de la Cortadora (y `atta-cortadora.md`) le prohíben
@@ -1975,6 +1995,8 @@ tocar archivos fuera del alcance para arreglar fallos de la base.
 | `guard.deny_commands` | lista interna (opcional) | Comandos de despliegue que el guard bloquea. **Reemplaza** la lista por defecto (sección 14.2) |
 | `risk_rules` | tabla de fábrica (`atta/spine/risk.py`) | Reglas que suben el riesgo según el diff (sección 2.6): `source` y `tests` (globs) y `categories` (`data`, `security`, `contracts`, `concurrency`, `delivery`, `untested`), cada una con `risk` y, salvo `untested`, `paths`, `added` y `removed`. La tabla del proyecto **reemplaza** entera la de fábrica |
 | `gate.baseline` | `"warn"` | Qué hace Atta con la base en rojo antes de empezar un job (H3, sección 9): `off` (no chequea), `warn` (avisa y no frena) o `enforce` (no empieza jobs nuevos sobre ella). Solo una persona la cambia (`atta settings set gate.baseline enforce`; el guard lo bloquea a los agentes) |
+| `labels.bug` | `"bug"` (opcional) | Label que marca un issue como bug para `gate.bugfix_red` (sección 9) |
+| `gate.bugfix_red` | `"off"` | `off` o `enforce`: con `enforce`, el Filtro exige que un bugfix traiga tests que fallen en la base (sección 9) |
 | `scope.enforce` | `false` | Con `true`, salir de `FILES:` del spec o de los hallazgos de la ronda anterior hace fallar el Filtro; con `false` solo avisa (sección 9) |
 | `scope.max_files` | `12` | Archivos cambiados a partir de los cuales el Filtro avisa que el diff es grande (nunca falla) |
 

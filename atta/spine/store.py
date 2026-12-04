@@ -75,8 +75,10 @@ class JobStore:
             raise StoreError(f"job.json de {jid} está dañado: {exc}") from exc
 
     def create(self, issue: int, title: str, issue_url: str | None, cfg: dict,
-               now: datetime | None = None) -> dict:
+               now: datetime | None = None, labels: list[str] | None = None) -> dict:
         job = new_job(issue, title, issue_url, cfg, now or utcnow())
+        if labels is not None:  # S4: the issue's labels at start; a job without them is not a bug
+            job["labels"] = [lb for lb in labels if isinstance(lb, str)]
         directory = self.job_dir(job["id"])
         directory.mkdir(parents=True, exist_ok=True)
         with job_lock(directory):

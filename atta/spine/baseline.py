@@ -30,9 +30,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -214,6 +216,45 @@ def _attempt(spec: dict, worktree: Path) -> tuple[dict | None, dict]:
             return ({"failed_check": run.name, "exit_code": run.exit_code,
                      "timed_out": run.timed_out, "tail": _tail(run.output)}, outcome)
     return None, outcome
+
+
+# ---------------------------------------------------------------- bugfix starts red (S4)
+
+TEST_DIRS = ("tests", "test", "__tests__")
+TEST_NAMES = (r"test_.*\.py", r".*_test\.py", r".*_test\.go", r".*\.(test|spec)\.[^.]+",
+              r".*_(test|spec)\.rb", r".*(Test|Tests)\.(java|kt|cs)")
+_TEST_NAME = re.compile("|".join(f"(?:{n})" for n in TEST_NAMES))
+
+
+def is_test_file(path: str) -> bool:
+    """True for the generic test-file names of several languages (test_*.py, *_test.go,
+    *.test.js, *.spec.ts, *Test.java, ...) and any file under tests/, test/ or __tests__/."""
+    parts = path.replace("\\", "/").split("/")
+    return bool(_TEST_NAME.fullmatch(parts[-1])) or any(d in TEST_DIRS for d in parts[:-1])
+
+
+def job_test_files(entries) -> list[str]:
+    """The test files a diff adds or changes (`gate.changed_entries` entries; deletions and the
+    old side of a rename do not count), sorted."""
+    return sorted({paths[-1] for letter, paths in entries
+                   if letter[:1] != "D" and is_test_file(paths[-1])})
+
+
+def passes_on_base(root: Path, spec: dict, base_sha: str, job_worktree: Path,
+                   files: list[str]) -> bool:
+    """True when every check of `spec` passes on a temporary detached worktree of `base_sha`
+    with `files` (taken from `job_worktree`) laid over it. The worktree is always removed."""
+    scratch = Path(tempfile.mkdtemp(prefix="atta-bugfix-red-"))
+    try:
+        with _clean_worktree(Path(root), scratch, base_sha) as wt:
+            for rel in files:
+                dest = wt / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(Path(job_worktree) / rel, dest)
+            failure, _ = _attempt(spec, wt)
+            return failure is None
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def _event(sha: str, result: dict) -> dict:
