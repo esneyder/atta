@@ -7,6 +7,12 @@ stopped. It only calls existing spine commands (as subprocesses, never touching 
 `atta.spine.runner` for the agents.
 
 One pass (`run_pass`):
+  0. U14: `fresh.refresh_main` (git fetch origin + merge --ff-only origin/<integration>) on the
+     main checkout, before any worker exists. Logged only when it updated («checkout principal al
+     día: abc1234 → def5678») or failed with a new reason («no pude actualizar el checkout
+     principal: …»); status.json `fresh` keeps the last update/failure. While it fails (other
+     branch, divergence, git refusing over local edits, fetch error) `atta next` makes the stages
+     that read the checkout (intake, spec, spec-review) `wait`; the rest of the pass goes on.
   1. queue: each `new` row → `atta start <issue>`; each `resume` row in `needs-info` →
      `atta refresh <job>` (non-zero: logged, the job is left alone). Lines «Aviso:» on stderr are
      logged as warnings. `wait`, `hold` and `skip` rows are untouched.
@@ -76,7 +82,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import machine, project, runner, timeouts
+from . import fresh, machine, project, runner, timeouts
 from .lock import LOCK_NAME, LockTimeout, job_lock
 from .store import StoreError
 from .timeutil import to_iso, utcnow
@@ -285,6 +291,8 @@ class Conductor:
         self.guard_notes: dict[str, list] = {}  # job id → last GUARD_KEEP {at, agent, text}
         self._log_lock = threading.Lock()
         self.passes = 0
+        self._fresh_last: dict | None = None   # last refresh result (logs only changes)
+        self.fresh_note: dict | None = None    # what status.json shows (last update / failure)
         self._wiring = wiring_fingerprint(self.root)
         self._tampered: str | None = None   # sticky: set once the guard wiring changed
         self._wiring_lock = threading.Lock()
@@ -347,9 +355,29 @@ class Conductor:
         except Exception as exc:  # noqa: BLE001 - keep the last good config
             self.log(None, "config", f"no se pudo releer la configuración: {exc}")
 
+    def _refresh_main(self) -> None:
+        """U14 (S1, S4): fetch + fast-forward the main checkout once per pass; log (and keep for
+        status.json) only an update or a failure that differs from the last one."""
+        try:
+            result = fresh.refresh_main(self.root, self._cfg)
+        except Exception as exc:  # noqa: BLE001 - never stop the conductor over this
+            result = fresh._result(False, "failed", str(exc))
+        fresh.record(self.jobs.root, result)
+        line = fresh.announce(result, self._fresh_last)
+        if line:
+            self.log(None, "checkout", line)
+        if not result["ok"] or result["kind"] == "updated":
+            self.fresh_note = {k: v for k, v in result.items() if k != "kind"}
+        elif self.fresh_note and not self.fresh_note["ok"]:
+            self.fresh_note = None   # the failure is over
+        self._fresh_last = result
+
     def run_pass(self) -> dict:
         """One pass; returns {job id: outcome text} (also written to status.json)."""
         self._reload_cfg()
+        # U14: no worker is alive here (the previous pass waited for every one of them), so the
+        # fast-forward never races an agent reading the checkout.
+        self._refresh_main()
         self.passes += 1
         summary: dict[str, str] = {}
         # The pass is active from its first command: a pause during the queue phase must keep
@@ -425,7 +453,8 @@ class Conductor:
         status.update(last_pass_at=to_iso(utcnow()), passes=self.passes, summary=summary,
                       pass_active=False,
                       stopped={j: dict(n) for j, n in self.stop_notes.items() if j in self.stopped},
-                      guard={j: list(n) for j, n in self.guard_notes.items()})
+                      guard={j: list(n) for j, n in self.guard_notes.items()},
+                      fresh=self.fresh_note)
         try:
             _write_json(self.dir / STATUS_FILE, status)
         except OSError:
