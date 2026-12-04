@@ -27,6 +27,26 @@ _BUDGET = {("gate", "build"): "gate_rounds", ("review", "build"): "review_rounds
 _NEEDS_PR = {("approve", "merging"), ("merging", "merged")}
 
 
+# U9: commands that create or modify a job (its files, stage, counters or GitHub side) refuse beside
+# a running `atta work` conductor, like `queue` and `start`. Every other command is exempt:
+#   read-only: status, summary, doctor, baseline (only its own cache), check-pr-base, check-push,
+#     memory (the list; `memory harvest` is guarded);
+#   not about jobs: init, settings, models, profiles (they touch the config; the conductor's wiring
+#     check already reacts to that), work (refuses a second conductor itself);
+#   guard: the PreToolUse hook of every agent; refusing it would block the agents.
+JOB_COMMANDS = frozenset({
+    "create", "advance", "route", "gate", "next", "save-artifact", "model-failed", "feedback",
+    "queue", "start", "refresh", "worktree", "publish", "comment", "label", "handoff", "merge",
+})
+
+
+def _mutates_jobs(args) -> bool:
+    command = getattr(args, "command", None)
+    if command == "memory":
+        return getattr(args, "memory_command", None) == "harvest"
+    return command in JOB_COMMANDS
+
+
 class Refusal(Exception):
     """A refused command: message to stderr, exit 2."""
 
@@ -347,7 +367,14 @@ def main(argv: list[str] | None = None) -> int:
                 raise
             cfg = None
         jobs_dir = args.jobs_dir or project.jobs_dir(args.root)
-        return args.func(args, cfg, store.JobStore(jobs_dir))
+        jobs = store.JobStore(jobs_dir)
+        if _mutates_jobs(args):
+            from . import flow
+            try:
+                flow._refuse_beside_conductor(jobs)
+            except flow.FlowError as exc:
+                raise Refusal(str(exc)) from exc
+        return args.func(args, cfg, jobs)
     except (Refusal, project.ProjectError, config.ConfigError, store.StoreError, InvalidId, machine.Refused,
             intake.IntakeError, router.RoutingError, branches.BranchRefused, LockTimeout) as exc:
         _err(str(exc))

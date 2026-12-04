@@ -243,10 +243,13 @@ def run_agent(root, agent: str, model: str, prompt: str, timeout_s: float) -> Re
     popen_kw = ({"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP",
                                           _CREATE_NEW_PROCESS_GROUP)}
                 if _is_windows() else {"start_new_session": True})
+    # U9: only the conductor launches agents; its pid lets their `atta next`/`save-artifact` calls
+    # pass the single-conductor refusal (work.CONDUCTOR_ENV).
+    env = dict(os.environ, ATTA_CONDUCTOR=str(os.getpid()))
     try:
         proc = subprocess.Popen(argv, cwd=str(Path(root)), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                encoding="utf-8", errors="replace", **popen_kw)
+                                encoding="utf-8", errors="replace", env=env, **popen_kw)
     except FileNotFoundError:
         return Result(agent, "error", detail=f"No se encontró claude ({argv[0]}).")
     except OSError as exc:
