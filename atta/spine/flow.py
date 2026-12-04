@@ -89,7 +89,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import baseline, branches, config, deps, gate, github, intake, issue, machine, memory, project, stall, voice
+from . import baseline, branches, config, deps, fresh, gate, github, intake, issue, machine, memory, project, stall, voice
 from .board import summary as artifact_summary
 from .github import GhError
 from .ids import InvalidId
@@ -547,9 +547,25 @@ def _print_plan(plan: dict) -> None:
         print(f"En espera: #{h['issue']} {h['reason']}")
 
 
+def _refresh_main_checkout(args, cfg, jobs: JobStore) -> None:
+    """U14 (S1): fetch and fast-forward the main checkout before the queue offers work, once per
+    `atta queue`. The conductor does it itself at the start of its pass (its `atta queue` child
+    carries ATTA_CONDUCTOR and skips it). Notes go to stderr, so `--json` stays clean."""
+    if os.environ.get("ATTA_CONDUCTOR"):
+        return
+    result = fresh.refresh_main(Path(args.root), cfg)
+    fresh.record(jobs.root, result)
+    if not result["ok"]:
+        print(f"Aviso: no pude actualizar el checkout principal: {result['message']}",
+              file=sys.stderr)
+    elif result["kind"] == "updated":
+        print(f"Aviso: {result['message']}", file=sys.stderr)
+
+
 def cmd_queue(args, cfg, jobs: JobStore) -> int:
     if not args.plan:
         _refuse_beside_conductor(jobs)
+        _refresh_main_checkout(args, cfg, jobs)
     label = cfg["labels"]["queue"]
     operator_login: list[str] = []
 
@@ -1692,7 +1708,11 @@ def register(subparsers) -> None:
                                           "rechazado o hay un ciclo. Lo mismo vale para un "
                                           "issue sin job cuyo cuerpo dice «Depende de #n»: "
                                           "sale wait sin crear el job ni ocupar cupo. "
-                                          "Con --plan muestra las tandas. Antes de ofrecer jobs nuevos chequea la "
+                                          "Con --plan muestra las tandas. Primero pone al día "
+                                          "el checkout principal (git fetch origin y git merge "
+                                          "--ff-only origin/<rama de integración>, sin forzar; "
+                                          "no con --plan): si no puede, avisa por stderr y la "
+                                          "Exploradora, la Guía y la Vigía esperan. Antes de ofrecer jobs nuevos chequea la "
                                           "base (gate.baseline): en rojo avisa por stderr, y con "
                                           "enforce los new salen hold.")
     q.add_argument("--json", action="store_true",

@@ -125,6 +125,7 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | Un deny del guard es un aviso, no detiene el job; los jobs detenidos se ven en el hormiguero | ✅ U7 |
 | Base en rojo: el Filtro la distingue de las fallas del job (`KIND: base`, sin gastar ronda) | ✅ U8 |
 | Contrato de `build.md` que tolera líneas de `## Acceptance` que no son criterios | ✅ U12 |
+| El checkout principal se pone al día (`git fetch` + `merge --ff-only`) antes de que los agentes lo lean | ✅ U14 |
 | `atta feedback` y el cuadro «Responder» del hormiguero (`POST /api/jobs/<id>/reply`) | ✅ |
 | Hormiguero de dos vistas (Mesa y Camino) con detalle, lector de altura completa y pruebas de navegador | ✅ U5 |
 | Skill `atta-ticket` para escribir issues (repo [esneyder/atta-skills](https://github.com/esneyder/atta-skills)) | ✅ |
@@ -735,7 +736,7 @@ Claude Code abierta. `/atta run` sigue existiendo y funciona igual a mano.
 
 | Comando | Qué hace |
 |---|---|
-| `atta work` | Queda trabajando: una vuelta de cola y jobs, una pausa y otra vuelta, hasta que lo detengas |
+| `atta work` | (U14: al inicio de cada vuelta pone al día el checkout principal, sección 5.5) Queda trabajando: una vuelta de cola y jobs, una pausa y otra vuelta, hasta que lo detengas |
 | `atta work --once` | Hace una sola vuelta y termina |
 | `atta work --interval <segundos>` | Pausa entre vueltas (por defecto 60, mínimo 10; menos de 10, `nan` o `inf` salen `2`: «El intervalo mínimo es de 10 segundos.») |
 | `atta work --pause` | Pone la marca de pausa: no empieza vueltas nuevas (la vuelta en curso termina). Úsalo antes de detener el conductor con Ctrl+C |
@@ -802,6 +803,22 @@ el cambio y reinicia atta work.», lo registra en el log y **no lanza más agent
 hasta que reinicies el conductor (el cableado es compartido). Si **tú** editas esos archivos
 (`atta settings set`, `atta models set`, `atta init`, edición a mano) con el conductor en marcha,
 también salta: es intencional; reinícialo para que tome la nueva configuración.
+
+**El checkout principal al día (U14).** La Exploradora, la Guía y la Vigía leen el checkout
+principal, no el worktree del job; si nadie lo actualizó tras los merges, leen código viejo y piden
+información que ya existe. Al inicio de cada vuelta (y en `atta queue`, no en `--plan`) la espina
+corre `git fetch origin` y `git merge --ff-only origin/develop` en el checkout principal: nunca
+fuerza, nunca hace reset ni stash, y no toca otras ramas. Tus cambios sin commit no lo impiden:
+si los archivos que entran no tocan lo que editaste, avanza y tus cambios quedan intactos; si
+chocan, git se niega y no cambia nada. Se hace al inicio de la vuelta, cuando ya no hay agentes de
+la vuelta anterior corriendo. `work.log` anota solo cambios: «checkout principal al día: abc1234 →
+def5678» o «no pude actualizar el checkout principal: <motivo>» (una vez por motivo); `status.json`
+guarda el último en `fresh`, y el último resultado queda en `atta/jobs/.work/fresh.json`. Cuando no
+se puede actualizar (otra rama o HEAD suelto, `develop` divergido de `origin/develop`, git se niega
+por cambios locales que chocan, o `git fetch` falla), `atta next` responde `wait` con el motivo en
+intake, spec y spec-review, en lugar de gastar agentes leyendo código viejo; build, review y approve
+siguen igual (leen el worktree). `atta next` no usa la red: compara con la ref local
+`origin/develop`, así que un job llevado a mano también espera si el checkout está atrás.
 
 **Un conductor por checkout.** El conductor toma un lock en `atta/jobs/.work/.lock` mientras vive.
 Un segundo `atta work` sale `2`: «Ya hay un conductor trabajando en este checkout (pid …, host …,
@@ -1092,7 +1109,11 @@ La misma tabla con todos los jobs y una línea de totales:
 
 #### `queue [--json] [--plan]`
 
-Lista los issues abiertos con la label `atta` y qué hacer con cada uno, respetando `concurrency`:
+Lista los issues abiertos con la label `atta` y qué hacer con cada uno, respetando `concurrency`.
+Antes de listar pone al día el checkout principal (U14: `git fetch origin` + `git merge --ff-only
+origin/develop`, sin forzar; `--plan` no lo hace). Si avanza o no puede, lo dice por stderr
+(«Aviso: …»); sin novedad no imprime nada extra, y `--json` conserva su stdout. Dentro del
+conductor no lo repite (él ya lo hizo al inicio de la vuelta):
 
 ```text
 > atta queue
@@ -2560,6 +2581,22 @@ Para verificar las plantillas de los agentes: `python atta/templates/claude/chec
 ---
 
 ## 16. Solución de problemas
+
+### «Pon al día el checkout principal» (un job espera en intake, spec o spec-review)
+
+`atta next` responde `wait` en esas etapas cuando el checkout principal no está al día, para no
+gastar agentes leyendo código viejo. Según el motivo:
+
+- **«está atrás de origin/develop … Pon al día el checkout principal: git fetch origin && git merge
+  --ff-only origin/develop»**: corre ese comando, o `atta queue` (lo hace solo).
+- **«git se niega porque entrarían cambios sobre archivos que editaste sin commit (…)»**: haz
+  commit o stash de esos archivos, o revierte los cambios, y corre `atta queue`. Los archivos que
+  no chocan no frenan nada (por ejemplo tu `atta/checks.json` local).
+- **«divergió de origin/develop»**: tienes commits locales en `develop` que origin no tiene.
+  Atta no fuerza nada: muévelos a una rama, o alinea `develop` con `origin/develop` tú mismo.
+- **«El checkout principal está en «otra-rama»»** / HEAD suelto: `git switch develop`.
+- **«No pude traer origin (…)»**: revisa la red o el acceso al remoto; se reintenta en la
+  próxima vuelta o en el próximo `atta queue`.
 
 ### Antes de correr: `atta doctor`
 

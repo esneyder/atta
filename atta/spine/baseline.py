@@ -115,18 +115,22 @@ def clear(root, sha: str, *, jobs_dir=None) -> bool:
 
 def fetch_origin(root) -> str | None:
     """Best-effort `git fetch origin` (FETCH_TIMEOUT_S); None on success, else why it failed.
-    Only `atta baseline --refresh` fetches: queue and start never did, they use the local ref."""
+    Fetches: `atta baseline --refresh`, `atta queue` and the conductor pass (through
+    `fresh.refresh_main`); `atta start` and `atta next` use the local ref."""
     try:
         proc = subprocess.run(["git", "-C", str(root), "fetch", "-q", "origin"],
                               capture_output=True, stdin=subprocess.DEVNULL,
-                              timeout=FETCH_TIMEOUT_S, env=gate._git_env())
+                              timeout=FETCH_TIMEOUT_S,
+                              env=dict(gate._git_env(), LC_ALL="C", LANG="C"))
     except subprocess.TimeoutExpired:
         return f"pasaron {FETCH_TIMEOUT_S} s"
     except (OSError, subprocess.SubprocessError) as exc:
         return str(exc)
     if proc.returncode != 0:
-        lines = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-        return lines[-1] if lines else "git fetch falló"
+        lines = [ln.strip() for ln in proc.stderr.decode("utf-8", "replace").splitlines()
+                 if ln.strip()]
+        first = next((ln for ln in lines if ln.startswith(("fatal:", "error:"))), None)
+        return first or (lines[0] if lines else "git fetch falló")
     return None
 
 
