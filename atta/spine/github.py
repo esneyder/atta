@@ -23,7 +23,7 @@ ATTA_AUTHOR = "Atta"
 GH_TIMEOUT_S = 120
 MERGE_METHODS = ("merge", "squash", "rebase")
 ISSUE_FIELDS = "number,title,body,url,state,author,labels,comments"
-QUEUE_FIELDS = "number,title,url,labels"
+QUEUE_FIELDS = "number,title,body,url,labels"
 PR_FIELDS = "number,url,state,baseRefName,headRefName,isDraft,isCrossRepository"
 # What a resumed merge needs to know: did GitHub merge it, and at which head (L22).
 # `mergeable` (MERGEABLE, CONFLICTING or UNKNOWN while GitHub computes it) lets a PR that waits
