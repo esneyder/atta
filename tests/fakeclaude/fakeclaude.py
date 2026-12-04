@@ -31,7 +31,9 @@ def _calls_lock(lock_path, timeout=30.0):
         try:
             fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             break
-        except FileExistsError:
+        except (FileExistsError, PermissionError):
+            # Windows: a lock file another fake just removed can still be "delete pending" and
+            # O_EXCL then fails with PermissionError (access denied) instead of FileExistsError.
             if time.monotonic() > deadline:
                 raise
             time.sleep(0.01)
