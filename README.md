@@ -614,12 +614,21 @@ independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
   «Responder» del job publica tu respuesta como comentario del issue (solo cuenta como la
   respuesta del autor si quien opera Atta, el usuario de `gh`, es quien abrió el issue).
 - **`needs-human`** (la Cortadora se bloqueó o terminó dos veces sin escribir `build.md`, se acabaron las rondas, una revisión salió inválida, la
-  Reina escaló o el merge falló): responde con el cuadro «Responder» del hormiguero
-  (la vía normal con el conductor en marcha) o con `atta feedback <job> "<tu respuesta>"` (o
-  `/atta <tu respuesta>`, que lo usa); `atta feedback` se rechaza mientras el conductor corre sin
-  pausa: pausa antes con `atta work --pause`. Cualquiera de
-  las tres copia tu texto, sin cambios, a `atta/jobs/<job>/feedback-<k>.md` (`k` = 1, 2, …) y
-  mueve el job a `build`, igual que `atta advance <job> build`. La Cortadora lee todo el feedback y
+  Reina escaló o el merge falló): puedes responder de tres maneras.
+  1. **Un comentario en el issue o en el PR del job**, con la cuenta de `gh` que opera Atta
+     (`gh api user`). Cuenta solo un comentario de esa cuenta escrito **después** de la escalada y que
+     no sea de Atta (los de Atta llevan el marcador `<!-- atta -->`); los de cualquier otra persona se
+     ignoran, aunque el texto diga quién es. `atta queue` (y por tanto `atta work` y `/atta run`) lo
+     detecta y lo trata como `atta feedback`; también `atta refresh <job>` a mano. Cada comentario se
+     aplica una sola vez (los ids quedan en `atta/jobs/<job>/human-comments.json`); si hay varios,
+     se aplica el más antiguo. Si Atta no puede saber quién la opera (`gh api user` falla), no hace
+     nada. Solo se leen los comentarios de la conversación, no los de revisión sobre líneas del diff.
+  2. El cuadro «Responder» del hormiguero (la vía normal con el conductor en marcha).
+  3. `atta feedback <job> "<tu respuesta>"` (o `/atta <tu respuesta>`, que lo usa); se rechaza
+     mientras el conductor corre sin pausa: pausa antes con `atta work --pause`.
+
+  Las tres copian tu texto, sin cambios, a `atta/jobs/<job>/feedback-<k>.md` (`k` = 1, 2, …) y
+  mueven el job a `build`, igual que `atta advance <job> build`. La Cortadora lee todo el feedback y
   las revisiones anteriores en la siguiente ronda, y el conductor (`atta work`) lo toma en su
   próxima vuelta. Si el job ya no tiene arreglo: `atta advance <job> rejected`.
 - **`awaiting-merge`** (la Reina aprobó, pero el riesgo supera `delivery.auto_merge_up_to`): es
@@ -1057,7 +1066,9 @@ como `atta advance <job> build`. El texto va como argumento, con `-` (stdin, út
 líneas) o con `--from-file`; debe ser UTF-8 y no estar vacío. Solo vale en `needs-human`:
 `needs-info` se responde en el issue (y `atta refresh`) y `awaiting-merge` se revisa y mergea en el
 PR; ambos salen con `2`, igual que un job inexistente, un id inválido o un texto vacío, sin cambiar
-nada. Si el avance falla, el archivo recién creado se borra. Como `work`, solo lo corre una persona:
+nada. Si el avance falla, el archivo recién creado se borra. También puedes responder con un
+comentario del operador en el issue o el PR (sección 5.3), que `atta queue` y `atta refresh` aplican
+con este mismo camino. Como `work`, solo lo corre una persona:
 el guard lo deniega dentro de un subagente.
 
 #### `route <job>`
@@ -2581,6 +2592,14 @@ Para verificar las plantillas de los agentes: `python atta/templates/claude/chec
 ---
 
 ## 16. Solución de problemas
+
+### Comenté en el issue o en el PR de un job en `needs-human` y no pasó nada
+
+Solo cuenta un comentario de la cuenta de `gh` que opera Atta (`gh api user --jq .login`), escrito
+después de que el job entrara en `needs-human`, que no lleve el marcador `<!-- atta -->` y que
+esté en el issue o en el PR del job. Revisa que `gh auth status` muestre esa cuenta (si Atta no
+puede saberla, no aplica nada) y que no lo hayas escrito antes de la escalada. Corre `atta queue` o
+`atta refresh <job>`. Si un comentario no cuenta, responde con `atta feedback` o el cuadro «Responder».
 
 ### «Pon al día el checkout principal» (un job espera en intake, spec o spec-review)
 
