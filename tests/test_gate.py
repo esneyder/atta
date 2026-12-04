@@ -63,6 +63,10 @@ class GateFixture(TempDirMixin):
         write(self.main / "atta" / "config.json", "{}\n")
         write(self.main / ".github" / "workflows" / "ci.yml", "on: push\n")
         write(self.main / "src" / "app.py", "print('hola')\n")
+        # Marker files some tests' checks write: ignored, as a real project ignores its outputs
+        # (S1: an untracked file a check creates is removed by the Filtro afterwards).
+        write(self.main / ".gitignore",
+              "second.txt\norden.txt\nmarca.txt\nrapido.txt\nlento.txt\n")
         git(self.main, "add", "-A")
         git(self.main, "commit", "-q", "-m", "base")
         self.base = git(self.main, "rev-parse", "HEAD")
@@ -790,7 +794,8 @@ class FailureKindTests(GateFixture, unittest.TestCase):
         self.assertEqual(result.kind, "config")
         self.assertEqual(jobs.load(job["id"])["gate_failure"], {
             "kind": "config", "reason": "atta/checks.json no tiene checks. Agrega los checks "
-                                        "reales del proyecto en atta/checks.json."})
+                                        "reales del proyecto en atta/checks.json.",
+            "config_hash": gate.config_hash(self.main)})  # S3
         self.set_checks([check("tests", FAIL)])
         gate.run_gate(self.main, self.wt, job["id"], self.round, base_ref=self.base,
                       config=self.cfg)

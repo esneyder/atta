@@ -17,19 +17,24 @@ calls never share a `k`; the second one then finds the job already in `build` an
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import sys
 from pathlib import Path
 
-from . import machine
+from . import events, github, machine
 from .ids import sanitize_id
-from .lock import job_lock
+from .lock import LockTimeout, job_lock
+from .timeutil import from_iso
 
 OK, REFUSED = 0, 2
 TARGET = "build"
 # Per-job lock dir that serialises whole submissions (see `submit`).
 GATE_DIR = ".feedback"
 ACCEPTS = ("needs-human",)
+# Ids of the issue/PR comments already applied as feedback (S5), so none is applied twice.
+COMMENTS_FILE = "human-comments.json"
 _FILE = re.compile(r"feedback-([0-9]+)\.md\Z")
 
 _INSTEAD = {
@@ -115,11 +120,90 @@ def submit(jobs, jid: str, text: str) -> tuple[Path, str, dict]:
             machine.check(job, TARGET)
             path = write_next(job_dir, text)
         try:
-            new = machine.advance(jobs, jid, TARGET)
+            new = machine.advance(jobs, jid, TARGET, expect_from=stage)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
     return path, stage, new
+
+
+def escalated_at(job_dir: Path):
+    """When the job last entered needs-human (its last transition event), or None."""
+    try:
+        stamps = [e.get("ts") for e in events.read_events(job_dir) if e.get("to") == "needs-human"]
+        return from_iso(stamps[-1]) if stamps and stamps[-1] else None
+    except (TypeError, ValueError, AttributeError, OSError):
+        return None  # damaged or unreadable log: fail closed, nothing is applied
+
+
+def consumed_comments(job_dir: Path) -> list[str] | None:
+    """Ids already applied; [] when there is no file, None when it exists but is unreadable or
+    damaged (callers fail closed: nothing is applied or overwritten)."""
+    try:
+        data = json.loads((job_dir / COMMENTS_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        return None
+    return [str(i) for i in data] if isinstance(data, list) else None
+
+
+def operator_answer(job_dir: Path, operator_login: str | None, comments) -> dict | None:
+    """S5: the oldest comment that counts as the operator's answer to a needs-human job, or None.
+
+    It counts only when its API author login is the operator's (case-insensitive; no operator
+    login, no answer), it was created after the escalation, it carries no Atta marker, it has an
+    id not yet consumed and a non-empty body. The claimed identity is never read from the body."""
+    since = escalated_at(job_dir)
+    if not operator_login or since is None:
+        return None
+    consumed = consumed_comments(job_dir)
+    if consumed is None:
+        print(f"Aviso: {COMMENTS_FILE} de {job_dir.name} está dañado: no aplico comentarios "
+              "hasta que lo revises (bórralo o corrígelo).", file=sys.stderr)
+        return None
+    seen = set(consumed)
+    found = []
+    for c in comments or ():
+        if not isinstance(c, dict):
+            continue
+        login = github.login_of(c.get("author"))
+        body = c.get("body")
+        cid = c.get("id")
+        if (not login or login.casefold() != operator_login.casefold() or not cid
+                or str(cid) in seen or not isinstance(body, str) or not body.strip()
+                or github.MARKER in body):
+            continue
+        try:
+            created = from_iso(c.get("createdAt"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if created > since:
+            found.append((created, c))
+    return min(found, key=lambda pair: pair[0])[1] if found else None
+
+
+def submit_comment(jobs, jid: str, comment: dict) -> tuple[Path, str, dict]:
+    """Apply an operator comment exactly like `atta feedback <jid> "<body>"` (`submit`), then
+    record its id. Same errors as `submit`."""
+    done = submit(jobs, jid, comment["body"])
+    job_dir = jobs.job_dir(jid)
+    try:
+        with job_lock(job_dir):
+            ids = consumed_comments(job_dir)
+            if ids is None:
+                print(f"Aviso: {COMMENTS_FILE} de {jid} está dañado: no registré el comentario "
+                      f"{comment['id']}.", file=sys.stderr)
+                return done
+            target = job_dir / COMMENTS_FILE
+            tmp = job_dir / (COMMENTS_FILE + ".tmp")
+            tmp.write_text(json.dumps(ids + [str(comment["id"])]), encoding="utf-8", newline="\n")
+            os.replace(tmp, target)
+    except (OSError, LockTimeout) as exc:
+        # The job already moved: warn, never crash; escalation time keeps it from reapplying.
+        print(f"Aviso: apliqué el comentario {comment['id']} a {jid} pero no pude registrarlo: "
+              f"{exc}", file=sys.stderr)
+    return done
 
 
 def _waiting(job, jid) -> str:
@@ -150,7 +234,8 @@ def register(subparsers) -> None:
         "feedback", help="Responde a un job que espera a una persona (needs-human).",
         description="Guarda el texto, sin cambios, en atta/jobs/<job>/feedback-<k>.md (k es el "
                     "siguiente número libre) y mueve el job a build, igual que "
-                    "`atta advance <job> build`. Solo vale para jobs en needs-human; needs-info "
+                    "`atta advance <job> build`. Solo vale para jobs en needs-human, también con un "
+                    "conductor `atta work` en marcha (toma el candado del job); needs-info "
                     "se responde en el issue. El texto va como argumento, con `-` (stdin) o con "
                     "--from-file <archivo>; debe ser UTF-8 y no estar vacío.",
         epilog="Códigos de salida: 0 ok, 2 rechazado (etapa, texto vacío, job inexistente o id "

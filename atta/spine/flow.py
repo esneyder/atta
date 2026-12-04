@@ -84,20 +84,21 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-from . import baseline, branches, config, deps, gate, github, intake, issue, machine, memory, project, stall, voice
+from . import baseline, branches, config, deps, feedback, fresh, gate, github, intake, issue, machine, memory, project, stall, voice
 from .board import summary as artifact_summary
 from .github import GhError
-from .ids import InvalidId
+from .ids import InvalidId, job_id as make_job_id
 from .events import append_event
 from .initcmd import LABEL_STYLE
 from .lock import LockTimeout, job_lock
 from .next import _fresh, build_section_map, handoff_recovery
-from .store import JobStore, StoreError, _replace
+from .store import JOB_FILE, JobStore, StoreError, _replace
 from .timeutil import to_iso, utcnow
 
 OK, NEGATIVE, REFUSED = 0, 1, 2
@@ -437,14 +438,51 @@ def _hold_on_red_base(args, cfg, jobs: JobStore, rows: list[dict]) -> None:
         print(line, file=sys.stderr)
 
 
-def _refuse_beside_conductor(jobs: JobStore) -> None:
-    """S5: `/atta run` (queue, start) must not race a running `atta work` on this checkout."""
+# S4 (T2): stages where a person is the one who moves the job; the conductor only asks `atta next`
+# (a `wait`) and never spawns or runs anything for them. `awaiting-merge` is not here: the conductor
+# polls `atta merge` on it.
+WAITING_ON_PERSON = frozenset({"needs-human", "needs-info"})
+# Commands that may run beside a conductor on a job waiting on a person, and the stages each one
+# accepts. feedback/advance answer the job (both re-check the stage under the job lock); refresh is
+# what the conductor itself does for needs-info; label/comment only touch GitHub.
+_BESIDE_CONDUCTOR = {
+    "feedback": WAITING_ON_PERSON, "advance": WAITING_ON_PERSON, "refresh": frozenset({"needs-info"}),
+    "label": WAITING_ON_PERSON, "comment": WAITING_ON_PERSON,
+}
+
+
+def _refuse_beside_conductor(jobs: JobStore, job_id: str | None = None,
+                             command: str | None = None) -> None:
+    """S5: `/atta run` (queue, start) must not race a running `atta work` on this checkout.
+
+    T2 (S4): with `job_id` and `command`, a job waiting on a person may be answered or touched
+    (see `_BESIDE_CONDUCTOR`): the conductor never drives it and the commands lock the job."""
     from . import work  # lazy: work pulls in the runner, which the flow commands do not need
     holder = work.active_conductor(jobs.root)
-    if holder is not None:
-        raise FlowError(f"Hay un conductor `atta work` en marcha en este checkout (pid "
-                        f"{holder.get('pid', '?')}, desde {holder.get('since', '?')}): no corras "
-                        "/atta run a la vez. Páusalo con `atta work --pause` o detenlo.")
+    if holder is None:
+        return
+    who = f"(pid {holder.get('pid', '?')}, desde {holder.get('since', '?')})"
+    stage = None
+    if job_id is not None:
+        try:
+            stage = jobs.load(job_id)["stage"]
+        except (StoreError, InvalidId, OSError, KeyError, ValueError):
+            stage = None  # unknown job: the command itself reports it
+    if stage is not None and stage in _BESIDE_CONDUCTOR.get(command, ()):
+        return
+    if work.is_paused(jobs.root):  # still refused, so a pass is in flight
+        raise FlowError(f"El conductor `atta work` {who} está en pausa pero termina una vuelta en "
+                        "curso: espera a que termine (`atta work --status`) y repite el comando, "
+                        "o detenlo.")
+    if stage is not None and command in ("feedback", "advance"):
+        raise FlowError(f"El conductor `atta work` {who} está llevando el job {job_id} (etapa "
+                        f"{stage}): no lo muevas a la vez. Si te espera, pasará a needs-human y "
+                        "entonces lo respondes con `atta feedback` o desde el tablero "
+                        "(«Responder»); para moverlo ya, pausa con `atta work --pause`, espera a "
+                        "que termine la vuelta en curso y repite el comando.")
+    raise FlowError(f"Hay un conductor `atta work` en marcha en este checkout (pid "
+                    f"{holder.get('pid', '?')}, desde {holder.get('since', '?')}): no corras "
+                    "/atta run a la vez. Páusalo con `atta work --pause` o detenlo.")
 
 
 def _mark_stalled(rows: list[dict], job_list: list[dict], cfg: dict) -> None:
@@ -547,9 +585,68 @@ def _print_plan(plan: dict) -> None:
         print(f"En espera: #{h['issue']} {h['reason']}")
 
 
+def _refresh_main_checkout(args, cfg, jobs: JobStore) -> None:
+    """U14 (S1): fetch and fast-forward the main checkout before the queue offers work, once per
+    `atta queue`. The conductor does it itself at the start of its pass (its `atta queue` child
+    carries ATTA_CONDUCTOR and skips it). Notes go to stderr, so `--json` stays clean."""
+    if os.environ.get("ATTA_CONDUCTOR"):
+        return
+    result = fresh.refresh_main(Path(args.root), cfg)
+    fresh.record(jobs.root, result)
+    if not result["ok"]:
+        print(f"Aviso: no pude actualizar el checkout principal: {result['message']}",
+              file=sys.stderr)
+    elif result["kind"] == "updated":
+        print(f"Aviso: {result['message']}", file=sys.stderr)
+
+
+def _apply_operator_answers(jobs: JobStore, job_list: list[dict], issue_data=None,
+                            stream=None, queue_label: str | None = None) -> None:
+    """S5: a needs-human job whose issue or PR has a new comment of the operator is answered
+    like `atta feedback` (feedback.submit_comment). Bounded: only needs-human jobs read comments
+    (`issue_data` is an issue already read, for `atta refresh`); `gh api user` once; if the
+    operator is unknown nothing is applied. Notes go to `stream` (stderr, so `queue --json` stays
+    clean; `refresh` passes stdout); failures only warn."""
+    stream = stream or sys.stderr
+    waiting = [j for j in job_list if j["stage"] == "needs-human"]
+    if not waiting:
+        return
+    try:
+        login = github.operator()
+    except GhError as exc:
+        print(f"Aviso: no sé quién opera Atta, no leo comentarios de needs-human: {exc}",
+              file=stream)
+        return
+    for job in waiting:
+        jid = job["id"]
+        try:
+            data = issue_data if issue_data is not None else github.view_issue(job["issue"])
+            # Same rule as `atta refresh`: a closed issue or one out of the queue is not answered.
+            if str(data.get("state", "OPEN")).upper() != "OPEN" or (
+                    queue_label and queue_label not in github.labels_of(data)):
+                print(f"Aviso: el issue #{job['issue']} está cerrado o salió de la cola; no "
+                      f"apliqué comentarios del operador a {jid}.", file=stream)
+                continue
+            found = [("issue", job["issue"], c) for c in data.get("comments") or ()]
+            if job.get("pr"):
+                found += [("PR", job["pr"], c) for c in github.pr_comments(job["pr"])]
+            pick = feedback.operator_answer(jobs.job_dir(jid), login, [c for _, _, c in found])
+            if pick is None:
+                continue
+            where = next((k, n) for k, n, c in found if c is pick)
+            path, _, _ = feedback.submit_comment(jobs, jid, pick)
+        except (GhError, feedback.NotWaiting, machine.Refused, StoreError, LockTimeout,
+                OSError) as exc:
+            print(f"Aviso: no apliqué el comentario del operador a {jid}: {exc}", file=stream)
+            continue
+        print(f"Aviso: tu comentario en el {where[0]} #{where[1]} es la respuesta de {jid}: "
+              f"guardado en {path.name}; el job vuelve a build.", file=stream)
+
+
 def cmd_queue(args, cfg, jobs: JobStore) -> int:
     if not args.plan:
         _refuse_beside_conductor(jobs)
+        _refresh_main_checkout(args, cfg, jobs)
     label = cfg["labels"]["queue"]
     operator_login: list[str] = []
 
@@ -564,6 +661,9 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
     issues = github.list_issues(label)
     closed = _issue_closed(i["number"] for i in issues)
     job_list = _all_jobs(jobs)
+    if not args.plan:  # S5: answers to needs-human jobs written as comments
+        _apply_operator_answers(jobs, job_list, queue_label=label)
+        job_list = _all_jobs(jobs)
     rows = plan_queue(issues, job_list, cfg, answered, closed)
     if args.plan:  # U4 (S5): read-only preview, no stall marks, no base check, no writes
         if args.json:
@@ -592,14 +692,10 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
 
 # ---------------------------------------------------------------- start / worktree / publish
 
-def cmd_start(args, cfg, jobs: JobStore) -> int:
-    _refuse_beside_conductor(jobs)
+def _start_prepare(args, cfg, jobs: JobStore, job_list: list[dict]) -> dict:
+    """Every check `start` makes before a job exists; raises FlowError when it must refuse and
+    writes nothing. Returns what `_start_create` needs (the issue as read from gh now)."""
     number = args.issue
-    job_list = _all_jobs(jobs)
-    existing = _job_for_issue(job_list, number)
-    if existing is not None:
-        # Resume path: the issue already has a job (also while it waits with a hold label).
-        raise FlowError(f"El issue #{number} ya tiene el job {existing['id']}.")
     running, cap = _running(job_list, _blocked(job_list, _issue_closed())), cfg["concurrency"]
     if running >= cap:
         raise FlowError(f"El issue #{number} espera: sin cupo ({running} de {cap} jobs "
@@ -657,7 +753,15 @@ def cmd_start(args, cfg, jobs: JobStore) -> int:
         line = baseline.warning(cfg, sha, result)
         if line:
             print(line, file=sys.stderr)
-    job = jobs.create(number, title, data.get("url"), cfg, labels=labels, depends_on=depends_on)
+    return {"number": number, "title": title, "data": data, "labels": labels,
+            "depends_on": depends_on, "comments": comments, "base": base}
+
+
+def _start_create(cfg, jobs: JobStore, prep: dict, job_id: str | None = None) -> dict:
+    number, title, data, base = prep["number"], prep["title"], prep["data"], prep["base"]
+    job = jobs.create(number, title, data.get("url"), cfg, labels=prep["labels"],
+                      depends_on=prep["depends_on"], job_id=job_id)
+    comments = prep["comments"]
     issue.write_issue_md(jobs.job_dir(job["id"]), number, title, data.get("body"), comments,
                          allowed_authors={c["author"] for c in comments})
     if base is not None:
@@ -665,7 +769,108 @@ def cmd_start(args, cfg, jobs: JobStore) -> int:
             baseline.record_base(jobs, job["id"], base[0])
         else:
             baseline.record_job(jobs, job["id"], *base)
+    return job
+
+
+def cmd_start(args, cfg, jobs: JobStore) -> int:
+    _refuse_beside_conductor(jobs)
+    number = args.issue
+    job_list = _all_jobs(jobs)
+    existing = _job_for_issue(job_list, number)
+    if existing is not None:
+        # Resume path: the issue already has a job (also while it waits with a hold label).
+        raise FlowError(f"El issue #{number} ya tiene el job {existing['id']}.")
+    job = _start_create(cfg, jobs, _start_prepare(args, cfg, jobs, job_list))
     print(job["id"])
+    return OK
+
+
+_ARCHIVE_DIR = ".archive"
+
+
+def _git_ref_exists(root, ref: str) -> bool:
+    return git(root, "rev-parse", "--verify", "--quiet", ref, check=False).returncode == 0
+
+
+def _remote_branch_exists(root, branch: str) -> bool:
+    """One bounded `git ls-remote --heads origin <branch>`; any failure counts as "not found"."""
+    try:
+        res = git(root, "ls-remote", "--heads", "origin", branch, check=False)
+    except Exception:  # noqa: BLE001 - network trouble must not stop a reopen
+        return False
+    return res.returncode == 0 and bool(res.stdout.strip())
+
+
+def _free_job_id(args, cfg, jobs: JobStore, old: dict, title: str) -> str:
+    """The id of the reopened job: the usual one, or `<id>-rN` while the old job's branch or
+    worktree (or any later one's) still exist, so `atta worktree` never collides with them and
+    nothing of the old job has to be deleted."""
+    base = make_job_id(old["issue"], title)
+    n, candidate = 1, base
+    while True:
+        branch = branches.work_branch(candidate, cfg)
+        taken = ((jobs.job_dir(candidate).exists() and candidate != old["id"])
+                 or _git_ref_exists(args.root, f"refs/heads/{branch}")
+                 or _git_ref_exists(args.root, f"refs/remotes/origin/{branch}")
+                 or (Path(args.root) / WORKTREES_DIR / candidate).exists()
+                 or (candidate == old["id"] and (old.get("worktree") or old.get("pr")))
+                 or _remote_branch_exists(args.root, branch))
+        if not taken:
+            return candidate
+        n += 1
+        candidate = f"{base}-r{n}"
+
+
+def _archive_job(jobs: JobStore, jid: str) -> Path:
+    """Move the whole job folder to `<jobs>/.archive/<id>-<UTC stamp>/` (same filesystem:
+    one os.replace). Never deletes; never overwrites an earlier archive."""
+    root = jobs.root / _ARCHIVE_DIR
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = utcnow().strftime("%Y%m%dT%H%M%SZ")
+    target, n = root / f"{jid}-{stamp}", 1
+    while target.exists():
+        n += 1
+        target = root / f"{jid}-{stamp}-{n}"
+    os.replace(jobs.job_dir(jid), target)
+    return target
+
+
+def cmd_reopen(args, cfg, jobs: JobStore) -> int:
+    """S6: archive the rejected job of an issue and create a fresh one exactly as `start` would.
+    Every check of `start` runs first: if it would refuse, nothing is moved."""
+    _refuse_beside_conductor(jobs)
+    number = args.issue
+    job_list = _all_jobs(jobs)
+    old = _job_for_issue(job_list, number)
+    if old is None:
+        raise FlowError(f"El issue #{number} no tiene ningún job: usa `atta start {number}`.")
+    if old["stage"] == "merged":
+        raise FlowError(f"El job {old['id']} del issue #{number} ya está mergeado: no se reabre.")
+    if old["stage"] != "rejected":
+        raise FlowError(f"El job {old['id']} del issue #{number} está en {old['stage']}, no "
+                        "rechazado: `atta reopen` solo reabre jobs rechazados. Para responderle "
+                        "usa `atta feedback` o `atta advance`.")
+    prep = _start_prepare(args, cfg, jobs, job_list)
+    new_id = _free_job_id(args, cfg, jobs, old, prep["title"])
+    archive = _archive_job(jobs, old["id"])
+    # Only a folder that did not exist before `_start_create` is ours to remove on failure.
+    created_dir = not jobs.job_dir(new_id).exists()
+    try:
+        new = _start_create(cfg, jobs, prep, new_id)
+    except BaseException:
+        # Put the job back: a failed reopen leaves the issue as it was. The new id had no folder
+        # before (`_free_job_id`), so what is there now is only this attempt's partial job.
+        if created_dir:
+            shutil.rmtree(jobs.job_dir(new_id), ignore_errors=True)
+        os.replace(archive, jobs.job_dir(old["id"]))
+        raise
+    now = to_iso(utcnow())
+    append_event(archive, {"ts": now, "job": old["id"], "event": "reopened", "to_job": new["id"],
+                           "archive": str(archive)})
+    append_event(jobs.job_dir(new["id"]), {"ts": now, "job": new["id"],
+                                           "event": "reopened_from", "from_job": old["id"],
+                                           "archive": str(archive)})
+    print(f"Reabrí #{number}: archivé el job anterior en {archive} y creé {new['id']}.")
     return OK
 
 
@@ -704,6 +909,8 @@ def cmd_refresh(args, cfg, jobs: JobStore) -> int:
     with job_lock(job_dir):
         _write_issue_md_atomic(job_dir, text)
     print(f"issue.md de {jid} actualizado desde el issue #{number}.")
+    if job["stage"] == "needs-human":
+        _apply_operator_answers(jobs, [job], data, sys.stdout, queue_label)
     if job["stage"] == "needs-info":
         machine.check(job, "intake")
         held = cfg["labels"]["needs_info"]
@@ -986,7 +1193,8 @@ def _escalate(jobs: JobStore, job: dict, reason: str, code: int, cfg: dict) -> i
     _retire_decision(jobs.job_dir(jid))
     machine.advance(jobs, jid, "needs-human")
     try:
-        github.comment("pr", job["pr"], github.sign("reina", voice.reina_escalates(reason)))
+        github.comment("pr", job["pr"], github.sign("reina", voice.reina_escalates(reason) + "\n\n"
+                                                    + voice.needs_human_reply()))
     except GhError as exc:
         _err(f"Aviso: no se pudo comentar en el PR #{job['pr']}: {exc}")
     try:
@@ -1692,7 +1900,11 @@ def register(subparsers) -> None:
                                           "rechazado o hay un ciclo. Lo mismo vale para un "
                                           "issue sin job cuyo cuerpo dice «Depende de #n»: "
                                           "sale wait sin crear el job ni ocupar cupo. "
-                                          "Con --plan muestra las tandas. Antes de ofrecer jobs nuevos chequea la "
+                                          "Con --plan muestra las tandas. Primero pone al día "
+                                          "el checkout principal (git fetch origin y git merge "
+                                          "--ff-only origin/<rama de integración>, sin forzar; "
+                                          "no con --plan): si no puede, avisa por stderr y la "
+                                          "Exploradora, la Guía y la Vigía esperan. Antes de ofrecer jobs nuevos chequea la "
                                           "base (gate.baseline): en rojo avisa por stderr, y con "
                                           "enforce los new salen hold.")
     q.add_argument("--json", action="store_true",
@@ -1712,6 +1924,22 @@ def register(subparsers) -> None:
                                           "en rojo avisa, y con enforce no crea el job (sale 2).")
     s.add_argument("issue", type=int, help="número del issue")
     s.set_defaults(func=_guarded(cmd_start))
+
+    ro = subparsers.add_parser("reopen", help="Reabre un issue rechazado: archiva el job y crea "
+                                              "uno nuevo.",
+                               description="Para el issue cuyo job quedó rejected: archiva la "
+                                           "carpeta del job en atta/jobs/.archive/<id>-<fecha>/ "
+                                           "(no borra nada) y crea un job nuevo igual que "
+                                           "`atta start`, releyendo el issue (si lo editaste "
+                                           "después del rechazo, entra la versión nueva). Hace "
+                                           "antes todos los chequeos de start: si start se "
+                                           "negaría, se niega igual (sale 2) y no mueve nada. "
+                                           "Solo reabre jobs rechazados, nunca uno mergeado. La "
+                                           "rama y el worktree del job anterior se conservan; si "
+                                           "chocan, el job nuevo lleva el sufijo -r2, -r3… No "
+                                           "toca la rama remota ni el PR.")
+    ro.add_argument("issue", type=int, help="número del issue")
+    ro.set_defaults(func=_guarded(cmd_reopen))
 
     r = subparsers.add_parser("refresh", help="Vuelve a leer el issue (needs-info → intake).",
                               description="Vuelve a leer el issue con gh y reescribe issue.md "

@@ -148,6 +148,11 @@ class BoardApiTests(ServerMixin, unittest.TestCase):
         self.assertEqual(j["decision"], "ESCALATE")
         self.assertEqual(j["human_reason"], "Riesgo alto: cambia cómo se cifran las sesiones y "
                                             "la Reina no lo aprueba sola. Te lo dejamos a ti.")
+        self.assertEqual(j["human"]["title"], "La Reina necesita una decisión")
+        self.assertEqual(j["human"]["question"], "Riesgo alto: cambia cómo se cifran las sesiones y "
+                                                 "la Reina no lo aprueba sola. Te lo dejamos a ti.")
+        self.assertEqual((j["human"]["cause"], j["human"]["artifact"]),
+                         ("reina_escalates", "decision.md"))
         self.assertEqual([r["gate"]["verdict"] for r in j["rounds"]], ["PASS", "FAIL", "PASS"])
         self.assertEqual(j["rounds"][0]["reviews"], [
             {"lens": "code", "verdict": "PASS"}, {"lens": "resilience", "verdict": "PASS"},
@@ -725,7 +730,7 @@ class StalledBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
         self.assertEqual(list(j), [
             "id", "issue", "title", "pr", "pr_url", "issue_url", "branch", "stage", "stage_since",
             "from_stage", "started", "ended", "column", "state", "risk", "surfaces", "intake_decision", "decision",
-            "human_reason", "counters", "round", "rounds", "latest", "durations", "blocked",
+            "human_reason", "human", "gate_failure", "counters", "round", "rounds", "latest", "durations", "blocked",
             "elapsed_s", "cost_usd", "tier", "models", "warnings"])
 
     def test_board_is_read_only_when_stalled(self):
@@ -1027,10 +1032,12 @@ class BoardViewContractTests(unittest.TestCase):
         self.assertIn("El conductor está detenido: nadie va a detectar tus merges ni tomar "
                       "trabajo nuevo. Arráncalo con atta work.", self.read("board.js"))
 
-    def test_view_has_exactly_one_write_call(self):
+    def test_view_has_exactly_the_reply_and_the_three_action_write_calls(self):
         js = self.read("board.js")
-        self.assertEqual(js.count('method: "POST"'), 1)
+        self.assertEqual(js.count('method: "POST"'), 2)  # reply + the needs-human buttons (T7)
         self.assertIn('"/reply"', js)
+        for action in ("reject", "retry-gate", "retry-handoff"):
+            self.assertIn(f'"{action}": "{action}"', js)
         for bad in ("method: 'POST'", '"PUT"', '"DELETE"', '"PATCH"', "XMLHttpRequest",
                     "sendBeacon"):
             self.assertNotIn(bad, js)

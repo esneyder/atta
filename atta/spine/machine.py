@@ -225,18 +225,23 @@ def add_cost(store: JobStore, jid: str, cost_usd) -> float | None:
 def advance(store: JobStore, jid: str, to: str, *, now: datetime | None = None,
             model: str | None = None, tier: str | None = None,
             tokens_in: int | None = None, tokens_out: int | None = None,
-            cost_usd: float | None = None) -> dict:
+            cost_usd: float | None = None, expect_from: str | None = None) -> dict:
     """Move job `jid` to stage `to` under its lock; append the event, then save job.json.
 
     T12: the `pending_agent` that `atta next` recorded for the stage being left gives the event
     its `model`, `tier` and `agent` (a list gives `models`) unless `model`/`tier` are passed;
     it is cleared on every transition. Refused leaves job.json and events.jsonl untouched.
     S3: the BLOCKED-BY wait of the stage being left goes to `blocked_s`, out of `duration_s`.
+    `expect_from`: the stage the caller observed; if the job is no longer there (re-read under
+    the lock) it is Refused, so a decision taken on a stale stage never moves a job that moved.
     """
     now = now or utcnow()
     job_dir = store.job_dir(jid)
     with job_lock(job_dir):
         job = store.load(jid)
+        if expect_from is not None and job["stage"] != expect_from:
+            raise Refused(f"El job {job['id']} ya no está en {expect_from} (ahora: "
+                          f"{job['stage']}): no lo muevo.")
         check(job, to)
         new = apply(job, to, now)
         pending = new.pop("pending_agent", None)

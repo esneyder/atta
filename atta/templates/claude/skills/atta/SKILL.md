@@ -75,9 +75,13 @@ Spanish; relay them as they are.
    whose stage is `needs-info` (the issue author answered the Exploradora), run
    `atta refresh <job>` first: it re-reads the issue into `issue.md`, removes the
    `atta:needs-info` label and moves the job back to intake. If it exits non-zero, report its
-   stderr and leave that job alone. `wait`, `hold` and `skip` rows are left alone.
+   stderr and leave that job alone. `wait`, `hold` and `skip` rows are left alone (a `wait` can be a dependency wait, «espera a #n»: the issue's «Depende de #n» is not merged yet; no job is created).
    `atta queue` already respects `concurrency` from `atta/config.json`; never work on more
    than `concurrency` jobs at the same time.
+   `atta queue` also brings the main checkout up to date (`git fetch origin` and
+   `git merge --ff-only origin/<integration branch>`, never forced): do not do it by hand. If it
+   cannot, it prints a line starting with «Aviso:» and `atta next` answers `wait` with the fix
+   for intake, spec and spec-review jobs; report that reason to the person and leave those jobs.
    `atta queue` and `atta start` look at the base (`gate.baseline`, the local `origin/develop`).
    In `warn` they never wait: the first time a base is seen its checks run in a background
    process, and a line starting with «Aviso:» on stderr appears on later calls once the result
@@ -138,7 +142,7 @@ Resuming is the same command: run `/atta run` again. All state lives in the spin
   them and keep going.
 - `{"action": "wait", "reason": R}`: the job needs someone else (the issue author or a human).
   Report `R` and move on to the next job.
-- `{"action": "done", "stage": S}`: the job ended (`merged` or `rejected`). Move on.
+- `{"action": "done", "stage": S}`: the job ended (`merged` or `rejected`). Move on. Do not relaunch a `rejected` job yourself: tell the human they can run `atta reopen <issue>` (it archives the old job and starts a new one).
 
 If `atta next` prints the same `spawn` or `spawn-group` right after those agents finished, they
 did not write their artifact: stop this job and report it instead of launching them again.

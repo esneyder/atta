@@ -20,6 +20,12 @@ BLOCKED-BY (F4 T6, S7): `atta next` prints a `wait` (reason from `deps.check`, t
 `atta queue`/`atta start`, a hold for a rejected blocker or a cycle) and writes nothing for a job in a
 running stage whose blocker is not merged; `decide` itself ignores dependencies.
 
+Stale main checkout (U14, S3): before a spawn of the Exploradora, the Guía or the Vigía (they read
+`Repository root`) `atta next` asks fresh.wait_reason (local refs and the last recorded refresh, no
+network); when the checkout is on another branch, behind or diverged from origin/<integration>, or
+the last refresh could not fetch, it prints a `wait` with the fix and writes nothing. `decide`
+stays pure and ignores this; build, review, approve and the gate are unaffected.
+
 `then` lists commands to run in order after `argv` when a step has several side effects (label,
 comment, advance); the skill stops at the first one that fails, so a retry starts over. GitHub
 comments of a decision (ACCEPT, NEEDS-INFO, REJECT, ESCALATE) come as these commands, never from
@@ -107,7 +113,8 @@ job goes `gate → needs-human` (the reason is in checks.md and job.json `gate_f
 needs-human job (last transition gate → needs-human, `gate_failure.kind == "config"`),
 `gate.config_problems` re-checks the main checkout cheaply (branch, checks.json, shells,
 ast-grep binary; local read-only git only): while a problem holds it waits with the reason; once
-it is fixed it runs `atta advance <job> gate` and then `atta gate <job> …` in the same round
+it is fixed (or, S3, once atta/checks.json or the ast-grep rules differ from the hash stored in
+`gate_failure.config_hash` when the Filtro failed: an old job without it keeps waiting) it runs `atta advance <job> gate` and then `atta gate <job> …` in the same round
 (no counter changes). A `code` FAIL keeps the round budget (build or needs-human).
 
 build.md contract (G10, T7b): a fresh `round-N/build.md` with `STATUS: DONE` must have the
@@ -177,7 +184,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import branches, config, decide as rule, fallback, gate, intake, machine, memory, scope
+from . import branches, config, decide as rule, fallback, fresh, gate, intake, machine, memory, scope
 from . import timeouts
 from . import models as mdl
 from .events import append_event, read_events
@@ -1028,11 +1035,13 @@ def _gate_config_retry(c: _Ctx) -> dict | None:
     if _last_transition(c.dir) != ("gate", "needs-human"):
         return None
     problems = gate.config_problems(c.root, c.cfg)
-    if problems:
+    old = (c.job.get("gate_failure") or {}).get("config_hash")
+    changed = bool(old) and old != gate.config_hash(c.root)  # S3: checks.json/rules changed
+    if problems and not changed:
         return {"action": "wait", "reason": (
             "El Filtro está detenido por configuración y no gasta ronda; cuando lo corrijas, "
             f"/atta run lo vuelve a correr en la misma ronda. {problems[0]}")}
-    action = _run("advance", c.jid, "gate")
+    action = _run("advance", c.jid, "gate", "--from", "needs-human")
     action["then"] = [_gate_run(c)["argv"]]
     return action
 
@@ -1676,6 +1685,13 @@ def cmd_next(args, cfg, jobs) -> int:
     except mdl.ModelsError as exc:
         print(str(exc), file=sys.stderr)
         return REFUSED
+    if raw["action"] == "spawn" and raw.get("agent") in fresh.ROOT_READERS:
+        # U14 (S3): an agent that reads the main checkout does not start on stale code. Local refs
+        # plus the recorded refresh only (no network); nothing is written, so the next call retries.
+        stale = fresh.wait_reason(Path(args.root), cfg, jobs.root)
+        if stale:
+            print(json.dumps({"action": "wait", "reason": stale}, ensure_ascii=False))
+            return OK
     if raw["action"] in ("spawn", "spawn-group"):
         # F4 T5 (S6): an agent over its stage limit is retried once, then goes to a person.
         spawns = raw["agents"] if raw["action"] == "spawn-group" else [raw]

@@ -41,15 +41,17 @@ adornos. La persona elige; tú muestras el estado, previsualizas el efecto y arm
    ```
 
    Es JSON: `settings` es una lista con `key`, `value` (vigente), `default`, `changed`, `type`,
-   `choices`, `editable` y `description`. Usa solo las claves de este menú: `labels.queue`, `labels.needs_info`, `labels.needs_human`, `labels.needs_review`, `labels.ratchet`.
-2. Muestra las cinco labels vigentes con su valor por defecto:
+   `choices`, `editable` y `description`. Usa solo las claves de este menú: `labels.queue`, `labels.needs_info`, `labels.needs_human`, `labels.needs_review`, `labels.ratchet`, `labels.bug`.
+2. Muestra las seis labels vigentes con su valor por defecto:
    - `labels.queue` (por defecto `atta`): pone un issue en la cola de Atta.
    - `labels.needs_info` (`atta:needs-info`): Atta espera respuesta del autor.
    - `labels.needs_human` (`atta:needs-human`): un job necesita a una persona.
    - `labels.needs_review` (`atta:needs-review`): el PR está listo y te toca revisarlo y mergearlo.
    - `labels.ratchet` (`atta:ratchet`): el issue que abre la Cultivadora para convertir una
      lección mecanizable en regla; no entra en la cola.
-   Si `needs_review` o `ratchet` no están en `atta/config.json`, `atta settings --json` igual
+   - `labels.bug` (`bug`): marca un issue como bug; con `gate.bugfix_red` en `enforce`, el Filtro
+     pide que el job traiga un test que falle sin el arreglo.
+   Si `needs_review`, `ratchet` o `bug` no están en `atta/config.json`, `atta settings --json` igual
    trae su valor por defecto.
 3. Pregunta con `AskUserQuestion` qué label quiere cambiar. Opciones: una por label (con el valor
    vigente y «(actual)»), y **Volver al valor por defecto** (solo si alguna tiene `changed`
@@ -70,6 +72,7 @@ adornos. La persona elige; tú muestras el estado, previsualizas el efecto y arm
    atta settings set labels.needs_human atta:needs-human
    atta settings set labels.needs_review atta:needs-review
    atta settings set labels.ratchet atta:ratchet
+   atta settings set labels.bug bug
    atta settings reset labels.queue
    ```
 

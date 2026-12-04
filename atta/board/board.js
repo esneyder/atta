@@ -238,7 +238,7 @@
         "): te toca revisarlo y mergearlo en " + branch() + ".";
     }
     if (j.stage === "needs-info") return "La Exploradora necesita más información del issue.";
-    return j.human_reason || "La colonia lo deja en tus manos.";
+    return (j.human && j.human.title) || j.human_reason || "La colonia lo deja en tus manos.";
   }
   // S13: link to the PR a person has to merge. The spine only sends https URLs; checked again.
   function prLink(j) {
@@ -877,7 +877,9 @@
     let at = -1;
     if (j.stage === "needs-info") at = find((f) => f.path === "intake.md");
     else if (j.stage === "needs-human") {
-      at = find((f) => f.path === "decision.md");
+      const want = j.human && typeof j.human.artifact === "string" ? j.human.artifact : null;
+      if (want) at = find((f) => f.path === want);
+      if (at < 0) at = find((f) => f.path === "decision.md");
       if (at < 0) at = find((f) => /^[^/]*timeout[^/]*\.md$/.test(f.path));
       if (at < 0) {
         const blocked = seq.map((f, i) => [f, i]).filter(([f]) => /^round-[0-9]+\/build\.md$/.test(f.path) && /BLOCKED/.test(f.first_line || ""));
@@ -1060,7 +1062,9 @@
   // 5 s reconstruye el detalle): se conserva el mismo elemento, su texto, el foco y la selección.
   // Sin conexión, lo escrito queda como borrador y no se envía.
 
-  const replyKey = (j) => j.id + "|" + j.stage + "|" + j.stage_since;
+  const replyEpisode = (j) => j.id + "|" + j.stage + "|" + j.stage_since;
+  // El panel «te necesita» se reconstruye si cambia la causa o qué acciones están disponibles.
+  const replyKey = (j) => replyEpisode(j) + "|" + (j.human ? j.human.cause + "|" + (j.human.actions || []).map((a) => a.id + ":" + (a.available ? 1 : 0)).join(",") + "|" + (j.human.reply ? j.human.reply.ok + ":" + j.human.reply.label : "") : "");
   const pageToken = () => {
     const m = document.querySelector('meta[name="atta-token"]');
     return (m && m.getAttribute("content")) || "";
@@ -1082,7 +1086,14 @@
     // después el cuadro desaparece (la respuesta queda en la línea de tiempo como feedback-<k>.md).
     const recent = reply && reply.done && Date.now() - (reply.doneAt || 0) < REPLY_SHOWN_MS;
     if (!waiting && !recent) { replies.delete(j.id); return; }
-    if (waiting && (!reply || reply.key !== replyKey(j))) { reply = newReply(j); replies.set(j.id, reply); }
+    if (waiting && (!reply || reply.key !== replyKey(j)) && !(reply && reply.done && reply.episode === replyEpisode(j))) {
+      const old = reply && reply.episode === replyEpisode(j) ? reply : null;
+      reply = newReply(j);
+      // Mismo episodio: lo escrito sigue ahí aunque el panel cambie de forma.
+      if (old && old.ta && old.ta.value && reply.ta) { reply.ta.value = old.ta.value; reply.draft = old.draft; reply.sent = old.sent; if (old.sent) { reply.btn.disabled = true; } }
+      replies.set(j.id, reply);
+    }
+    if (waiting && reply.refresh) reply.refresh(j);
     slot.appendChild(reply.el);
     if (typing && reply.ta) {
       reply.ta.focus({ preventScroll: true });
@@ -1131,25 +1142,125 @@
     box.textContent = text;
   }
 
+  // --- panel «te necesita» de needs-human (T7, S9): qué pide, por qué y qué se puede hacer --------
+
+  const ACTION_PATH = { "reject": "reject", "retry-gate": "retry-gate", "retry-handoff": "retry-handoff" };
+
+  async function postAction(jid, id) {
+    try {
+      const res = await fetch("/api/jobs/" + encodeURIComponent(jid) + "/" + (lookup(ACTION_PATH, id) || "none"), {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-Atta-Token": pageToken() },
+        body: JSON.stringify({ confirm: true })
+      });
+      let payload = null;
+      try { payload = await res.json(); } catch (err) { payload = null; }
+      if (res.ok && payload && payload.ok) return { ok: true, text: typeof payload.message === "string" ? payload.message : "Hecho." };
+      return { ok: false, text: payload && typeof payload.error === "string" ? payload.error : "No pude ejecutar la acción." };
+    } catch (err) { return { ok: false, text: "No pude conectar con el hormiguero." }; }
+  }
+
+  // Botones de acción con paso de confirmación; el resultado se anuncia en una región aria-live.
+  function actionsBox(j, human, state) {
+    const row = h("div", { class: "act-row", role: "group", "aria-label": "Acciones" });
+    const msg = h("p", { class: "act-msg", id: "act-msg", role: "status", "aria-live": "polite", tabindex: "-1" });
+    const box = h("div", { class: "act-box" }, row, msg);
+    const say = (text, cls) => { msg.textContent = text; msg.className = "act-msg" + (cls ? " " + cls : ""); };
+    const setBusy = (busy) => { state.busy = busy; for (const b of box.querySelectorAll("button")) b.disabled = busy || b.hasAttribute("data-off"); };
+    function showButtons() {
+      row.replaceChildren(...human.actions.map((a) => {
+        const btn = h("button", { class: "btn" + (a.id === "reject" ? "" : " btn-main"), type: "button", id: "act-" + a.id, "data-action": a.id,
+          "aria-disabled": a.available ? null : "true", title: !a.available && a.reason ? a.reason : null }, a.label);
+        if (!a.available) { btn.setAttribute("data-off", ""); btn.disabled = true; }
+        else btn.addEventListener("click", () => askConfirm(a));
+        return h("span", { class: "act-item" }, btn, !a.available && a.reason ? h("span", { class: "meta" }, a.reason) : null);
+      }));
+    }
+    function askConfirm(a) {
+      const text = h("p", { class: "act-confirm-t", id: "act-confirm-t" }, a.confirm);
+      const yes = h("button", { class: "btn btn-main", type: "button", id: "act-yes" }, "Sí: " + a.label.toLowerCase());
+      const no = h("button", { class: "btn", type: "button", id: "act-no" }, "Cancelar");
+      const bar = h("div", { class: "act-confirm", role: "group", "aria-labelledby": "act-confirm-t" }, text, h("div", { class: "act-row" }, yes, no));
+      row.replaceChildren(bar);
+      say("");
+      no.focus({ preventScroll: true });
+      no.addEventListener("click", () => { showButtons(); const back = box.querySelector('[data-action="' + a.id + '"]'); if (back) back.focus({ preventScroll: true }); });
+      yes.addEventListener("click", async () => {
+        if (!online) { say("Sin conexión: no se ejecutó. Reintenta cuando vuelva la conexión.", "err"); return; }
+        setBusy(true);
+        say("Ejecutando…");
+        const out = await postAction(j.id, a.id);
+        if (out.ok) {
+          say(out.text, "ok");
+          $("announce").textContent = out.text;
+          if (a.id === "retry-handoff") { showButtons(); setBusy(true); state.busy = true; }
+          else { state.done = out.text; state.doneAt = Date.now(); row.replaceChildren(); if (state.ta) state.ta.disabled = true; if (state.btn) state.btn.disabled = true; if (data) renderView(); }
+          msg.focus({ preventScroll: true });
+        } else {
+          say(out.text, "err");
+          showButtons();
+          setBusy(false);
+          msg.focus({ preventScroll: true });
+        }
+      });
+    }
+    showButtons();
+    return box;
+  }
+
+  function humanPanel(j, state) {
+    const human = j.human;
+    const head = h("p", { class: "need-h" }, h("b", null, "⚑ Te necesita · " + human.title));
+    const question = h("p", { class: "reply-q", id: "reply-q" }, human.question);
+    const parts = [head, h("p", { class: "meta" }, "Lo que pide:"), question];
+    if (human.why) parts.push(h("p", { class: "meta need-why" }, "Por qué: " + human.why));
+    if (human.artifact) {
+      parts.push(h("p", { class: "meta" }, h("button", { class: "btn btn-sm", type: "button", "data-act": "read-file",
+        "data-id": j.id, "data-path": human.artifact, "data-fid": "rf-" + j.id }, "Detalle: " + human.artifact)));
+    }
+    const run = h("p", { class: "meta act-run", id: "act-run", role: "status" });
+    state.refresh = (now) => {
+      const r = now.human && now.human.handoff_run;
+      run.textContent = r ? (r.state === "running" ? "La entrega está en marcha…" : "Última entrega: " + r.message) : "";
+      if (r && r.state === "running") state.busy = true;
+      else if (state.busy && !state.done) { state.busy = false; for (const b of state.el.querySelectorAll(".act-row button:not([data-off])")) b.disabled = false; }
+    };
+    parts.push(run);
+    if (human.actions && human.actions.length) parts.push(actionsBox(j, human, state));
+    return parts;
+  }
+
   function newReply(j) {
     const info = j.stage === "needs-info";
-    const state = { jid: j.id, key: replyKey(j), stage: j.stage, sent: false, done: null, draft: false };
+    const state = { jid: j.id, key: replyKey(j), episode: replyEpisode(j), stage: j.stage, sent: false, done: null, draft: false };
+    const panel = !info && j.human && typeof j.human.question === "string";
+    const canReply = !panel || (j.human.reply && j.human.reply.ok);
     const lead = h("p", { class: "meta" }, info ? "La Exploradora pregunta:" : "La colonia pide tu decisión:");
     const question = h("p", { class: "reply-q", id: "reply-q" }, "Leyendo la pregunta…");
+    const replyLabel = panel && j.human.reply ? j.human.reply.label : "Responder";
     const ta = h("textarea", { id: "reply-text", rows: 3, maxlength: 20000, "aria-describedby": "reply-q",
-      "aria-label": "Responder", placeholder: info ? "Tu respuesta se publica como comentario en el issue." : "Tu respuesta vuelve a la colonia como feedback." });
+      "aria-label": replyLabel, placeholder: info ? "Tu respuesta se publica como comentario en el issue." : (panel && j.human.reply ? j.human.reply.label : "Tu respuesta vuelve a la colonia como feedback.") });
     const btn = h("button", { class: "btn btn-main", type: "button", id: "reply-send" }, "Enviar");
     const msg = h("p", { class: "reply-msg", id: "reply-msg", role: "status", tabindex: "-1" });
     const row = h("div", { class: "reply-row" }, btn, h("span", { class: "meta" }, "Lo que escribes se conserva como borrador mientras esta página siga abierta."), msg);
-    const el = h("div", { class: "reply-box" }, lead, question, h("label", { class: "sr", for: "reply-text" }, "Responder"), ta, row);
-    Object.assign(state, { el, ta, btn, msg });
-    btn.addEventListener("click", () => sendReply(j.id, j.stage, j.issue, state));
-    // El chip «borrador» de la lista aparece (o se va) cuando el cuadro pasa de vacío a con texto.
-    ta.addEventListener("input", () => {
-      const now = !!ta.value.trim();
-      if (now !== state.draft) { state.draft = now; if (data) renderView(); }
-    });
-    loadQuestion(j, question);
+    const kids = panel
+      ? [...humanPanel(j, state),
+        canReply ? h("label", { class: "reply-l", for: "reply-text" }, replyLabel) : h("p", { class: "meta reply-guide", id: "reply-guide" }, replyLabel),
+        ...(canReply ? [ta, row] : [])]
+      : [lead, question, h("label", { class: "sr", for: "reply-text" }, "Responder"), ta, row];
+    const el = h("div", { class: "reply-box" + (panel ? " need-box" : "") }, ...kids);
+    Object.assign(state, { el, ta: canReply ? ta : null, btn: canReply ? btn : null, msg });
+    if (canReply) {
+      btn.addEventListener("click", () => sendReply(j.id, j.stage, j.issue, state));
+      // El chip «borrador» de la lista aparece (o se va) cuando el cuadro pasa de vacío a con texto.
+      ta.addEventListener("input", () => {
+        const now = !!ta.value.trim();
+        if (now !== state.draft) { state.draft = now; if (data) renderView(); }
+      });
+    }
+    if (!panel) loadQuestion(j, question);
     return state;
   }
 
@@ -1344,6 +1455,11 @@
         case "read": {
           if (id !== selId) selectJob(id, { opener: act.getAttribute("data-fid"), focus: false });
           openReader(id, { trigger: act });
+          return;
+        }
+        case "read-file": {
+          if (id !== selId) selectJob(id, { opener: act.getAttribute("data-fid"), focus: false });
+          openReader(id, { trigger: act, path: act.getAttribute("data-path") });
           return;
         }
         case "back": closeDetail(); return;

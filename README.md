@@ -90,7 +90,7 @@ Atta se construye por fases (ver [`docs/PLAN.md`](docs/PLAN.md)). **F1**, **F2**
 (`esneyder/atta-sandbox`). **F4.x** (pendientes de las corridas F4 y F3.x) está en curso: el código
 está hecho y falta validarlo en el sandbox. Sobre eso ya están el conductor `atta work`, el
 hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (U5-U8, U12, sección
-17). Sigue F5 (Pi como segundo runtime) y el resto del backlog de uso (U1-U4, U9-U11, a revisar en
+17). Sigue F5 (Pi como segundo runtime) y el resto del backlog de uso (U1, U2, U3 y U11, a revisar en
 [`docs/PLAN.md`](docs/PLAN.md) §6.8).
 
 | Pieza | Estado |
@@ -125,10 +125,15 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | Un deny del guard es un aviso, no detiene el job; los jobs detenidos se ven en el hormiguero | ✅ U7 |
 | Base en rojo: el Filtro la distingue de las fallas del job (`KIND: base`, sin gastar ronda) | ✅ U8 |
 | Contrato de `build.md` que tolera líneas de `## Acceptance` que no son criterios | ✅ U12 |
+| El checkout principal se pone al día (`git fetch` + `merge --ff-only`) antes de que los agentes lo lean | ✅ U14 |
 | `atta feedback` y el cuadro «Responder» del hormiguero (`POST /api/jobs/<id>/reply`) | ✅ |
+| Panel «te necesita» del hormiguero: la causa, la pregunta real, el archivo con el detalle y los botones Rechazar, Reintentar el Filtro y Reintentar la entrega (T7, S9) | ✅ |
 | Hormiguero de dos vistas (Mesa y Camino) con detalle, lector de altura completa y pruebas de navegador | ✅ U5 |
 | Skill `atta-ticket` para escribir issues (repo [esneyder/atta-skills](https://github.com/esneyder/atta-skills)) | ✅ |
-| Un comando que deje todo corriendo (U1), un hormiguero para varios proyectos (U2), skill con orden y dependencias (U4), aviso de `needs-human` (U11), conductor y Ctrl+C (U9-U10), hormiguero en la nube (U3) | ⏳ backlog U1-U4, U9-U11 |
+| Dependencias entre issues («Depende de #n» del cuerpo) con `atta queue --plan` y la skill `atta-ticket` en modo plan (U4) | ✅ U4 |
+| Un solo conductor por checkout que bloquea los demás comandos (U9), Ctrl+C que no mata lo que corre (U10), tests en paralelo con `python -m tests.run_parallel` (U13) | ✅ U9, U10, U13 |
+| Regla opcional «un bugfix empieza en rojo» (`gate.bugfix_red`, `labels.bug`) | ✅ |
+| Un comando que deje todo corriendo (U1), un hormiguero para varios proyectos (U2), hormiguero en la nube (U3), aviso de `needs-human` (U11) | ⏳ backlog U1, U2, U3, U11 |
 | Pi como segundo runtime, benchmark | ⏳ F5-F6 |
 
 ---
@@ -223,7 +228,7 @@ approve ──► merging ──► merged  (gh pr merge contra develop)
 | `merging` | `merged`, `review` (el sync cambió el diff del job), `build` (conflicto de sync), `needs-human` |
 | `awaiting-merge` | `merged`, `build` (GitHub marca el PR `CONFLICTING`, sección 8.3), `needs-human` |
 | `needs-human` | `build`, `rejected`, `awaiting-merge` (solo con `atta handoff`, sección 8.2), `gate` (solo si el Filtro se detuvo por configuración o por una base en rojo, sección 9) |
-| `merged`, `rejected` | — (terminales) |
+| `merged`, `rejected` | — (terminales). Para relanzar un `rejected`: `atta reopen <issue>` (sección 7.2) |
 
 Cualquier otra transición se rechaza con código de salida `2` y **no modifica** ni `job.json` ni
 `events.jsonl`.
@@ -593,7 +598,7 @@ Reglas que aplica la espina:
   `atta status --models` los muestra.
 
 **Concurrencia.** `concurrency` (3 por defecto) es el máximo de jobs corriendo a la vez. Los jobs en
-`needs-info`, `needs-human` o `awaiting-merge` no ocupan cupo. `atta queue` y `atta start` lo respetan; los jobs son
+`needs-info`, `needs-human` o `awaiting-merge` no ocupan cupo. `atta queue` y `atta start` lo respetan, y también las dependencias «Depende de #n» del issue (§7.2); los jobs son
 independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
 
 **Reanudar** es correr otra vez `/atta run`: todo el estado vive en la espina, no en la conversación.
@@ -605,19 +610,34 @@ independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
   de esa pregunta, `atta queue` muestra el job como `wait`; cuando comenta, sale `resume` y `/atta run`
   corre `atta refresh <job>`, que vuelve a leer el issue (con la respuesta) en `issue.md`, quita la
   label y devuelve el job a intake, donde la Exploradora decide otra vez. También puedes correr
-  `atta refresh <job>` a mano (con el conductor en marcha, tras `atta work --pause`; él mismo
-  lo hace en su próxima vuelta). Sin abrir el issue: en el hormiguero (sección 12) el cuadro
+  `atta refresh <job>` a mano (también con el conductor en marcha: este job no lo lleva el
+  conductor y el comando bloquea el job mientras escribe; él mismo lo hace en su próxima vuelta). Sin abrir el issue: en el hormiguero (sección 12) el cuadro
   «Responder» del job publica tu respuesta como comentario del issue (solo cuenta como la
   respuesta del autor si quien opera Atta, el usuario de `gh`, es quien abrió el issue).
 - **`needs-human`** (la Cortadora se bloqueó o terminó dos veces sin escribir `build.md`, se acabaron las rondas, una revisión salió inválida, la
-  Reina escaló o el merge falló): responde con el cuadro «Responder» del hormiguero
-  (la vía normal con el conductor en marcha) o con `atta feedback <job> "<tu respuesta>"` (o
-  `/atta <tu respuesta>`, que lo usa); `atta feedback` se rechaza mientras el conductor corre sin
-  pausa: pausa antes con `atta work --pause`. Cualquiera de
-  las tres copia tu texto, sin cambios, a `atta/jobs/<job>/feedback-<k>.md` (`k` = 1, 2, …) y
-  mueve el job a `build`, igual que `atta advance <job> build`. La Cortadora lee todo el feedback y
+  Reina escaló o el merge falló): puedes responder de tres maneras.
+  1. **Un comentario en el issue o en el PR del job**, con la cuenta de `gh` que opera Atta
+     (`gh api user`). Cuenta solo un comentario de esa cuenta escrito **después** de la escalada y que
+     no sea de Atta (los de Atta llevan el marcador `<!-- atta -->`); los de cualquier otra persona se
+     ignoran, aunque el texto diga quién es. `atta queue` (y por tanto `atta work` y `/atta run`) lo
+     detecta y lo trata como `atta feedback`; también `atta refresh <job>` a mano. Cada comentario se
+     aplica una sola vez (los ids quedan en `atta/jobs/<job>/human-comments.json`); si hay varios,
+     se aplica el más antiguo. Si Atta no puede saber quién la opera (`gh api user` falla), no hace
+     nada. Solo se leen los comentarios de la conversación, no los de revisión sobre líneas del diff.
+  2. El panel «te necesita» del hormiguero (la vía normal con el conductor en marcha): dice la causa,
+     la pregunta y qué hará tu respuesta, y trae los botones que corresponden (sección 12).
+  3. `atta feedback <job> "<tu respuesta>"` (o `/atta <tu respuesta>`, que lo usa). Funciona con el
+     conductor en marcha, sin pausarlo ni detenerlo: el conductor no lleva los jobs que esperan a una
+     persona y `atta feedback` y `atta advance` toman el candado del job.
+
+  Las tres copian tu texto, sin cambios, a `atta/jobs/<job>/feedback-<k>.md` (`k` = 1, 2, …) y
+  mueven el job a `build`, igual que `atta advance <job> build`. La Cortadora lee todo el feedback y
   las revisiones anteriores en la siguiente ronda, y el conductor (`atta work`) lo toma en su
-  próxima vuelta. Si el job ya no tiene arreglo: `atta advance <job> rejected`.
+  próxima vuelta. Si el job ya no tiene arreglo: `atta advance <job> rejected`. Un job rechazado no vuelve atrás; para
+  relanzarlo (por ejemplo, tras editar el issue): `atta reopen <issue>` (sección 7.2). Cuando la causa
+  no es una decisión tuya, responder no es lo que corresponde: si el Filtro se detuvo por la
+  configuración o por una base en rojo, corrígela y reintenta el Filtro (`atta advance <job> gate` o el
+  botón del hormiguero); si falló la entrega, reintenta con `atta handoff <job>` (o el botón).
 - **`awaiting-merge`** (la Reina aprobó, pero el riesgo supera `delivery.auto_merge_up_to`): es
   normal, no un error. El PR está listo (fuera de borrador, sincronizado con `develop` y con el
   Filtro pasado), con un comentario de la Reina y la label `atta:needs-review` en el issue. Revísalo
@@ -732,7 +752,7 @@ Claude Code abierta. `/atta run` sigue existiendo y funciona igual a mano.
 
 | Comando | Qué hace |
 |---|---|
-| `atta work` | Queda trabajando: una vuelta de cola y jobs, una pausa y otra vuelta, hasta que lo detengas |
+| `atta work` | (U14: al inicio de cada vuelta pone al día el checkout principal, sección 5.5) Queda trabajando: una vuelta de cola y jobs, una pausa y otra vuelta, hasta que lo detengas |
 | `atta work --once` | Hace una sola vuelta y termina |
 | `atta work --interval <segundos>` | Pausa entre vueltas (por defecto 60, mínimo 10; menos de 10, `nan` o `inf` salen `2`: «El intervalo mínimo es de 10 segundos.») |
 | `atta work --pause` | Pone la marca de pausa: no empieza vueltas nuevas (la vuelta en curso termina). Úsalo antes de detener el conductor con Ctrl+C |
@@ -787,8 +807,10 @@ y además hubo un deny del guard, el conductor igual corre `atta model-failed` y
 hormiguero lo muestra en la tarjeta y en la cabecera del cajón: «Detenido por el conductor: … Para
 retomarlo, reinicia atta work o mueve el job.» (borde destacado) o, para un aviso del guard, «El guard
 negó un comando: …» (discreto). Para retomarlo: reinicia `atta work`, o mueve el job: con el conductor en marcha
-`atta advance` se rechaza (U9), así que pausa antes el conductor (`atta work --pause`) y
+`atta advance` se rechaza (U9), así que pausa antes el conductor (`atta work --pause`), espera a que termine la vuelta en curso y
 después usa `atta advance` (el cambio de etapa lo libera), o responde desde el tablero («Responder»).
+(Esto vale para jobs que el conductor lleva; en `needs-human` y `needs-info` `atta advance` y
+`atta feedback` funcionan sin pausar, ver «Un conductor por checkout».)
 
 **Integridad del cableado del guard.** Al arrancar, el conductor guarda una huella (hash del
 contenido) de `.claude/settings.json`, `.claude/settings.local.json` (que puede apagar los hooks), de
@@ -800,14 +822,41 @@ hasta que reinicies el conductor (el cableado es compartido). Si **tú** editas 
 (`atta settings set`, `atta models set`, `atta init`, edición a mano) con el conductor en marcha,
 también salta: es intencional; reinícialo para que tome la nueva configuración.
 
+**El checkout principal al día (U14).** La Exploradora, la Guía y la Vigía leen el checkout
+principal, no el worktree del job; si nadie lo actualizó tras los merges, leen código viejo y piden
+información que ya existe. Al inicio de cada vuelta (y en `atta queue`, no en `--plan`) la espina
+corre `git fetch origin` y `git merge --ff-only origin/develop` en el checkout principal: nunca
+fuerza, nunca hace reset ni stash, y no toca otras ramas. Tus cambios sin commit no lo impiden:
+si los archivos que entran no tocan lo que editaste, avanza y tus cambios quedan intactos; si
+chocan, git se niega y no cambia nada. Se hace al inicio de la vuelta, cuando ya no hay agentes de
+la vuelta anterior corriendo. `work.log` anota solo cambios: «checkout principal al día: abc1234 →
+def5678» o «no pude actualizar el checkout principal: <motivo>» (una vez por motivo); `status.json`
+guarda el último en `fresh`, y el último resultado queda en `atta/jobs/.work/fresh.json`. Cuando no
+se puede actualizar (otra rama o HEAD suelto, `develop` divergido de `origin/develop`, git se niega
+por cambios locales que chocan, o `git fetch` falla), `atta next` responde `wait` con el motivo en
+intake, spec y spec-review, en lugar de gastar agentes leyendo código viejo; build, review y approve
+siguen igual (leen el worktree). `atta next` no usa la red: compara con la ref local
+`origin/develop`, así que un job llevado a mano también espera si el checkout está atrás.
+
 **Un conductor por checkout.** El conductor toma un lock en `atta/jobs/.work/.lock` mientras vive.
 Un segundo `atta work` sale `2`: «Ya hay un conductor trabajando en este checkout (pid …, host …,
 desde …). Solo puede haber uno por checkout.». Mientras corre, todo comando que crea o modifica un
 job (`create`, `advance`, `route`, `gate`, `next`, `save-artifact`, `model-failed`, `feedback`,
-`queue`, `start`, `refresh`, `worktree`, `publish`, `comment`, `label`, `handoff`, `merge` y
+`queue` (salvo `queue --plan`, que es de solo lectura), `start`, `refresh`, `worktree`, `publish`, `comment`, `label`, `handoff`, `merge` y
 `memory harvest`; por tanto `/atta run`) sale `2` con «Hay un conductor `atta work` en marcha en este checkout (pid …,
 desde …): no corras /atta run a la vez. Páusalo con `atta work --pause` o detenlo.»; sin conductor,
-su salida no cambia. No se niegan los hijos del propio conductor (`ATTA_CONDUCTOR` con su pid, que
+su salida no cambia. **Excepción (T2): jobs que esperan a una persona.** Con el conductor en
+marcha (sin pausa) funcionan sobre un job en `needs-human` o `needs-info`, que el conductor no
+lleva: `atta feedback` y `atta advance` (`needs-info` solo acepta `advance`; `atta feedback` ahí
+se rechaza con su propio aviso), `atta label` y `atta comment` (solo tocan GitHub) y, en
+`needs-info`, `atta refresh` (lo mismo que hace el conductor). Todos toman el candado por job
+(`atta/jobs/<job>/.lock`), así que no pueden escribir a la vez que el conductor; si el job está
+ocupado esperan hasta 30 s y salen `2` («No se pudo bloquear el job … (ocupado por otro proceso)»)
+sin escribir nada. Sobre un job que el conductor lleva (`feedback`/`advance`) sale `2` y el mensaje
+explica que el conductor lo está llevando: espera a que pase a `needs-human` y responde (`atta
+feedback` o «Responder» en el tablero), o pausa y espera a que termine la vuelta. En pausa con una
+vuelta en curso el mensaje dice «está en pausa pero termina una vuelta en curso: espera a que
+termine»; solo la pausa **sin** vuelta en curso suelta todos los comandos. No se niegan los hijos del propio conductor (`ATTA_CONDUCTOR` con su pid, que
 también reciben los agentes que lanza), ni nada mientras esté en pausa sin una vuelta en curso, ni
 los comandos de solo lectura (`status`, `summary`, `doctor`, `baseline`, `memory`), ni `atta guard`,
 `init`, `settings`, `models` y `profiles`. El tablero (`atta-board`) tampoco: responde a los jobs
@@ -847,8 +896,9 @@ terminales nunca se marcan.
 - No se ha corrido en Windows ni contra errores reales de cuota, rate limit o red de `claude`: el
   mapeo (429 → rate limit, 402 → cuota, 5xx → red) es un supuesto, y un `api_error` sin estado ni
   texto reconocible detiene el job en vez de cambiar de modelo.
-- Con el conductor **en pausa y sin vuelta en curso**, `/atta run` pasa (el mensaje de arriba manda
-  a pausar, y pausar no suelta el lock). No reanudes el conductor mientras corre un `/atta run`.
+- Con el conductor **en pausa y sin vuelta en curso**, `/atta run` pasa (pausar no suelta el lock
+  del conductor, pero sí los comandos; con una vuelta en curso la pausa solo surte efecto cuando
+  esta termina, y los comandos se niegan con un mensaje que lo dice). No reanudes el conductor mientras corre un `/atta run`.
 - El guard no impide que el Bash de un subagente toque `atta/jobs/.work/` (por ejemplo, `paused` o
   `.lock`), igual que otros archivos de `atta/jobs/` fuera de los artefactos del job.
 - Rara vez (en un bucle cerrado, 239 de 40.000 intentos; 0 de 60 con la CLI real) dos sondas del lock
@@ -952,7 +1002,8 @@ atta next 12-agregar-exportacion-a-csv
 #   → {"action": "run", "argv": ["atta", "advance", "12-agregar-exportacion-a-csv", "gate"], "then": [["atta", "gate", "12-agregar-exportacion-a-csv", "--worktree", "…", "--base", "origin/develop"]]}
 ```
 
-Mientras el problema siga, `atta next` espera (`wait`) con el motivo. Una falla de **código**
+Mientras el problema siga, `atta next` espera (`wait`) con el motivo; si cambias `atta/checks.json`
+(o las reglas de ast-grep), `atta next` reintenta el Filtro solo, sin gastar ronda. Una falla de **código**
 (`KIND: code`) sigue como siempre: vuelve a `build` y gasta una ronda.
 
 Si el check que falla **ya fallaba en la base** de la que salió el job (`KIND: base`, sección 9,
@@ -1037,7 +1088,9 @@ como `atta advance <job> build`. El texto va como argumento, con `-` (stdin, út
 líneas) o con `--from-file`; debe ser UTF-8 y no estar vacío. Solo vale en `needs-human`:
 `needs-info` se responde en el issue (y `atta refresh`) y `awaiting-merge` se revisa y mergea en el
 PR; ambos salen con `2`, igual que un job inexistente, un id inválido o un texto vacío, sin cambiar
-nada. Si el avance falla, el archivo recién creado se borra. Como `work`, solo lo corre una persona:
+nada. Si el avance falla, el archivo recién creado se borra. También puedes responder con un
+comentario del operador en el issue o el PR (sección 5.3), que `atta queue` y `atta refresh` aplican
+con este mismo camino. Como `work`, solo lo corre una persona:
 el guard lo deniega dentro de un subagente.
 
 #### `route <job>`
@@ -1089,7 +1142,11 @@ La misma tabla con todos los jobs y una línea de totales:
 
 #### `queue [--json] [--plan]`
 
-Lista los issues abiertos con la label `atta` y qué hacer con cada uno, respetando `concurrency`:
+Lista los issues abiertos con la label `atta` y qué hacer con cada uno, respetando `concurrency`.
+Antes de listar pone al día el checkout principal (U14: `git fetch origin` + `git merge --ff-only
+origin/develop`, sin forzar; `--plan` no lo hace). Si avanza o no puede, lo dice por stderr
+(«Aviso: …»); sin novedad no imprime nada extra, y `--json` conserva su stdout. Dentro del
+conductor no lo repite (él ya lo hizo al inicio de la vuelta):
 
 ```text
 > atta queue
@@ -1117,7 +1174,7 @@ cerrado. El orden sigue siendo el número de issue (no hay prioridad aparte): pu
 los issues de una vez y la fábrica los toma en el orden correcto.
 
 `--plan` es una vista previa de solo lectura (no crea jobs ni escribe en GitHub): muestra las tandas
-antes de lanzar `atta work`; funciona también con un conductor `atta work` en marcha. «arranca ya»
+antes de lanzar `atta work`; es el único `queue` que se permite con un conductor `atta work` en marcha (`atta queue` sin `--plan` se niega). «arranca ya»
 son exactamente las filas que `atta queue` marca `new`; el resto va «después de #n» (o «cuando haya
 cupo» si solo lo frena el límite de concurrencia). Los jobs en curso y los que esperan a una
 persona (`needs-human`, `needs-info`) aparecen aparte («Esperando a una persona: #1 … (needs-human)»).
@@ -1161,6 +1218,35 @@ en 64 KB. Rechaza con `2` (sin crear nada) si:
 Con `warn` (por defecto) y una base en rojo ya chequeada, `atta queue` y `atta start` avisan por
 stderr («Aviso: la base origin/develop (a1b2c3d) está en rojo: …») y siguen. `atta queue` pasa a
 `hold` las filas `new` en `enforce` con la base en rojo; las `resume` no cambian.
+
+#### `reopen <issue>`
+
+Relanza un issue cuyo job quedó `rejected` (terminal), sin mover carpetas a mano. Hace antes **todos
+los chequeos de `start`** (con el issue releído de GitHub: si lo editaste tras el rechazo, entra la
+versión nueva); si `start` se negaría, `reopen` se niega igual, con el mismo mensaje y sale `2`, y no
+mueve nada. Si todo pasa:
+
+1. Mueve `atta/jobs/<id>/` entero a `atta/jobs/.archive/<id>-<fecha UTC>/` (un solo `os.replace`;
+   **archiva, nunca borra**). Todos los comandos ignoran `.archive`. Si crear el job nuevo falla, el
+   job vuelve a su lugar.
+2. Crea el job nuevo como `atta start` (etapa `intake`, `issue.md` nuevo).
+3. Anota un evento `reopened` (con `to_job` y `archive`) en el `events.jsonl` archivado y un
+   `reopened_from` (`from_job`, `archive`) en el del job nuevo.
+
+```text
+> atta reopen 21
+Reabrí #21: archivé el job anterior en atta/jobs/.archive/21-agregar-exportacion-20250101T120000Z y creé 21-agregar-exportacion.
+```
+
+- **Solo `rejected`.** Un job `merged` («ya está mergeado: no se reabre.») o en cualquier otra etapa
+  (incluido `needs-human`: respóndele con `atta feedback` o `atta advance`) se rechaza con `2`. No hay
+  `--force`: forzar un job vivo mataría trabajo en curso.
+- **Rama y worktree del job anterior.** Se conservan intactos (no se borra ni se cambia nada, ni en
+  local ni en `origin`; tampoco se cierra ni re-etiqueta ningún PR: si el job tenía un PR abierto,
+  ciérralo tú). Si el job anterior llegó a tener rama, worktree o PR, el job nuevo recibe un id
+  libre con sufijo (`21-agregar-exportacion-r2`, `-r3`…) para que `atta worktree` no choque con
+  ellos.
+- Se rechaza mientras corre un conductor `atta work` en el checkout, como `atta start`.
 
 #### `baseline [--refresh | --clear]`
 
@@ -1260,7 +1346,7 @@ no hace nada. Ver sección 8.
 Decide la siguiente acción del job e imprime una línea JSON (sección 5.2). Sale `0`. Si el job está
 en una etapa activa y su `BLOCKED-BY` (el que guarda `atta route`) tiene un bloqueante sin mergear, imprime `wait`
 con el motivo («espera a #7: todavía no está mergeado.»; con un bloqueante rechazado o una
-dependencia circular, «decide una persona»), igual que `atta queue` y `atta start`; de esa espera
+dependencia circular, «decide una persona»), igual que `atta queue` y `atta start`. Espera por los dos orígenes: el `BLOCKED-BY` de la Exploradora y el «Depende de #n» del cuerpo del issue (que `atta start` guarda en el job como `depends_on`); de esa espera
 solo escribe `blocked_since` en `job.json` la primera vez, y al desbloquearse suma la espera a
 `blocked_s` (F4.x, sección 11); solo ahí consulta GitHub (una vez por bloqueante sin job abierto; un issue que `gh` no puede
 leer cuenta como abierto). Si el evento `reina_rule` de «la regla dejó la decisión a la Reina» no se
@@ -1451,7 +1537,7 @@ comandos en `.claude/commands/atta/` (`/atta:config`, `/atta:models`, `/atta:pro
   | `/atta:delivery` | Umbral de auto-merge, con la tabla de qué se mergea solo y qué va a una persona | `delivery.auto_merge_up_to` |
   | `/atta:rounds` | Rondas por contador (`gate_rounds`, `review_rounds`), tope global y concurrencia | `max_rounds`, `max_total_rounds`, `concurrency` |
   | `/atta:risk` | Alcance del Filtro; `risk_rules` es de solo lectura en `atta settings`: el menú la muestra y no la edita | `scope.enforce`, `scope.max_files` |
-  | `/atta:labels` | Labels de la cola y de espera. Cambiar una no renombra las labels que ya existen en GitHub: `atta init` crea la nueva (`gh label create --force`) pero no borra ni renombra las viejas. Un nombre con espacios va entre comillas dobles; si trae `$`, `;`, `&` u otro carácter que el guard no acepta, el menú muestra el comando para tu terminal | `labels.queue`, `labels.needs_info`, `labels.needs_human`, `labels.needs_review`, `labels.ratchet` |
+  | `/atta:labels` | Labels de la cola y de espera. Cambiar una no renombra las labels que ya existen en GitHub: `atta init` crea la nueva (`gh label create --force`) pero no borra ni renombra las viejas. Un nombre con espacios va entre comillas dobles; si trae `$`, `;`, `&` u otro carácter que el guard no acepta, el menú muestra el comando para tu terminal | `labels.queue`, `labels.needs_info`, `labels.needs_human`, `labels.needs_review`, `labels.ratchet`, `labels.bug` |
 
 **Aprobación.** El menú nunca edita `atta/config.json` ni encadena comandos. El guard le pide a
 la persona que apruebe el comando exacto (`ask`) si la sesión es interactiva (`default`,
@@ -1801,7 +1887,11 @@ niega todo `--force*`, también `--force-with-lease=…`.
    comando que existe y aun así sale `127` sigue siendo una falla `code`. El siguiente `/atta run`
    vuelve a correr el Filtro solo cuando el comando ya existe. También son `config` las reglas de `ast-grep` sin el binario o que no pasan sus propios
    tests. Una falla `config` no corre nada más y nunca gasta ronda: `atta next` manda el job a
-   `needs-human` y, corregida, repite el Filtro en la misma ronda. Todo lo demás (rutas
+   `needs-human` y, corregida, repite el Filtro en la misma ronda. Además, el Filtro guarda en
+    `job.json` (`gate_failure.config_hash`) un hash de `atta/checks.json`, `sgconfig.yml` y sus
+    reglas; si cambian después de la falla, `atta next` reintenta solo, aunque aún quede otro
+    problema (si lo hay, vuelve a detenerse con el motivo nuevo y sin gastar ronda). Un job
+    anterior sin ese hash sigue como antes. Todo lo demás (rutas
    protegidas, worktree sucio, alcance con `scope.enforce`, hallazgos de `ast-grep`, un check que
    falla o vence) es `code`.
 1. **Valida la base** (`--base`): rechaza refs vacías, que empiecen con `-`, que no existan, que sean
@@ -1810,8 +1900,17 @@ niega todo `--force*`, también `--force-with-lease=…`.
 2. **Rutas protegidas**: si el diff **agrega, modifica, renombra o borra** cualquier ruta bajo
    `protected_paths`, falla sin correr checks. La comparación no distingue mayúsculas
    (`ATTA/checks.json` cuenta como `atta/checks.json`) y en un renombre se revisan las dos rutas.
-3. **Worktree limpio**: si hay cambios sin commitear, falla («El Filtro no pasó: el worktree tiene
-   cambios sin commitear.»).
+3. **Worktree limpio**: si hay cambios sin commitear **antes** de correr los checks, falla («El
+   Filtro no pasó: el worktree tiene cambios sin commitear.») y no corre nada. Los archivos que
+   crean los propios checks (`__pycache__/`, `*.egg-info/`, `.pytest_cache`, `node_modules/.cache`…)
+   no cuentan: el Filtro mira el árbol antes y después de los checks, y lo que aparece sin
+   seguimiento en git tras correrlos lo **borra** (solo esas rutas, nunca un archivo rastreado ni
+   uno sin seguimiento que ya existía) y lo lista en `## Archivos generados por los checks` de
+   `checks.md`. Agrégalos al `.gitignore` del proyecto para que ni aparezcan. Si un check **modifica
+   un archivo rastreado** (un formateador que reescribe código), es una falla real de tipo `code`
+   («los checks modificaron archivos rastreados por git (…)»): el Filtro no revierte nada; haz que
+   el check no escriba (por ejemplo `--check`) o commitea el resultado. Vale igual para
+   `merge-checks`.
 4. **Frescura** (solo `checks`): con `git ls-remote` (sin fetch) revisa si `develop` del checkout
    principal está atrás de `origin/develop`. Solo avisa, en `## Frescura`.
 5. **Alcance** (solo `checks`; código en `scope.py`): compara el diff con `FILES:` de `spec.md`
@@ -1955,6 +2054,11 @@ igual en Windows, macOS y Linux.
   `atta/jobs/.baseline/events.jsonl`; `atta start` lo copia al `events.jsonl` del job y guarda
   `base_sha` y `baseline` en `job.json`. Un job que empezó con el resultado pendiente recibe su
   registro cuando está en la caché (siguiente `atta queue` o `atta status`).
+- **Archivos que dejan los checks.** Tras correr los checks, el baseline lista lo que quedó sin
+  seguimiento en su worktree temporal y lo guarda en la caché (`artifacts`). No es una falla: avisa
+  en `atta queue`, `atta start`, `atta baseline` y `atta doctor` («Los checks dejan archivos sin
+  seguimiento: `pkg.egg-info/`. Agrégalos al .gitignore.»), para que un `checks.json` o un
+  `.gitignore` defectuoso se detecten antes de afectar a los jobs.
 - **Limpieza.** Un worktree huérfano (un proceso cortado, o Windows con un archivo abierto) se borra
   en el siguiente chequeo.
 - **Comando.** `atta baseline [--refresh|--clear]` (sección 7.2) y la línea de `atta doctor`
@@ -2227,20 +2331,64 @@ Abre <http://127.0.0.1:8765/>.
   con «Reintentar»; lo que escribes en «Responder» sin conexión queda como borrador y no se envía.
   Cada fila o tarjeta muestra «sin avance» y la nota del conductor («Detenido por el conductor: …»,
   «El guard negó un comando: …»).
-- **Responder a la colonia**: cuando un job espera a una persona, su detalle muestra la pregunta de
-  la colonia y un cuadro «Responder» con el botón «Enviar»:
-  - `needs-human`: la pregunta sale del último artefacto que escaló (el `## Summary` de
-    `decision.md`, el aviso de tiempo agotado o el `build.md` con `STATUS: BLOCKED`). Tu texto se
-    guarda como `atta feedback` (`feedback-<k>.md`) y el job vuelve a `build`; el conductor lo toma
-    en su próxima vuelta. Confirma: «Respuesta guardada: el conductor la toma en su próxima vuelta.»
-  - `needs-info`: la pregunta es el `## Questions` de la Exploradora (`intake.md`). Tu texto se
-    publica como comentario del issue con `gh` (sin la marca de Atta: es tu respuesta). Si quien
-    opera `gh` es quien abrió el issue, `atta queue` lo cuenta como su respuesta y el conductor corre
-    `atta refresh`; si no, el comentario se publica igual y el hormiguero avisa que la Exploradora
-    espera la respuesta del autor del issue.
-  - En cualquier otra etapa no hay cuadro y el servidor responde `409`. Si algo falla (por ejemplo
-    `gh`), muestra el mensaje y puedes reintentar; el texto no se pierde. El cuadro conserva lo que
-    escribes aunque la página se actualice.
+- **Panel «te necesita»** (`needs-human`): el detalle abre con «⚑ Te necesita · <causa>», lo que pide
+  la colonia (el texto del artefacto, citado y acotado), el «Por qué» cuando existe, el enlace
+  «Detalle: <archivo>» (abre ese artefacto en el lector), los botones que corresponden y el cuadro
+  «Responder», rotulado con lo que hará tu respuesta. La lista y el riel muestran la causa como
+  subtítulo. El servidor la calcula en `jobs[].human` a partir de la última entrada a `needs-human`
+  (de qué etapa vino), `gate_failure`, los contadores y solo los artefactos escritos **desde que el
+  job entró en esa etapa**: un `decision.md` de una vuelta anterior no cuenta.
+
+  | Causa (`human.cause`) | Título | De dónde sale la pregunta | Botones |
+  |---|---|---|---|
+  | `reina_escalates` | La Reina necesita una decisión | `decision.md` (`## Question`, o `## Summary`; el `## Why` va como «Por qué») | Rechazar |
+  | `merge_failed` | El merge falló | `## Summary` de `merge.md` (el `decision.md` pasó a `decision-N.md`) | Reintentar la entrega (si aplica), Rechazar |
+  | `handoff_failed` | La entrega al PR falló | `## Summary` de `handoff.md` | Reintentar la entrega (inactivo y con el motivo si no aplica), Rechazar |
+  | `gate_config` | El Filtro está mal configurado | `## Summary` de `round-N/checks.md` (`KIND: config`) | Reintentar el Filtro, Rechazar |
+  | `gate_base` | La base está en rojo | `round-N/checks.md` (`KIND: base`) y los pasos de `voice` | Reintentar el Filtro, Rechazar |
+  | `rounds_exhausted` | Se acabaron las rondas | último `checks.md` FAIL, o `refute.md` / la revisión con CHANGES | Rechazar |
+  | `spec_revise_cap` | La Vigía pidió demasiados cambios al spec | `spec-review.md` | Rechazar |
+  | `build_blocked` | La Cortadora está bloqueada | `## Blocked` de `round-N/build.md` | Rechazar |
+  | `build_malformed` | El informe de la Cortadora no cumple el formato | el problema del contrato de `build.md` | Rechazar |
+  | `build_missing` | La Cortadora terminó sin escribir su informe | `build-missing.md` | Rechazar |
+  | `review_missing` | Una revisora no escribió su revisión | `review-missing.md` | Rechazar |
+  | `review_malformed` / `refute_malformed` | La revisión de … / El Refutador no sigue el formato | qué primera línea se esperaba y cuál había | Rechazar |
+  | `stage_timeout` | Un agente no terminó a tiempo | `stage-timeout.md` | Rechazar |
+
+  Si el motivo no se puede determinar, la causa es `unknown` («La colonia necesita una decisión»).
+  `human.reply` dice si responder aplica (`ok`) y qué hará: cuando la causa es la configuración del
+  Filtro o la base en rojo, la Cortadora no lo arregla, así que el cuadro se reemplaza por una guía
+  («Corrige … y usa «Reintentar el Filtro»»). En el resto, tu texto se guarda como `atta feedback`
+  (`feedback-<k>.md`), el job vuelve a `build` y el conductor lo toma en su próxima vuelta
+  («Respuesta guardada: el conductor la toma en su próxima vuelta.»); el feedback no reinicia el
+  tope de rondas.
+- **Botones que actúan.** Cada uno pide **confirmación** (un texto que dice qué hará, «Cancelar» con
+  el foco al abrir y el resultado anunciado en una región `aria-live`) y el servidor exige
+  `{"confirm": true}`:
+  - **Rechazar el job**: `needs-human → rejected`, como `atta advance <job> rejected`. Cierra el job; no
+    tiene vuelta atrás desde el tablero (para relanzarlo, `atta reopen <issue>`).
+  - **Reintentar el Filtro**: solo cuando el Filtro se detuvo por configuración o por una base en
+    rojo. Mueve el job a `gate` (como `atta advance <job> gate`) sin gastar ronda; **no corre los checks
+    dentro de la petición**: «El Filtro vuelve a correr en la próxima vuelta del conductor». Con el
+    conductor detenido o en pausa, el mensaje dice qué correr (`atta work`, `atta next <job>`).
+  - **Reintentar la entrega**: solo cuando un handoff escaló y `atta handoff <job>` puede retomarlo (la
+    aprobación sigue vigente y nada cambió desde el Filtro). Corre `atta handoff <job>` **en un
+    subproceso en segundo plano**, con tope de 10 min, y responde `202`; el panel muestra «La entrega
+    está en marcha…» y después el resultado («Última entrega: …»). Se eligió el subproceso porque la
+    entrega toca git y GitHub y puede tardar: no cabe en una petición HTTP, y el tablero no puede
+    «marcar» el job para que el conductor lo reintente (el conductor ya retoma esa entrega solo
+    cuando corre). Si el tablero no conoce el proyecto, responde `409` con el comando para correr a
+    mano.
+  - Un botón que no aplica no se ofrece; el de la entrega aparece inactivo y con el motivo. Si el job
+    ya no está en `needs-human` (otra persona o el conductor lo movió), el servidor responde `409` y
+    no cambia nada. Cada acción deja el evento de transición que dejaría la CLI.
+- **Responder a `needs-info`**: la pregunta es el `## Questions` de la Exploradora (`intake.md`). Tu
+  texto se publica como comentario del issue con `gh` (sin la marca de Atta: es tu respuesta). Si
+  quien opera `gh` es quien abrió el issue, `atta queue` lo cuenta como su respuesta y el conductor
+  corre `atta refresh`; si no, el comentario se publica igual y el hormiguero avisa que la
+  Exploradora espera la respuesta del autor del issue. En cualquier otra etapa no hay cuadro y el
+  servidor responde `409`. Si algo falla (por ejemplo `gh`), muestra el mensaje y puedes reintentar;
+  el texto no se pierde. El cuadro conserva lo que escribes aunque la página se actualice.
 - **Camino de hormigas**: la hormiga camina en el carril donde hay trabajo corriendo. Un job que
   espera a una persona queda en el carril de la etapa que lo escaló (`from_stage`); `awaiting-merge`,
   en la Reina.
@@ -2255,22 +2403,27 @@ Abre <http://127.0.0.1:8765/>.
 - **Tema** claro u oscuro con el botón de arriba; respeta *reducir movimiento*.
 - Se actualiza cada 5 s y se pausa cuando la pestaña no está visible.
 
-### API (lectura, y una sola escritura)
+### API (lectura y cuatro escrituras)
 
 | Ruta | Devuelve |
 |---|---|
-| `GET /api/jobs` | `{jobs, stats, conductor, …}`. Cada job: etapa (`from_stage`: la etapa de la que viene, o `null`), rondas, veredictos, tiempos, modelos, `cost_usd`, `issue_url` y `pr_url`, `stall` (el «sin avance», o ausente) y `conductor_note` (por qué el conductor lo detuvo o el último aviso del guard, o ausente); `jobs[].blocked` y `stats.blocked` son la espera por `BLOCKED-BY` por etapa (segundos), fuera de los tiempos. `conductor` es el estado del conductor (en marcha, en pausa o detenido); `stats`, las estadísticas globales |
+| `GET /api/jobs` | `{jobs, stats, conductor, …}`. Cada job: etapa (`from_stage`: la etapa de la que viene, o `null`), rondas, veredictos, tiempos, modelos, `cost_usd`, `issue_url` y `pr_url`, `human_reason` (el título de la causa), `human` (solo en `needs-human`: `cause`, `title`, `question`, `why`, `artifact`, `reply` `{ok, label}`, `actions` `[{id, label, confirm, available, reason?}]` y `handoff_run`), `gate_failure` (`{kind, reason}` o `null`), `stall` (el «sin avance», o ausente) y `conductor_note` (por qué el conductor lo detuvo o el último aviso del guard, o ausente); `jobs[].blocked` y `stats.blocked` son la espera por `BLOCKED-BY` por etapa (segundos), fuera de los tiempos. `conductor` es el estado del conductor (en marcha, en pausa o detenido); `stats`, las estadísticas globales |
 | `GET /api/jobs/<id>/files` | Artefactos `.md` del job con su primera línea y su `## Summary` |
 | `GET /api/jobs/<id>/file?path=<ruta>` | Contenido de un artefacto `.md` del job, como texto plano |
-| `POST /api/jobs/<id>/reply` | La única escritura: `{"text": "..."}` con el header `X-Atta-Token`; responde `{"ok": true, ...}` o `{"error": "..."}` en español (`400` cuerpo inválido, `403` token u origen, `404` job, `409` etapa o un job sin la URL de su issue, `413`, `415`, `502` si falla `gh` o el issue que ve `gh` no es el del job) |
+| `POST /api/jobs/<id>/reject` · `/retry-gate` · `/retry-handoff` | Los botones de un job en `needs-human`: `{"confirm": true}` con el header `X-Atta-Token`; `200` (rechazo, reintento del Filtro) o `202` (entrega en segundo plano) con `{"ok": true, "message": ...}`; `400` sin confirmación, `409` si el job ya no está en `needs-human` o la acción no aplica; los demás códigos como `/reply` |
+| `POST /api/jobs/<id>/reply` | Responder: `{"text": "..."}` con el header `X-Atta-Token`; responde `{"ok": true, ...}` o `{"error": "..."}` en español (`400` cuerpo inválido, `403` token u origen, `404` job, `409` etapa o un job sin la URL de su issue, `413`, `415`, `502` si falla `gh` o el issue que ve `gh` no es el del job) |
 
 ### Seguridad del dashboard
 
 - Escucha solo en `127.0.0.1` por defecto. Con `--host 0.0.0.0` avisa: «escucha fuera de esta
   máquina; el tablero no tiene autenticación.»
-- El hormiguero ya no es estrictamente de solo lectura: tiene **exactamente una** acción de escritura,
-  responder a un job que espera a una persona (`POST /api/jobs/<id>/reply`). Cualquier otro método
-  de escritura o ruta responde `405`. Esa acción se protege así:
+- El hormiguero ya no es estrictamente de solo lectura: tiene **exactamente cuatro** acciones de
+  escritura sobre un job que espera a una persona: responder (`POST /api/jobs/<id>/reply`) y los tres
+  botones (`/reject`, `/retry-gate`, `/retry-handoff`). Cualquier otro método de escritura o ruta
+  responde `405`. Las cuatro comparten **los mismos controles** (una sola función en el servidor),
+  y los botones además exigen `{"confirm": true}`, releen la etapa bajo el candado del job
+  (`expect_from`) y nunca ejecutan nada que venga del cuerpo: `retry-handoff` lanza un subproceso
+  con argumentos fijos (el id ya validado, sin shell). Los controles:
   - solo con el servidor en loopback y con el `Host` validado (con `--host 0.0.0.0` no responde);
   - un token aleatorio generado al arrancar, que solo lleva el `index.html` que sirve el propio
     servidor (nunca una respuesta de `/api` ni el log), comparado en tiempo constante;
@@ -2509,7 +2662,10 @@ odd/tasks/             seguimiento de cada fase
 
 ```text
 python -m unittest discover -s tests -v
+python -m tests.run_parallel --list   # ids descubiertos, sin correrlos
 ```
+
+El CI sigue usando `unittest discover`; usar el runner paralelo en el CI está pendiente (`docs/PLAN.md`, U13).
 
 Para repartir los módulos de `tests/` entre los núcleos hay un runner solo con la librería estándar:
 
@@ -2524,7 +2680,7 @@ o un módulo se cae, sale con 1 y la salida muestra el nombre del test y su trac
 todos los módulos en un solo proceso, como la corrida secuencial. `--list` imprime los ids
 descubiertos sin correrlos.
 
-Más de 1800 tests, sin red, con estado en carpetas temporales; GitHub se simula con
+Más de 1900 tests, sin red, con estado en carpetas temporales; GitHub se simula con
 `tests/fakegh/fakegh.py` vía `ATTA_GH`. El CI (`.github/workflows/ci.yml`) corre la suite en Ubuntu
 y Windows con Python 3.10 y 3.12 en cada PR contra `develop` (una vez por commit) y en cada push a
 `develop` y `atta/**`. macOS va aparte (`.github/workflows/ci-macos.yml`, Python 3.12): corre tras
@@ -2555,6 +2711,61 @@ Para verificar las plantillas de los agentes: `python atta/templates/claude/chec
 
 ## 16. Solución de problemas
 
+### «El Filtro no pasó: el worktree tiene cambios sin commitear»
+
+Hay cambios reales sin commitear en el worktree del job (míralos en `## Worktree` de `checks.md`):
+la Cortadora debe commitearlos o descartarlos. Los archivos que generan los checks
+(`__pycache__/`, `*.egg-info/`, `.pytest_cache`…) ya no cuentan: el Filtro los borra y los lista en
+`## Archivos generados por los checks`; agrégalos al `.gitignore` para que no se creen en el árbol.
+Si el motivo es «los checks modificaron archivos rastreados por git», un check reescribe archivos
+del repo (formateador sin `--check`): cámbialo en `atta/checks.json`.
+
+### Un job quedó en `needs-human` por configuración
+
+Corrige `atta/checks.json` (o `sgconfig.yml` y sus reglas) en el checkout principal: `atta next`
+detecta que cambió desde la falla y vuelve a correr el Filtro solo, sin gastar ronda.
+
+### El panel «te necesita» no muestra la causa o un botón no aparece
+
+- **«La colonia necesita una decisión» (`unknown`)**: el hormiguero no encontró un artefacto escrito
+  desde que el job entró en la etapa que lo escaló (por ejemplo, el job se movió a mano con
+  `atta advance <job> needs-human`). Abre el detalle del job y decide con `atta feedback`.
+- **Falta «Reintentar el Filtro»**: solo se ofrece cuando el Filtro se detuvo por configuración o
+  por una base en rojo (`gate_failure` en `GET /api/jobs`). Si las rondas se acabaron, responde o
+  rechaza.
+- **«Reintentar la entrega» sale inactivo**: el motivo está al lado (por ejemplo, el worktree cambió
+  desde el Filtro o no hay una aprobación archivada); corre `atta handoff <job>` a mano para ver el
+  mismo error completo.
+- **Un botón responde `409`**: el job ya no estaba en `needs-human` (lo movió el conductor u otra
+  persona). Recarga la página.
+- **El panel muestra una pregunta de una vuelta anterior**: no debería; solo cuentan los
+  artefactos escritos desde la entrada a la etapa que escaló. Si pasa, revisa la fecha de los
+  archivos del job (`ls -l atta/jobs/<job>`), que el reloj no esté desfasado.
+
+### Comenté en el issue o en el PR de un job en `needs-human` y no pasó nada
+
+Solo cuenta un comentario de la cuenta de `gh` que opera Atta (`gh api user --jq .login`), escrito
+después de que el job entrara en `needs-human`, que no lleve el marcador `<!-- atta -->` y que
+esté en el issue o en el PR del job. Revisa que `gh auth status` muestre esa cuenta (si Atta no
+puede saberla, no aplica nada) y que no lo hayas escrito antes de la escalada. Corre `atta queue` o
+`atta refresh <job>`. Si un comentario no cuenta, responde con `atta feedback` o el cuadro «Responder».
+
+### «Pon al día el checkout principal» (un job espera en intake, spec o spec-review)
+
+`atta next` responde `wait` en esas etapas cuando el checkout principal no está al día, para no
+gastar agentes leyendo código viejo. Según el motivo:
+
+- **«está atrás de origin/develop … Pon al día el checkout principal: git fetch origin && git merge
+  --ff-only origin/develop»**: corre ese comando, o `atta queue` (lo hace solo).
+- **«git se niega porque entrarían cambios sobre archivos que editaste sin commit (…)»**: haz
+  commit o stash de esos archivos, o revierte los cambios, y corre `atta queue`. Los archivos que
+  no chocan no frenan nada (por ejemplo tu `atta/checks.json` local).
+- **«divergió de origin/develop»**: tienes commits locales en `develop` que origin no tiene.
+  Atta no fuerza nada: muévelos a una rama, o alinea `develop` con `origin/develop` tú mismo.
+- **«El checkout principal está en «otra-rama»»** / HEAD suelto: `git switch develop`.
+- **«No pude traer origin (…)»**: revisa la red o el acceso al remoto; se reintenta en la
+  próxima vuelta o en el próximo `atta queue`.
+
 ### Antes de correr: `atta doctor`
 
 Antes de la primera corrida (y cuando algo falle) corre `atta doctor` en la raíz del proyecto. No
@@ -2572,6 +2783,7 @@ cambia nada; revisa, en orden:
 | Remoto `origin` y `origin/develop` | `✗`: Atta integra solo en `develop`; créala en `origin` |
 | Checkout principal en `develop` | `✗`: «Atta lee checks.json y las reglas desde develop. Corre: git switch develop» (en `main` el Filtro lee otro `checks.json`) |
 | `gate.baseline` (H3): el modo y el último resultado de los checks sobre el `origin/develop` local (no corre nada ni usa la red) | `⚠` si esa base está en rojo: deja `develop` en verde y corre `atta baseline --refresh`; sin resultado dice «sin chequear» (`ok`) |
+| `gate.baseline` con archivos sin seguimiento tras los checks | `⚠`: «Los checks dejan archivos sin seguimiento: … Agrégalos al .gitignore.» (corre `atta baseline --refresh` después) |
 | Checkout principal al día con `origin/develop` | `⚠`: `git pull --ff-only origin develop` (el Filtro lee `checks.json` de ahí) |
 | `gh` instalado, con sesión y con acceso al repo (`gh repo view`) | `✗`: `gh auth login`, o `gh auth switch -u <usuario>` a la cuenta con acceso |
 | Labels de Atta en el repo (incluidas `atta:needs-review` y `atta:ratchet`) | `✗`: corre `atta init` en tu terminal (crea las que faltan) |
@@ -2616,7 +2828,8 @@ Corrige lo marcado con ✗ antes de correr /atta.
 | `atta models set`, `atta profiles use` o `atta settings set` dicen «corre atta init primero» | La carpeta no tiene `atta/config.json`: corre `atta init`; no se creó nada |
 | `atta status` dice «No hay jobs.» y sí hay | Estás fuera del proyecto, o `--project` / `ATTA_PROJECT` apuntan a otra carpeta |
 | Un job sigue en `needs-info` aunque el autor respondió | `atta queue` lo retoma cuando el autor comenta **después** de la pregunta de la Exploradora y hay cupo; si no, corre `atta refresh <job>` a mano (con el conductor en marcha, pausa antes: `atta work --pause`) |
-| `atta start` rechaza el issue | Lee el motivo: ya tiene job, sin cupo, cerrado, sin la label `atta` o con una label de espera |
+| `atta start` rechaza el issue | Lee el motivo: ya tiene job (si está `rejected`, usa `atta reopen <issue>`), sin cupo, cerrado, sin la label `atta`, con una label de espera, un «Depende de #n» sin mergear («#9 depende de #7, que todavía no está mergeado: no lo arranco.»; mergea o cierra el bloqueador), un conductor `atta work` en marcha (pausa con `atta work --pause`) o, con `gate.baseline: enforce`, la base en rojo (§7.2) |
+| Un job quedó `rejected` y quiero relanzar el issue | `atta reopen <issue>`: archiva el job en `atta/jobs/.archive/` y crea uno nuevo con el issue releído. No muevas la carpeta a mano. Se niega si `start` se negaría (issue cerrado, sin la label `atta`, dependencias, cupo, conductor en marcha) y con jobs que no están `rejected` (§7.2) |
 | `/atta` se detuvo en un job | Un comando salió con `2`, o un agente terminó sin escribir su artefacto: lee el error que muestra y `atta next <job>` |
 | Claude Code pide permiso o una revisión antes de cada cambio | No viene de Atta: los agentes de la colonia no usan RDD ni consentimiento por cambio; trabajan en su worktree bajo el guard, el Filtro y el merge seguro. Si tu entorno agrega ese flujo, desactívalo en ese clon si quieres que la colonia corra sola |
 | En un checkout de Atta, PowerShell no reconoce `atta` | Sin el comando global, usa el lanzador con prefijo: `.\atta <comando>` |
@@ -2649,8 +2862,8 @@ Corrige lo marcado con ✗ antes de correr /atta.
 | **F4.x** ⏳ | Pendientes de las corridas F4 y F3.x: `untested` ignora cambios de solo comentarios o docstrings, rutas absolutas de hallazgos relativas al proyecto, espera por `BLOCKED-BY` aparte (`blocked_s`), criterios de `spec.md` tal cual en `build.md`, tier del modelo usado en los eventos, comando faltante de un check como falla de configuración (y aviso en `atta doctor`), archivo de respuesta en la carpeta temporal del sistema. Falta la corrida en el sandbox |
 | **F5** | Pi como segundo runtime para etapas baratas |
 | **A1, A3** ✅ | Conductor autónomo `atta work` (sin orquestador LLM sobre Claude Code) y marca «sin avance» en `status`, `queue`, `doctor` y el hormiguero (`odd/tasks/a3-conductor.md`) |
-| **U5-U8, U12** ✅ | Backlog de uso ([`docs/PLAN.md`](docs/PLAN.md) §6.8): hormiguero de dos vistas Mesa y Camino con lector de altura completa y pruebas de navegador (U5); costo de cada corrida del conductor (U6); un deny del guard es un aviso y los jobs detenidos se ven en el hormiguero (U7); base en rojo distinta de las fallas del job, `KIND: base` (U8); contrato de `## Acceptance` que tolera líneas que no son criterios (U12). También: `atta feedback`, «Responder» en el hormiguero, reintento cuando un reviewer o la Cortadora no escriben su artefacto, y la skill `atta-ticket` (§5.6) |
-| **U1-U4, U9-U11** ⏳ | Pendientes, a revisar: un comando que deje todo corriendo como servicio (U1), un hormiguero para varios proyectos (U2), hormiguero en la nube (U3), skill con orden y dependencias (U4), un solo conductor que bloquee todos los comandos (U9), Ctrl+C que no mate lo que corre (U10) y aviso de `needs-human` (U11) |
+| **U4-U10, U12, U13** ✅ | Backlog de uso ([`docs/PLAN.md`](docs/PLAN.md) §6.8): hormiguero de dos vistas Mesa y Camino con lector de altura completa y pruebas de navegador (U5); costo de cada corrida del conductor (U6); un deny del guard es un aviso y los jobs detenidos se ven en el hormiguero (U7); base en rojo distinta de las fallas del job, `KIND: base` (U8); contrato de `## Acceptance` que tolera líneas que no son criterios (U12); dependencias «Depende de #n» del cuerpo del issue, `atta queue --plan` y la skill `atta-ticket` en modo plan, repo esneyder/atta-skills (U4); un solo conductor por checkout que bloquea los comandos que crean o modifican jobs (U9); Ctrl+C que deja terminar lo que corre (U10); `python -m tests.run_parallel` (U13; el CI sigue con `unittest discover`). También: la regla opcional `gate.bugfix_red`, `atta feedback`, «Responder» en el hormiguero, reintento cuando un reviewer o la Cortadora no escriben su artefacto, y la skill `atta-ticket` (§5.6) |
+| **U1-U3, U11** ⏳ | Pendientes, a revisar: un comando que deje todo corriendo como servicio (U1), un hormiguero para varios proyectos (U2), hormiguero en la nube (U3) y aviso de `needs-human` (U11). Queda también de U13: partir `test_flow` y usar el runner paralelo en el CI |
 | **F6-F7** | Benchmark y conductor sin orquestador LLM sobre Pi |
 
 - Plan de construcción: [`docs/PLAN.md`](docs/PLAN.md)
