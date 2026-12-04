@@ -248,9 +248,12 @@ def passes_on_base(root: Path, spec: dict, base_sha: str, job_worktree: Path,
     try:
         with _clean_worktree(Path(root), scratch, base_sha) as wt:
             for rel in files:
+                src = Path(job_worktree) / rel
+                if src.is_symlink() or not src.is_file():
+                    continue  # only regular files are laid over (a symlink or gitlink is not a test)
                 dest = wt / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(Path(job_worktree) / rel, dest)
+                shutil.copy2(src, dest)  # keeps the exec bit of a test script
             failure, _ = _attempt(spec, wt)
             return failure is None
     finally:

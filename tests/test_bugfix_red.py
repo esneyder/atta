@@ -1,6 +1,7 @@
 """S4: «un bugfix empieza en rojo»: con gate.bugfix_red en enforce y un issue con la label de
 labels.bug, el Filtro exige tests que fallen en la base. Git es real (GateFixture)."""
 
+import os
 import unittest
 
 import support  # noqa: F401
@@ -128,6 +129,28 @@ class BugfixRedTests(BugfixRedBase, unittest.TestCase):
         res = self.gate()
         self.assertEqual((res.passed, res.kind, res.failed_check), (False, "code", "tests"))
         self.assertNotIn("Bugfix en rojo", self.report())
+
+
+    @unittest.skipIf(os.name == "nt", "symlinks")
+    def test_a_symlinked_directory_under_tests_does_not_crash_the_gate(self):
+        write(self.wt / "fixtures" / "a.txt", "a\n")
+        (self.wt / "tests").mkdir(exist_ok=True)
+        os.symlink("../fixtures", self.wt / "tests" / "data")
+        write(self.wt / "tests" / "test_bug.py", "x\n")
+        self.commit_wt("test")
+        before = self.worktrees()
+        res = self.gate()  # no traceback: the symlink is not laid over the base
+        self.assertEqual((res.passed, res.kind), (False, "code"))
+        self.assertEqual(self.worktrees(), before)
+
+    @unittest.skipIf(os.name == "nt", "exec bit")
+    def test_the_overlay_keeps_the_exec_bit_of_a_test_script(self):
+        run = py("import os, sys; sys.exit(0 if os.access('tests/run.sh', os.X_OK) else 1)")
+        self.set_checks([check("tests", run)])
+        write(self.wt / "tests" / "run.sh", "#!/bin/sh\n")
+        os.chmod(self.wt / "tests" / "run.sh", 0o755)
+        self.commit_wt("test")
+        self.assertEqual(self.gate().kind, "code")  # executable on the base too: check passes
 
 
 class TestFileDetectionTests(unittest.TestCase):
