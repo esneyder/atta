@@ -3,7 +3,8 @@
 import fs from 'node:fs';
 const URL0 = process.env.ATTA_URL, CDP = process.env.ATTA_CDP_PORT, JOBS = process.env.ATTA_JOBS;
 const ID = { human: '36-cifrar-tokens-de-sesion', human2: '53-politica-reintentos', info: '38-exportar-costo-csv',
-  merge: '39-redondeo-carrito', hostile: '43-hostil' };
+  merge: '39-redondeo-carrito', hostile: '43-hostil',
+  merge61: '61-merge-fallo', rondas: '62-rondas-agotadas', filtro: '63-filtro-config', reina: '64-rechazar-esto' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const check = (name, cond, detail) => results.push({ name, ok: !!cond, detail: cond ? undefined : detail });
@@ -150,6 +151,65 @@ async function run() {
   await c.click('#d-back');
   a = await c.until(`return document.getElementById('v-mesa').offsetParent!==null?{focus:(${D})(document.activeElement)}:null`);
   check('390px Volver returns to the list with focus on the row', a && a.focus === 'button[row-' + ID.merge + ']', a);
+
+  // 10b. T7 (S9): the «te necesita» panel says what is asked and why, per cause, with buttons.
+  const SHOTS = process.env.ATTA_SHOTS;
+  const shot = async (name) => {
+    if (!SHOTS) return;
+    fs.mkdirSync(SHOTS, { recursive: true });
+    const r = await c.send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(`${SHOTS}/${name}.png`, Buffer.from(r.data, 'base64'));
+  };
+  const panel = (id) => c.until(`const h=document.querySelector('.need-h'); const d=document.getElementById('d-title'); if(!h || !d || d.textContent==='' ) return null; const rows=[...document.querySelectorAll('.act-row button')].map(b=>b.textContent); return {job:document.getElementById('detail').querySelector('.meta.mono')?.textContent, head:h.textContent, q:document.getElementById('reply-q').textContent, detail:(document.querySelector('[data-act=read-file]')||{}).textContent||null, actions:rows, ta:!!document.getElementById('reply-text'), guide:(document.getElementById('reply-guide')||{}).textContent||null, label:(document.querySelector('.reply-l')||{}).textContent||null, why:(document.querySelector('.need-why')||{}).textContent||null}`);
+  await fresh(1440, 900, 'mesa');
+  await c.click(sel(ID.merge61)); await c.until(`return document.getElementById('d-title').textContent.startsWith('Fusionar')`);
+  a = await panel();
+  check('panel: merge failed', a && a.head === '⚑ Te necesita · El merge falló' && /conflicto en export\/pdf\.py/.test(a.q) && a.detail === 'Detalle: merge.md' && a.actions.join() === 'Rechazar el job' && a.ta && /Cortadora/.test(a.label), a);
+  await shot('1-merge-fallo');
+  await c.click('[data-act=read-file]');
+  a = await c.until(`const r=document.getElementById('reader'); const b=document.getElementById('r-body'); return !r.hidden && b && /MERGE: FAIL|conflicto en export/.test(b.textContent)?b.textContent.length:null`);
+  check('panel: Detalle opens the artifact in the reader', a, a);
+  await c.press('Escape'); await c.until(`return document.getElementById('reader').hidden`);
+
+  await c.click(sel(ID.reina)); await c.until(`return document.getElementById('d-title').textContent.startsWith('Migrar')`);
+  a = await panel();
+  check('panel: Reina question', a && /La Reina necesita una decisión/.test(a.head) && a.q === '¿Aplicamos la migración en producción esta semana?' && /migrations\/004\.sql/.test(a.why) && a.detail === 'Detalle: decision.md' && a.ta, a);
+  await shot('2-reina-pregunta');
+
+  await c.click(sel(ID.rondas)); await c.until(`return document.getElementById('d-title').textContent.startsWith('Validar')`);
+  a = await panel();
+  check('panel: rounds exhausted', a && /Se acabaron las rondas/.test(a.head) && /Fallan 2 tests/.test(a.q) && a.detail === 'Detalle: round-3/checks.md' && /Tres rondas/.test(a.why), a);
+  await shot('3-rondas-agotadas');
+
+  await c.click(sel(ID.filtro)); await c.until(`return document.getElementById('d-title').textContent.startsWith('Agregar')`);
+  a = await panel();
+  check('panel: Filtro config has retry, no reply box', a && /El Filtro está mal configurado/.test(a.head) && /tests/.test(a.q) && a.actions.join() === 'Reintentar el Filtro,Rechazar el job' && !a.ta && /Reintentar el Filtro/.test(a.guide), a);
+  await shot('4-filtro-config');
+
+  // Confirm step: cancel changes nothing; confirming rejects and records the event.
+  await c.click(sel(ID.reina)); await c.until(`return document.getElementById('d-title').textContent.startsWith('Migrar')`);
+  await panel();
+  await c.click('#act-reject');
+  a = await c.until(`const t=document.getElementById('act-confirm-t'); return t?{t:t.textContent,focus:document.activeElement.id}:null`);
+  check('confirm: asks before acting and focuses Cancelar', a && /rechazar|rechazas/i.test(a.t) && a.focus === 'act-no', a);
+  await c.click('#act-no');
+  a = await c.until(`return document.getElementById('act-reject')?{focus:document.activeElement.id,confirm:!!document.getElementById('act-confirm-t')}:null`);
+  const st0 = JSON.parse(fs.readFileSync(`${JOBS}/${ID.reina}/job.json`, 'utf8')).stage;
+  check('confirm: Cancelar changes nothing', a && a.focus === 'act-reject' && !a.confirm && st0 === 'needs-human', { a, st0 });
+  await c.click('#act-reject'); await c.until(`return !!document.getElementById('act-yes')`);
+  await c.click('#act-yes');
+  a = await c.until(`const m=document.getElementById('act-msg'); return m&&m.className.includes('ok')?{msg:m.textContent,role:m.getAttribute('role'),live:m.getAttribute('aria-live')}:null`);
+  const st1 = JSON.parse(fs.readFileSync(`${JOBS}/${ID.reina}/job.json`, 'utf8')).stage;
+  const ev1 = fs.readFileSync(`${JOBS}/${ID.reina}/events.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).pop();
+  check('confirm: reject moves the job to rejected and announces it', a && /rechazado/i.test(a.msg) && a.role === 'status' && a.live === 'polite' && st1 === 'rejected' && ev1.from === 'needs-human' && ev1.to === 'rejected', { a, st1, ev1 });
+
+  await c.click(sel(ID.filtro)); await c.until(`return document.getElementById('d-title').textContent.startsWith('Agregar')`);
+  await panel();
+  await c.click('#act-retry-gate'); await c.until(`return !!document.getElementById('act-yes')`);
+  await c.click('#act-yes');
+  a = await c.until(`const m=document.getElementById('act-msg'); return m&&m.className.includes('ok')?m.textContent:null`);
+  const st2 = JSON.parse(fs.readFileSync(`${JOBS}/${ID.filtro}/job.json`, 'utf8')).stage;
+  check('confirm: retry-gate sends the job back to gate and says who runs it', /conductor/.test(a || '') && st2 === 'gate', { a, st2 });
 
   // 11. Offline chip + draft kept (last: kills the server).
   await fresh(1440, 900, 'mesa');

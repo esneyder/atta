@@ -127,6 +127,7 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | Contrato de `build.md` que tolera líneas de `## Acceptance` que no son criterios | ✅ U12 |
 | El checkout principal se pone al día (`git fetch` + `merge --ff-only`) antes de que los agentes lo lean | ✅ U14 |
 | `atta feedback` y el cuadro «Responder» del hormiguero (`POST /api/jobs/<id>/reply`) | ✅ |
+| Panel «te necesita» del hormiguero: la causa, la pregunta real, el archivo con el detalle y los botones Rechazar, Reintentar el Filtro y Reintentar la entrega (T7, S9) | ✅ |
 | Hormiguero de dos vistas (Mesa y Camino) con detalle, lector de altura completa y pruebas de navegador | ✅ U5 |
 | Skill `atta-ticket` para escribir issues (repo [esneyder/atta-skills](https://github.com/esneyder/atta-skills)) | ✅ |
 | Dependencias entre issues («Depende de #n» del cuerpo) con `atta queue --plan` y la skill `atta-ticket` en modo plan (U4) | ✅ U4 |
@@ -623,7 +624,8 @@ independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
      aplica una sola vez (los ids quedan en `atta/jobs/<job>/human-comments.json`); si hay varios,
      se aplica el más antiguo. Si Atta no puede saber quién la opera (`gh api user` falla), no hace
      nada. Solo se leen los comentarios de la conversación, no los de revisión sobre líneas del diff.
-  2. El cuadro «Responder» del hormiguero (la vía normal con el conductor en marcha).
+  2. El panel «te necesita» del hormiguero (la vía normal con el conductor en marcha): dice la causa,
+     la pregunta y qué hará tu respuesta, y trae los botones que corresponden (sección 12).
   3. `atta feedback <job> "<tu respuesta>"` (o `/atta <tu respuesta>`, que lo usa). Funciona con el
      conductor en marcha, sin pausarlo ni detenerlo: el conductor no lleva los jobs que esperan a una
      persona y `atta feedback` y `atta advance` toman el candado del job.
@@ -632,7 +634,10 @@ independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
   mueven el job a `build`, igual que `atta advance <job> build`. La Cortadora lee todo el feedback y
   las revisiones anteriores en la siguiente ronda, y el conductor (`atta work`) lo toma en su
   próxima vuelta. Si el job ya no tiene arreglo: `atta advance <job> rejected`. Un job rechazado no vuelve atrás; para
-  relanzarlo (por ejemplo, tras editar el issue): `atta reopen <issue>` (sección 7.2).
+  relanzarlo (por ejemplo, tras editar el issue): `atta reopen <issue>` (sección 7.2). Cuando la causa
+  no es una decisión tuya, responder no es lo que corresponde: si el Filtro se detuvo por la
+  configuración o por una base en rojo, corrígela y reintenta el Filtro (`atta advance <job> gate` o el
+  botón del hormiguero); si falló la entrega, reintenta con `atta handoff <job>` (o el botón).
 - **`awaiting-merge`** (la Reina aprobó, pero el riesgo supera `delivery.auto_merge_up_to`): es
   normal, no un error. El PR está listo (fuera de borrador, sincronizado con `develop` y con el
   Filtro pasado), con un comentario de la Reina y la label `atta:needs-review` en el issue. Revísalo
@@ -2326,20 +2331,64 @@ Abre <http://127.0.0.1:8765/>.
   con «Reintentar»; lo que escribes en «Responder» sin conexión queda como borrador y no se envía.
   Cada fila o tarjeta muestra «sin avance» y la nota del conductor («Detenido por el conductor: …»,
   «El guard negó un comando: …»).
-- **Responder a la colonia**: cuando un job espera a una persona, su detalle muestra la pregunta de
-  la colonia y un cuadro «Responder» con el botón «Enviar»:
-  - `needs-human`: la pregunta sale del último artefacto que escaló (el `## Summary` de
-    `decision.md`, el aviso de tiempo agotado o el `build.md` con `STATUS: BLOCKED`). Tu texto se
-    guarda como `atta feedback` (`feedback-<k>.md`) y el job vuelve a `build`; el conductor lo toma
-    en su próxima vuelta. Confirma: «Respuesta guardada: el conductor la toma en su próxima vuelta.»
-  - `needs-info`: la pregunta es el `## Questions` de la Exploradora (`intake.md`). Tu texto se
-    publica como comentario del issue con `gh` (sin la marca de Atta: es tu respuesta). Si quien
-    opera `gh` es quien abrió el issue, `atta queue` lo cuenta como su respuesta y el conductor corre
-    `atta refresh`; si no, el comentario se publica igual y el hormiguero avisa que la Exploradora
-    espera la respuesta del autor del issue.
-  - En cualquier otra etapa no hay cuadro y el servidor responde `409`. Si algo falla (por ejemplo
-    `gh`), muestra el mensaje y puedes reintentar; el texto no se pierde. El cuadro conserva lo que
-    escribes aunque la página se actualice.
+- **Panel «te necesita»** (`needs-human`): el detalle abre con «⚑ Te necesita · <causa>», lo que pide
+  la colonia (el texto del artefacto, citado y acotado), el «Por qué» cuando existe, el enlace
+  «Detalle: <archivo>» (abre ese artefacto en el lector), los botones que corresponden y el cuadro
+  «Responder», rotulado con lo que hará tu respuesta. La lista y el riel muestran la causa como
+  subtítulo. El servidor la calcula en `jobs[].human` a partir de la última entrada a `needs-human`
+  (de qué etapa vino), `gate_failure`, los contadores y solo los artefactos escritos **desde que el
+  job entró en esa etapa**: un `decision.md` de una vuelta anterior no cuenta.
+
+  | Causa (`human.cause`) | Título | De dónde sale la pregunta | Botones |
+  |---|---|---|---|
+  | `reina_escalates` | La Reina necesita una decisión | `decision.md` (`## Question`, o `## Summary`; el `## Why` va como «Por qué») | Rechazar |
+  | `merge_failed` | El merge falló | `## Summary` de `merge.md` (el `decision.md` pasó a `decision-N.md`) | Reintentar la entrega (si aplica), Rechazar |
+  | `handoff_failed` | La entrega al PR falló | `## Summary` de `handoff.md` | Reintentar la entrega (inactivo y con el motivo si no aplica), Rechazar |
+  | `gate_config` | El Filtro está mal configurado | `## Summary` de `round-N/checks.md` (`KIND: config`) | Reintentar el Filtro, Rechazar |
+  | `gate_base` | La base está en rojo | `round-N/checks.md` (`KIND: base`) y los pasos de `voice` | Reintentar el Filtro, Rechazar |
+  | `rounds_exhausted` | Se acabaron las rondas | último `checks.md` FAIL, o `refute.md` / la revisión con CHANGES | Rechazar |
+  | `spec_revise_cap` | La Vigía pidió demasiados cambios al spec | `spec-review.md` | Rechazar |
+  | `build_blocked` | La Cortadora está bloqueada | `## Blocked` de `round-N/build.md` | Rechazar |
+  | `build_malformed` | El informe de la Cortadora no cumple el formato | el problema del contrato de `build.md` | Rechazar |
+  | `build_missing` | La Cortadora terminó sin escribir su informe | `build-missing.md` | Rechazar |
+  | `review_missing` | Una revisora no escribió su revisión | `review-missing.md` | Rechazar |
+  | `review_malformed` / `refute_malformed` | La revisión de … / El Refutador no sigue el formato | qué primera línea se esperaba y cuál había | Rechazar |
+  | `stage_timeout` | Un agente no terminó a tiempo | `stage-timeout.md` | Rechazar |
+
+  Si el motivo no se puede determinar, la causa es `unknown` («La colonia necesita una decisión»).
+  `human.reply` dice si responder aplica (`ok`) y qué hará: cuando la causa es la configuración del
+  Filtro o la base en rojo, la Cortadora no lo arregla, así que el cuadro se reemplaza por una guía
+  («Corrige … y usa «Reintentar el Filtro»»). En el resto, tu texto se guarda como `atta feedback`
+  (`feedback-<k>.md`), el job vuelve a `build` y el conductor lo toma en su próxima vuelta
+  («Respuesta guardada: el conductor la toma en su próxima vuelta.»); el feedback no reinicia el
+  tope de rondas.
+- **Botones que actúan.** Cada uno pide **confirmación** (un texto que dice qué hará, «Cancelar» con
+  el foco al abrir y el resultado anunciado en una región `aria-live`) y el servidor exige
+  `{"confirm": true}`:
+  - **Rechazar el job**: `needs-human → rejected`, como `atta advance <job> rejected`. Cierra el job; no
+    tiene vuelta atrás desde el tablero (para relanzarlo, `atta reopen <issue>`).
+  - **Reintentar el Filtro**: solo cuando el Filtro se detuvo por configuración o por una base en
+    rojo. Mueve el job a `gate` (como `atta advance <job> gate`) sin gastar ronda; **no corre los checks
+    dentro de la petición**: «El Filtro vuelve a correr en la próxima vuelta del conductor». Con el
+    conductor detenido o en pausa, el mensaje dice qué correr (`atta work`, `atta next <job>`).
+  - **Reintentar la entrega**: solo cuando un handoff escaló y `atta handoff <job>` puede retomarlo (la
+    aprobación sigue vigente y nada cambió desde el Filtro). Corre `atta handoff <job>` **en un
+    subproceso en segundo plano**, con tope de 10 min, y responde `202`; el panel muestra «La entrega
+    está en marcha…» y después el resultado («Última entrega: …»). Se eligió el subproceso porque la
+    entrega toca git y GitHub y puede tardar: no cabe en una petición HTTP, y el tablero no puede
+    «marcar» el job para que el conductor lo reintente (el conductor ya retoma esa entrega solo
+    cuando corre). Si el tablero no conoce el proyecto, responde `409` con el comando para correr a
+    mano.
+  - Un botón que no aplica no se ofrece; el de la entrega aparece inactivo y con el motivo. Si el job
+    ya no está en `needs-human` (otra persona o el conductor lo movió), el servidor responde `409` y
+    no cambia nada. Cada acción deja el evento de transición que dejaría la CLI.
+- **Responder a `needs-info`**: la pregunta es el `## Questions` de la Exploradora (`intake.md`). Tu
+  texto se publica como comentario del issue con `gh` (sin la marca de Atta: es tu respuesta). Si
+  quien opera `gh` es quien abrió el issue, `atta queue` lo cuenta como su respuesta y el conductor
+  corre `atta refresh`; si no, el comentario se publica igual y el hormiguero avisa que la
+  Exploradora espera la respuesta del autor del issue. En cualquier otra etapa no hay cuadro y el
+  servidor responde `409`. Si algo falla (por ejemplo `gh`), muestra el mensaje y puedes reintentar;
+  el texto no se pierde. El cuadro conserva lo que escribes aunque la página se actualice.
 - **Camino de hormigas**: la hormiga camina en el carril donde hay trabajo corriendo. Un job que
   espera a una persona queda en el carril de la etapa que lo escaló (`from_stage`); `awaiting-merge`,
   en la Reina.
@@ -2354,22 +2403,27 @@ Abre <http://127.0.0.1:8765/>.
 - **Tema** claro u oscuro con el botón de arriba; respeta *reducir movimiento*.
 - Se actualiza cada 5 s y se pausa cuando la pestaña no está visible.
 
-### API (lectura, y una sola escritura)
+### API (lectura y cuatro escrituras)
 
 | Ruta | Devuelve |
 |---|---|
-| `GET /api/jobs` | `{jobs, stats, conductor, …}`. Cada job: etapa (`from_stage`: la etapa de la que viene, o `null`), rondas, veredictos, tiempos, modelos, `cost_usd`, `issue_url` y `pr_url`, `stall` (el «sin avance», o ausente) y `conductor_note` (por qué el conductor lo detuvo o el último aviso del guard, o ausente); `jobs[].blocked` y `stats.blocked` son la espera por `BLOCKED-BY` por etapa (segundos), fuera de los tiempos. `conductor` es el estado del conductor (en marcha, en pausa o detenido); `stats`, las estadísticas globales |
+| `GET /api/jobs` | `{jobs, stats, conductor, …}`. Cada job: etapa (`from_stage`: la etapa de la que viene, o `null`), rondas, veredictos, tiempos, modelos, `cost_usd`, `issue_url` y `pr_url`, `human_reason` (el título de la causa), `human` (solo en `needs-human`: `cause`, `title`, `question`, `why`, `artifact`, `reply` `{ok, label}`, `actions` `[{id, label, confirm, available, reason?}]` y `handoff_run`), `gate_failure` (`{kind, reason}` o `null`), `stall` (el «sin avance», o ausente) y `conductor_note` (por qué el conductor lo detuvo o el último aviso del guard, o ausente); `jobs[].blocked` y `stats.blocked` son la espera por `BLOCKED-BY` por etapa (segundos), fuera de los tiempos. `conductor` es el estado del conductor (en marcha, en pausa o detenido); `stats`, las estadísticas globales |
 | `GET /api/jobs/<id>/files` | Artefactos `.md` del job con su primera línea y su `## Summary` |
 | `GET /api/jobs/<id>/file?path=<ruta>` | Contenido de un artefacto `.md` del job, como texto plano |
-| `POST /api/jobs/<id>/reply` | La única escritura: `{"text": "..."}` con el header `X-Atta-Token`; responde `{"ok": true, ...}` o `{"error": "..."}` en español (`400` cuerpo inválido, `403` token u origen, `404` job, `409` etapa o un job sin la URL de su issue, `413`, `415`, `502` si falla `gh` o el issue que ve `gh` no es el del job) |
+| `POST /api/jobs/<id>/reject` · `/retry-gate` · `/retry-handoff` | Los botones de un job en `needs-human`: `{"confirm": true}` con el header `X-Atta-Token`; `200` (rechazo, reintento del Filtro) o `202` (entrega en segundo plano) con `{"ok": true, "message": ...}`; `400` sin confirmación, `409` si el job ya no está en `needs-human` o la acción no aplica; los demás códigos como `/reply` |
+| `POST /api/jobs/<id>/reply` | Responder: `{"text": "..."}` con el header `X-Atta-Token`; responde `{"ok": true, ...}` o `{"error": "..."}` en español (`400` cuerpo inválido, `403` token u origen, `404` job, `409` etapa o un job sin la URL de su issue, `413`, `415`, `502` si falla `gh` o el issue que ve `gh` no es el del job) |
 
 ### Seguridad del dashboard
 
 - Escucha solo en `127.0.0.1` por defecto. Con `--host 0.0.0.0` avisa: «escucha fuera de esta
   máquina; el tablero no tiene autenticación.»
-- El hormiguero ya no es estrictamente de solo lectura: tiene **exactamente una** acción de escritura,
-  responder a un job que espera a una persona (`POST /api/jobs/<id>/reply`). Cualquier otro método
-  de escritura o ruta responde `405`. Esa acción se protege así:
+- El hormiguero ya no es estrictamente de solo lectura: tiene **exactamente cuatro** acciones de
+  escritura sobre un job que espera a una persona: responder (`POST /api/jobs/<id>/reply`) y los tres
+  botones (`/reject`, `/retry-gate`, `/retry-handoff`). Cualquier otro método de escritura o ruta
+  responde `405`. Las cuatro comparten **los mismos controles** (una sola función en el servidor),
+  y los botones además exigen `{"confirm": true}`, releen la etapa bajo el candado del job
+  (`expect_from`) y nunca ejecutan nada que venga del cuerpo: `retry-handoff` lanza un subproceso
+  con argumentos fijos (el id ya validado, sin shell). Los controles:
   - solo con el servidor en loopback y con el `Host` validado (con `--host 0.0.0.0` no responde);
   - un token aleatorio generado al arrancar, que solo lleva el `index.html` que sirve el propio
     servidor (nunca una respuesta de `/api` ni el log), comparado en tiempo constante;
@@ -2670,6 +2724,23 @@ del repo (formateador sin `--check`): cámbialo en `atta/checks.json`.
 
 Corrige `atta/checks.json` (o `sgconfig.yml` y sus reglas) en el checkout principal: `atta next`
 detecta que cambió desde la falla y vuelve a correr el Filtro solo, sin gastar ronda.
+
+### El panel «te necesita» no muestra la causa o un botón no aparece
+
+- **«La colonia necesita una decisión» (`unknown`)**: el hormiguero no encontró un artefacto escrito
+  desde que el job entró en la etapa que lo escaló (por ejemplo, el job se movió a mano con
+  `atta advance <job> needs-human`). Abre el detalle del job y decide con `atta feedback`.
+- **Falta «Reintentar el Filtro»**: solo se ofrece cuando el Filtro se detuvo por configuración o
+  por una base en rojo (`gate_failure` en `GET /api/jobs`). Si las rondas se acabaron, responde o
+  rechaza.
+- **«Reintentar la entrega» sale inactivo**: el motivo está al lado (por ejemplo, el worktree cambió
+  desde el Filtro o no hay una aprobación archivada); corre `atta handoff <job>` a mano para ver el
+  mismo error completo.
+- **Un botón responde `409`**: el job ya no estaba en `needs-human` (lo movió el conductor u otra
+  persona). Recarga la página.
+- **El panel muestra una pregunta de una vuelta anterior**: no debería; solo cuentan los
+  artefactos escritos desde la entrada a la etapa que escaló. Si pasa, revisa la fecha de los
+  archivos del job (`ls -l atta/jobs/<job>`), que el reloj no esté desfasado.
 
 ### Comenté en el issue o en el PR de un job en `needs-human` y no pasó nada
 

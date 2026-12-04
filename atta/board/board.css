@@ -214,6 +214,23 @@ details.grp > ul { padding: 0 var(--space-2) var(--space-2); }
 .reply-box textarea::placeholder { color: var(--tinta-suave); opacity: 1; }
 .reply-box textarea:disabled { opacity: .7; }
 .reply-row { display: flex; gap: var(--space-2) var(--space-4); align-items: center; flex-wrap: wrap; }
+/* T7 (S9): panel «te necesita» de needs-human: cabecera, lo que pide, por qué, detalle y acciones. */
+.need-box { border-left: 4px solid var(--culona); }
+.need-h { font: var(--text-titulo-2); color: var(--culona); }
+.need-why { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9rem; overflow: auto; }
+.reply-l { font: var(--text-pequeno); color: var(--tinta); }
+.reply-guide { border: 1px dashed var(--tinta-suave); border-radius: var(--radius-md); padding: var(--space-2) var(--space-4); }
+.act-box { display: flex; flex-direction: column; gap: var(--space-2); }
+.act-row { display: flex; gap: var(--space-2) var(--space-4); flex-wrap: wrap; align-items: flex-start; }
+.act-item { display: flex; flex-direction: column; gap: var(--space-1); max-width: 22rem; }
+.act-confirm { display: flex; flex-direction: column; gap: var(--space-2); border: 1px solid var(--culona); border-radius: var(--radius-md); padding: var(--space-2) var(--space-4); }
+.act-confirm p { margin: 0; overflow-wrap: anywhere; }
+.act-msg { font: var(--text-pequeno); overflow-wrap: anywhere; }
+.act-msg:empty { display: none; }
+.act-msg:focus { outline: none; }
+.act-msg.err { color: var(--culona); }
+.act-msg.ok { color: var(--hoja); border: 1px solid var(--hoja); border-radius: var(--radius-md); padding: var(--space-2) var(--space-4); }
+.act-run:empty { display: none; }
 .reply-msg { font: var(--text-pequeno); overflow-wrap: anywhere; }
 .reply-msg:empty { display: none; }
 .reply-msg:focus { outline: none; }

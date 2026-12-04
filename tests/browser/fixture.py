@@ -52,6 +52,38 @@ def build(scratch):
         "**negrita** `<b>codigo</b>`\n\n```\n<script>window.__pwn=4</script>\n```\n")
     clone("36-cifrar-tokens-de-sesion", 53, "politica-reintentos",
           "Revisar la política de reintentos del conductor", "needs-human")
+
+    # T7 (S9): needs-human jobs, one per cause the panel checks. Their events say which stage sent
+    # them to a person; the artifacts are written now, after that entry, so they count.
+    def human(issue, slug, title, origin, files, **upd):
+        d = clone(G, issue, slug, title, "needs-human", **upd)
+        lines = [{"ts": iso(now - datetime.timedelta(minutes=20)), "job": d.name, "from": "x",
+                  "to": origin},
+                 {"ts": iso(now - datetime.timedelta(minutes=3)), "job": d.name, "from": origin,
+                  "to": "needs-human"}]
+        (d / "events.jsonl").write_text("\n".join(json.dumps(e) for e in lines) + "\n")
+        for rel, text in files.items():
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            (d / rel).write_text(text, encoding="utf-8")
+        return d
+
+    human(61, "merge-fallo", "Fusionar la exportación a PDF", "merging", {
+        "merge.md": "MERGE: FAIL\n\n## Summary\n\nEl merge falló: hay conflicto en "
+                    "export/pdf.py y la rama quedó atrás de develop.\n",
+        "decision-1.md": "APPROVE\n\n## Summary\n\nTodo en orden.\n"}, pr=61,
+          pr_url="https://github.com/colonia/tienda/pull/61")
+    human(62, "rondas-agotadas", "Validar el tamaño de los adjuntos", "gate", {
+        "round-3/checks.md": "GATE: FAIL\nCOMMIT: 9f3c1aa\nKIND: code\n\n## Summary\n\n"
+                             "Fallan 2 tests: test_adjuntos_grandes y test_adjuntos_vacios.\n"},
+          gate_rounds=3, total_rounds=3, max_total_rounds=6)
+    human(63, "filtro-config", "Agregar el filtro por fechas", "gate", {
+        "round-1/checks.md": "GATE: FAIL\nCOMMIT: 4d2e7b0\nKIND: config\n\n## Summary\n\n"
+                             "El check «tests» no existe en checks.json.\n"},
+          gate_failure={"kind": "config", "reason": "El check «tests» no existe en checks.json."})
+    human(64, "rechazar-esto", "Migrar el esquema de sesiones", "approve", {
+        "decision.md": "ESCALATE\n\n## Summary\n\nLa Reina lo deja en tus manos: hay una "
+                       "migración.\n\n## Why\n\n- migrations/004.sql altera la tabla sesiones.\n"
+                       "\n## Question\n\n¿Aplicamos la migración en producción esta semana?\n"})
     (dst / ".work").mkdir(exist_ok=True)
     (scratch / "gh.json").write_text(json.dumps({"user": "ana", "issues": {}}))
     return dst

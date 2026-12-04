@@ -138,6 +138,8 @@ class BoardBrowserTest(unittest.TestCase):
                 raise RuntimeError("Chrome did not expose its debugging port")
             node_env = dict(os.environ, ATTA_URL=f"http://127.0.0.1:{sport}/",
                             ATTA_CDP_PORT=str(cport), ATTA_JOBS=str(jobs), ATTA_SERVER_PID=str(srv.pid))
+            if os.environ.get("ATTA_SHOTS"):  # optional: panel screenshots, outside the repo
+                node_env["ATTA_SHOTS"] = os.environ["ATTA_SHOTS"]
             out = subprocess.run([NODE, str(HERE / "browser" / "checks.mjs")], env=node_env,
                                  capture_output=True, text=True, timeout=150)
             line = next((l for l in out.stdout.splitlines() if l.startswith("RESULT:")), None)
