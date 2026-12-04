@@ -411,6 +411,32 @@ mantiene un `atta work` por proyecto registrado y el hormiguero unificado en
 <http://127.0.0.1:8765/> (`atta-board --machine`). Verifícalo con `atta watch status`. El detalle está
 en la sección 7.6.
 
+**Con varios proyectos**, `atta watch install` se corre una sola vez; en cada proyecto nuevo basta
+`atta init`:
+
+```bash
+cd ~/repos/mi-app && atta init && atta watch install   # el primero de la máquina
+cd ~/repos/mi-api && atta init                         # los siguientes: solo init
+cd ~/repos/mi-web && atta init
+atta watch list                                        # mi-app, mi-api, mi-web
+```
+
+No hace falta reiniciar nada: el supervisor relee `watch.json` en cada vuelta (cada 60 s por
+defecto), arranca el `atta work` del proyecto nuevo y el hormiguero lo muestra con su nombre (el de la
+carpeta; cámbialo con `atta watch add --name X`). Un proyecto que ya tenía Atta de una versión
+anterior se registra con `atta watch add` dentro de él (o con `atta init` otra vez: sin `--force` no
+sobrescribe tus archivos). Para sacarlo de la máquina, `atta watch remove <nombre>`.
+
+Lo que `atta init` no resuelve por ti en cada proyecto: llenar `atta/checks.json` con los checks
+reales (sin checks el Filtro siempre falla) y tener `gh` y Claude Code autenticados con tu usuario.
+
+**macOS y `~/Documents`.** Un servicio de fondo puede necesitar permiso para leer proyectos dentro de
+`~/Documents`, `~/Desktop` o `~/Downloads` (privacidad de macOS). Si `atta watch status` muestra un
+proyecto en `falla` o `falta` y `logs/work-<nombre>.log` dice «Operation not permitted», da «Acceso
+total al disco» al Python que corre el servicio (Ajustes del Sistema → Privacidad y seguridad) o
+mueve los proyectos fuera de esas carpetas (por ejemplo, a `~/repos`). Sin verificar aún en una
+instalación real.
+
 **Después de actualizar, reinicia lo que estaba corriendo.** `atta work` y `atta-board` cargan el
 código al arrancar: siguen con la versión anterior hasta que los detengas y los vuelvas a lanzar. Con
 el servicio instalado, reinstálalo con `atta watch install` (reescribe la definición y la recarga; el
