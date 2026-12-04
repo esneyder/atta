@@ -148,7 +148,8 @@ class RunParallelTests(unittest.TestCase):
         expected = run_discover(self.dir)
         res = run_runner(self.dir, "-j", "2")
         self.assertEqual(res.returncode, expected.returncode, res.stdout + res.stderr)
-        self.assertNotEqual(res.returncode, 0)
+        if sys.version_info >= (3, 12):  # before 3.12 unittest exits 0 when no tests ran
+            self.assertNotEqual(res.returncode, 0)
         self.assertIn("NO TESTS RAN", res.stdout + res.stderr)
 
     def test_jobs_must_be_positive(self):
