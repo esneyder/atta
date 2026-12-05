@@ -19,6 +19,12 @@ Serves the static view in `atta/board/` and a JSON API built from `job.json`,
     POST /api/jobs/<id>/retry-gate          {"confirm": true} + header X-Atta-Token
     POST /api/jobs/<id>/retry-handoff       {"confirm": true} + header X-Atta-Token
 
+    atta-board --machine: the same routes for every project of the machine registry
+    (watch.json). /api/jobs adds "project" to each job and a top-level "projects" list
+    [{name, path, ok, error, conductor}] (no top-level "conductor"); every job route takes
+    `?project=<name>` (missing or unknown -> 404). In single-project mode that parameter is
+    refused with 404.
+
 Those four are the only writes. `reject`, `retry-gate` and `retry-handoff` are the buttons of a
 needs-human job (T7, S9): reject (needs-human -> rejected), retry-gate (needs-human -> gate when
 the Filtro stopped on configuration or a red base; the conductor runs it) and retry-handoff
@@ -62,7 +68,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
-from . import branches, feedback, github, machine, project, stall, voice, work
+from . import branches, feedback, github, machine, project, registry, stall, voice, work
 from .ids import InvalidId, sanitize_id
 from .lock import LockTimeout
 from .store import JobStore, StoreError
@@ -962,6 +968,63 @@ def jobs_payload(root: Path, now: datetime, config_file: str | Path | None = Non
     }
 
 
+class _Unhealthy(Exception):
+    """A registered project that cannot be shown; the message is the user-facing reason."""
+
+
+def machine_payload(now: datetime) -> dict:
+    """The unified board's /api/jobs: every project of watch.json, re-read on each call so a
+    project added or removed shows up without a restart. Each job carries its "project"; a
+    project that cannot be read is listed with ok=false and an error, and never hides the rest."""
+    warnings: list[str] = []
+    try:
+        entries = registry.load()["projects"]
+    except registry.RegistryError as exc:
+        entries = []
+        warnings.append(str(exc))
+    jobs: list[dict] = []
+    projects: list[dict] = []
+    for entry in entries:
+        name, root = entry["name"], Path(entry["path"])
+        item = {"name": name, "path": str(root), "ok": True, "error": None, "conductor": None}
+        projects.append(item)
+        try:
+            if not root.is_dir():
+                raise _Unhealthy("La carpeta del proyecto no existe.")
+            if not (root / project.PROJECT_SUBDIR).is_dir():
+                raise _Unhealthy("La carpeta no es un proyecto de Atta: falta atta/.")
+            cfg_file = project.config_path(root)
+            if cfg_file.exists():
+                try:
+                    ok_cfg = isinstance(json.loads(cfg_file.read_text(encoding="utf-8-sig")), dict)
+                except (OSError, ValueError):
+                    ok_cfg = False
+                if not ok_cfg:
+                    raise _Unhealthy("atta/config.json no es JSON válido.")
+            payload = jobs_payload(project.jobs_dir(root), now, project.config_path(root))
+        except Exception as exc:  # one broken project must never break the others
+            detail = (exc.args[0] if isinstance(exc, _Unhealthy)
+                      else f"No pude leer el proyecto ({type(exc).__name__}).")
+            item.update(ok=False, error=detail)
+            continue
+        # Each project has its own integration branch, round limit and figures; the UI picks
+        # them by the job's "project" (there is no single answer for the whole machine).
+        item.update(conductor=payload["conductor"], stats=payload["stats"],
+                    integration_branch=payload["integration_branch"],
+                    max_rounds=payload["max_rounds"])
+        for job in payload["jobs"]:
+            job["project"] = name
+            jobs.append(job)
+        warnings.extend(f"[{name}] {w}" for w in payload["warnings"])
+    return {
+        "generated": to_iso(now),
+        "jobs": jobs,
+        "stats": stats(jobs),
+        "projects": projects,
+        "warnings": warnings,
+    }
+
+
 def files_payload(job_dir: Path) -> dict:
     files, warnings = [], []
     for rel in list_artifacts(job_dir, warnings):
@@ -1034,7 +1097,8 @@ def _gh_error(exc: Exception) -> str:
     return f"No pude hablar con GitHub: {detail}"
 
 
-def reply_to_job(jobs: JobStore, jid: str, text: str) -> tuple[int, object]:
+def reply_to_job(jobs: JobStore, jid: str, text: str, *,
+                 cwd: Path | None = None) -> tuple[int, object]:
     """Act on a person's answer by the job's stage, read now. (200, payload) or (status, message).
 
     needs-human: the same steps as `atta feedback` (feedback.write_next under the job lock, then
@@ -1048,7 +1112,7 @@ def reply_to_job(jobs: JobStore, jid: str, text: str) -> tuple[int, object]:
     if stage == "needs-human":
         return _reply_needs_human(jobs, jid, text)
     if stage == "needs-info":
-        return _reply_needs_info(jobs, jid, text)
+        return _reply_needs_info(jobs, jid, text, cwd)
     return 409, (f"El job no espera una respuesta tuya (etapa {stage}): solo needs-human "
                  "y needs-info.")
 
@@ -1065,7 +1129,8 @@ def _reply_needs_human(jobs: JobStore, jid: str, text: str) -> tuple[int, object
     return 200, {"ok": True, "file": path.name, "stage": new["stage"]}
 
 
-def _reply_needs_info(jobs: JobStore, jid: str, text: str) -> tuple[int, object]:
+def _reply_needs_info(jobs: JobStore, jid: str, text: str,
+                      cwd: Path | None = None) -> tuple[int, object]:
     job = jobs.load(jid)
     number = _int(job.get("issue"))
     if number is None or number < 1:
@@ -1076,14 +1141,16 @@ def _reply_needs_info(jobs: JobStore, jid: str, text: str) -> tuple[int, object]
         # URL there is no way to check the comment lands on the right repository.
         return 409, ("El job no tiene la URL de su issue: responde directamente en GitHub y "
                      "luego corre atta refresh.")
+    # Machine mode: gh runs in the project's own checkout, so it picks that project's repository.
+    kw = {} if cwd is None else {"cwd": cwd}
     try:
-        operator = github.operator()
-        data = github.view_issue(number)
+        operator = github.operator(**kw)
+        data = github.view_issue(number, **kw)
         # gh resolves the repository from the server's directory: never post to another one.
         if data.get("url") != expected_url:
             return 502, "El issue de GitHub que ve gh no es el del job: no publiqué nada."
         author = github.login_of(data.get("author"))
-        github.comment("issue", number, text)
+        github.comment("issue", number, text, **kw)
     except github.GhError as exc:
         return 502, _gh_error(exc)
     if author and operator and author.lower() == operator.lower():
@@ -1213,7 +1280,9 @@ class BoardHandler(BaseHTTPRequestHandler):
     host_names = LOOPBACK_NAMES
     token = ""
     project_root: Path | None = None
+    scope: tuple | None = None   # set per write request by _checked_post
     handoff_runner: Callable = staticmethod(run_handoff)
+    machine = False   # --machine: serve every project of the registry
 
     def log_message(self, format, *args):  # noqa: A002 - stdlib signature
         if not self.quiet:
@@ -1325,6 +1394,28 @@ class BoardHandler(BaseHTTPRequestHandler):
             return False
         return hmac.compare_digest(values[0].encode("utf-8"), self.token.encode("utf-8"))
 
+    def _scope(self, query: str):
+        """(project root, jobs dir, config file) the request is about, or None.
+
+        Single-project mode: the server's own project, and a `project` parameter is refused
+        (never silently act on another project). Machine mode: the registry project named by
+        `?project=`, looked up now; missing, repeated or unknown is None."""
+        values = parse_qs(query, keep_blank_values=True).get("project")
+        if not self.machine:
+            return None if values is not None else (self.project_root, self.jobs_dir,
+                                                    self.config_file)
+        if values is None or len(values) != 1:
+            return None
+        try:
+            entries = registry.load()["projects"]
+        except registry.RegistryError:
+            return None
+        for entry in entries:
+            if entry["name"] == values[0]:
+                root = Path(entry["path"])
+                return root, project.jobs_dir(root), project.config_path(root)
+        return None
+
     def _checked_post(self, jid: str, denied: str):
         """The guards every write shares (reply and the three buttons): loopback listener, Host,
         exact same-origin Origin, token, JSON content type, bounded body, an existing job.
@@ -1352,10 +1443,16 @@ class BoardHandler(BaseHTTPRequestHandler):
         if length > MAX_REPLY_BYTES:
             self._refuse_reply(413, "La respuesta es demasiado larga (máximo 64 KiB).")
             return None
-        job_dir = _job_dir(self.jobs_dir, jid)
+        scope = self._scope(urlsplit(self.path).query)
+        if scope is None:
+            self._refuse_reply(404, "No existe ese proyecto." if self.machine
+                               else "No existe ese job.")
+            return None
+        job_dir = _job_dir(scope[1], jid)
         if job_dir is None:
             self._refuse_reply(404, "No existe ese job.")
             return None
+        self.scope = scope
         return job_dir, self.rfile.read(length)
 
     def _reply(self, jid: str) -> None:
@@ -1368,7 +1465,9 @@ class BoardHandler(BaseHTTPRequestHandler):
         if isinstance(text, tuple):
             self._error(400, text[0])
             return
-        status, payload = reply_to_job(JobStore(self.jobs_dir), job_dir.name, text)
+        root, jobs_dir, _ = self.scope
+        status, payload = reply_to_job(JobStore(jobs_dir), job_dir.name, text,
+                                       cwd=root if self.machine else None)
         if status == 200:
             self._json(200, payload)
         else:
@@ -1387,8 +1486,9 @@ class BoardHandler(BaseHTTPRequestHandler):
         if not isinstance(data, dict) or data.get("confirm") is not True:
             self._error(400, "Falta la confirmación: el cuerpo debe ser {\"confirm\": true}.")
             return
-        status, payload = act_on_job(JobStore(self.jobs_dir), self.jobs_dir, job_dir.name,
-                                     action, project_root=self.project_root,
+        root, jobs_dir, _ = self.scope
+        status, payload = act_on_job(JobStore(jobs_dir), jobs_dir, job_dir.name,
+                                     action, project_root=root,
                                      runner=self.handoff_runner)
         if isinstance(payload, dict):
             self._json(status, payload)
@@ -1404,7 +1504,10 @@ class BoardHandler(BaseHTTPRequestHandler):
         if raw in ("/", "/index.html"):
             self._static("index.html", inject_token=True)
         elif raw == "/api/jobs":
-            self._json(200, jobs_payload(self.jobs_dir, self.now(), self.config_file))
+            if self.machine:
+                self._json(200, machine_payload(self.now()))
+            else:
+                self._json(200, jobs_payload(self.jobs_dir, self.now(), self.config_file))
         elif raw.startswith("/api/"):
             self._api(raw, parts.query)
         elif raw.startswith("/") and raw[1:] in self.static:
@@ -1426,9 +1529,11 @@ class BoardHandler(BaseHTTPRequestHandler):
 
     def _api(self, raw: str, query: str) -> None:
         match = _ROUTE_FILES.match(raw) or _ROUTE_FILE.match(raw)
-        job_dir = _job_dir(self.jobs_dir, match.group(1)) if match else None
+        scope = self._scope(query) if match else None
+        job_dir = _job_dir(scope[1], match.group(1)) if scope else None
         if job_dir is None:
-            self._error(404, "No existe ese job.")
+            self._error(404, "No existe ese proyecto." if match and scope is None and self.machine
+                        else "No existe ese job.")
             return
         if raw.endswith("/files"):
             self._json(200, files_payload(job_dir))
@@ -1463,11 +1568,13 @@ def make_server(jobs_dir: str | Path = DEFAULT_JOBS_DIR, host: str = DEFAULT_HOS
                 quiet: bool = False, static_dir: str | Path = STATIC_DIR,
                 request_timeout: float = REQUEST_TIMEOUT_S,
                 config_file: str | Path | None = None,
-                project_root: str | Path | None = None) -> ThreadingHTTPServer:
+                project_root: str | Path | None = None,
+                machine: bool = False) -> ThreadingHTTPServer:
     handler = type("Handler", (BoardHandler,), {
         "jobs_dir": Path(jobs_dir),
         "config_file": Path(config_file) if config_file else None,
         "project_root": Path(project_root) if project_root else None,
+        "machine": machine,
         "static": static_files(Path(static_dir)),
         "now": staticmethod(now or utcnow),
         "quiet": quiet,
@@ -1495,8 +1602,12 @@ def build_parser():
                              "la carpeta actual o la carpeta actual)")
     parser.add_argument("--jobs-dir",
                         help="carpeta de jobs (por defecto atta/jobs del proyecto)")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT,
-                        help=f"puerto (por defecto {DEFAULT_PORT})")
+    parser.add_argument("--machine", action="store_true",
+                        help="el hormiguero de la máquina: todos los proyectos de watch.json, cada "
+                             "job con su proyecto (no se combina con --project ni --jobs-dir)")
+    parser.add_argument("--port", type=int, default=None,
+                        help=f"puerto (por defecto {DEFAULT_PORT}; con --machine, el board_port "
+                             "de watch.json)")
     parser.add_argument("--host", default=DEFAULT_HOST,
                         help=f"interfaz (por defecto {DEFAULT_HOST}, solo esta máquina)")
     parser.add_argument("--quiet", action="store_true", help="no registrar cada petición")
@@ -1521,14 +1632,32 @@ def main(argv: list[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
-    try:
-        jobs_dir, config_file = resolve_paths(args)
-    except project.ProjectError as exc:
-        print(str(exc), file=sys.stderr)
+    if args.machine and (args.project or args.jobs_dir):
+        print("--machine no se combina con --project ni --jobs-dir: sirve todos los proyectos "
+              "de watch.json.", file=sys.stderr)
         return 2
+    if args.machine:
+        try:
+            if args.port is None:
+                args.port = registry.load()["board_port"]
+        except registry.RegistryError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        make = lambda: make_server(DEFAULT_JOBS_DIR, args.host, args.port,  # noqa: E731
+                                   quiet=args.quiet, machine=True)
+    else:
+        if args.port is None:
+            args.port = DEFAULT_PORT
+        try:
+            jobs_dir, config_file = resolve_paths(args)
+            root = project_root_of(args)
+        except project.ProjectError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        make = lambda: make_server(jobs_dir, args.host, args.port,  # noqa: E731
+                                   quiet=args.quiet, config_file=config_file, project_root=root)
     try:
-        server = make_server(jobs_dir, args.host, args.port, quiet=args.quiet,
-                             config_file=config_file, project_root=project_root_of(args))
+        server = make()
     except OSError as exc:
         print(f"El hormiguero no pudo abrir {args.host}:{args.port}: {exc}", file=sys.stderr)
         return 1

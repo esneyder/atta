@@ -94,6 +94,7 @@ LOG_FILE = "work.log"
 STATUS_FILE = "status.json"
 HOLDER_FILE = "holder.json"
 PAUSE_FILE = "paused"
+STOP_FILE = "stop"  # a request to stop gracefully, portable (no signals): see `atta work --stop`
 GUARD_KEEP = 5                      # guard warnings kept per job in status.json
 MIN_INTERVAL_S = 10
 DEFAULT_INTERVAL_S = 60
@@ -750,6 +751,13 @@ def cmd_work(args, cfg, jobs) -> int:
                 pass
             print("Conductor reanudado.")
         return OK
+    if args.stop:
+        if not _lock_held(work):
+            print("No hay un conductor corriendo en este checkout; no hice nada.")
+            return OK
+        _write_stop_request(work)
+        print("Pedí al conductor que se detenga: termina los agentes en curso y sale.")
+        return OK
     if args.status:
         return _print_status(work)
     if not math.isfinite(args.interval) or args.interval < MIN_INTERVAL_S:
@@ -765,6 +773,29 @@ def cmd_work(args, cfg, jobs) -> int:
         return REFUSED
 
 
+def _write_stop_request(work: Path) -> None:
+    """Never creates folders: a checkout moved or deleted under its conductor must not reappear
+    (the conductor that holds the lock always has its `.work` folder)."""
+    if work.is_dir():
+        (work / STOP_FILE).write_text("", encoding="utf-8")
+
+
+def _clear_stop_request(work: Path) -> None:
+    try:
+        (work / STOP_FILE).unlink()
+    except OSError:
+        pass
+
+
+def _watch_stop_file(work: Path, conductor, done: threading.Event) -> None:
+    """Same effect as the first signal: a stop file makes the conductor finish what runs and exit.
+    A thread polls it so the wait loops need no change (they already poll `signalled`)."""
+    while not done.wait(0.2):
+        if (work / STOP_FILE).exists():
+            conductor.signalled = True
+            return
+
+
 def _serve(args, jobs, work) -> int:
     _reset_closing()  # a new serve is a new lifecycle (tests run several in one process)
     started = to_iso(utcnow())
@@ -776,6 +807,10 @@ def _serve(args, jobs, work) -> int:
                                      # a SIGKILLed predecessor may have left it stuck
                                      "pass_active": False})
     conductor = Conductor(args.root, jobs)
+    _clear_stop_request(work)  # a request left by a dead conductor must not stop this one
+    watching_done = threading.Event()
+    threading.Thread(target=_watch_stop_file, args=(work, conductor, watching_done),
+                     daemon=True).start()
     old = []
     if threading.current_thread() is threading.main_thread():
         def _signal(signum, frame):
@@ -784,9 +819,12 @@ def _serve(args, jobs, work) -> int:
             if conductor.signalled:
                 raise KeyboardInterrupt
             conductor.signalled = True
-        for name in ("SIGINT", "SIGTERM"):  # Windows has no SIGTERM: Ctrl+C is caught around
-            sig = getattr(signal, name, None)  # the wait loops there as a KeyboardInterrupt
-            if sig is not None and (name == "SIGINT" or os.name != "nt"):
+        # Windows has no SIGTERM: Ctrl+C is caught around the wait loops there as a
+        # KeyboardInterrupt, and Ctrl+Break (how `atta watch run` stops a conductor it started)
+        # arrives as SIGBREAK, whose default handler would end the process mid-agent.
+        for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+            sig = getattr(signal, name, None)
+            if sig is not None and not (name == "SIGTERM" and os.name == "nt"):
                 try:
                     old.append((sig, signal.signal(sig, _signal)))
                 except (ValueError, OSError):
@@ -810,6 +848,8 @@ def _serve(args, jobs, work) -> int:
     except KeyboardInterrupt:  # a second signal (or Ctrl+C while idle on Windows)
         pass
     finally:
+        watching_done.set()
+        _clear_stop_request(work)
         kill_inflight()  # spine children no longer get the terminal's SIGINT (own session)
         for sig, previous in old:
             try:
@@ -834,6 +874,7 @@ def register(subparsers) -> None:
                     "de /atta run, sin LLM orquestador. Un conductor por checkout (lock en "
                     "atta/jobs/.work/). Ctrl+C o SIGTERM lo detienen tras los agentes en "
                     "curso y a los pasos de la espina (una segunda señal sale ya y los termina). "
+                    "`atta work --stop` lo detiene igual, sin señales (espera a los agentes en curso). "
                     "Antes de detenerlo, conviene `atta work --pause`. "
                     "Un job detenido no se reintenta hasta que cambie de etapa o reinicies el "
                     "conductor. No limita el costo: suma al job lo que reporta cada corrida. "
@@ -846,6 +887,9 @@ def register(subparsers) -> None:
     mode = w.add_mutually_exclusive_group()
     mode.add_argument("--pause", action="store_true", help="pausa el conductor (marca en disco)")
     mode.add_argument("--resume", action="store_true", help="quita la pausa")
+    mode.add_argument("--stop", action="store_true",
+                      help="pide al conductor que se detenga: termina los agentes en curso y sale "
+                           "(archivo atta/jobs/.work/stop; funciona igual en todos los sistemas)")
     mode.add_argument("--status", action="store_true",
                       help="muestra si corre, si está en pausa y el resumen de la última vuelta")
     w.set_defaults(func=cmd_work)

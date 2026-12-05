@@ -169,5 +169,70 @@ class BoardBrowserTest(unittest.TestCase):
                 self.assertTrue(r["ok"], json.dumps(r.get("detail"), ensure_ascii=False))
 
 
+@unittest.skipIf(SKIP, SKIP or "")
+class BoardMachineBrowserTest(unittest.TestCase):
+    """`python -m atta.spine.board --machine` over two registered projects with the same jobs."""
+    results = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(prefix="atta-browser-machine-")
+        cls.procs = []
+        try:
+            scratch = Path(cls.tmp.name)
+            dirs = {}
+            # «all» is a valid project name: it must not be mistaken for the «Todos» filter.
+            for name in ("alfa", "beta", "all"):
+                dirs[name] = fixture.build(scratch / name / "atta")   # <project>/atta/jobs
+            (scratch / "beta" / "atta" / "config.json").write_text(
+                json.dumps({"integration_branch": "trunk", "max_rounds": 5}), encoding="utf-8")
+            home = scratch / "home"
+            home.mkdir()
+            (home / "watch.json").write_text(json.dumps({"projects": [
+                {"path": str(scratch / n), "name": n} for n in ("alfa", "beta", "all")]}), encoding="utf-8")
+            sport, cport = free_port(), free_port()
+            env = dict(os.environ, ATTA_HOME=str(home),
+                       ATTA_GH=str(REPO / "tests/fakegh/fakegh.py"),
+                       FAKEGH_STATE=str(scratch / "alfa" / "atta" / "gh.json"))
+            cls.err = open(scratch / "board.err", "w", encoding="utf-8")
+            srv = subprocess.Popen(
+                [sys.executable, "-m", "atta.spine.board", "--machine", "--port", str(sport),
+                 "--quiet"], cwd=str(REPO), env=env, stdout=subprocess.DEVNULL, stderr=cls.err)
+            cls.procs.append(srv)
+            args = [CHROME, "--headless=new", f"--remote-debugging-port={cport}",
+                    f"--user-data-dir={scratch / 'chrome'}", "--no-first-run",
+                    "--no-default-browser-check", "--disable-gpu", "about:blank"]
+            if hasattr(os, "geteuid") and os.geteuid() == 0:
+                args.insert(1, "--no-sandbox")
+            cls.procs.append(subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            if not wait_http(f"http://127.0.0.1:{sport}/api/jobs", proc=srv):
+                raise RuntimeError(f"machine board did not start (exit {srv.poll()}): "
+                                   + _tail(scratch / "board.err"))
+            if not wait_http(f"http://127.0.0.1:{cport}/json/version"):
+                raise RuntimeError("Chrome did not expose its debugging port")
+            node_env = dict(os.environ, ATTA_URL=f"http://127.0.0.1:{sport}/",
+                            ATTA_CDP_PORT=str(cport), ATTA_JOBS=str(dirs["alfa"]),
+                            ATTA_SERVER_PID=str(srv.pid), ATTA_MACHINE="1",
+                            ATTA_JOBS_ALFA=str(dirs["alfa"]), ATTA_JOBS_BETA=str(dirs["beta"]))
+            out = subprocess.run([NODE, str(HERE / "browser" / "checks.mjs")], env=node_env,
+                                 capture_output=True, text=True, timeout=150)
+            line = next((l for l in out.stdout.splitlines() if l.startswith("RESULT:")), None)
+            if line is None:
+                raise RuntimeError(f"no result from node (rc={out.returncode}): {out.stdout[-500:]} {out.stderr[-500:]}")
+            cls.results = json.loads(line[len("RESULT:"):])
+        except BaseException:
+            cls.tearDownClass()
+            raise
+
+    tearDownClass = classmethod(BoardBrowserTest.tearDownClass.__func__)
+
+    def test_machine_browser_checks(self):
+        self.assertTrue(self.results, "no browser checks ran")
+        self.assertGreaterEqual(len(self.results), 12)
+        for r in self.results:
+            with self.subTest(check=r["name"]):
+                self.assertTrue(r["ok"], json.dumps(r.get("detail"), ensure_ascii=False))
+
+
 if __name__ == "__main__":
     unittest.main()

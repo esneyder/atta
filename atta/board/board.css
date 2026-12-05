@@ -341,3 +341,8 @@ table.models td.n, table.models th.n { text-align: right; padding-right: 0; font
   * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   .loader svg { transform: translateX(43px); }
 }
+
+/* modo máquina: etiqueta de proyecto y una línea de conductor por proyecto */
+.chip.proj { font-family: var(--font-mono, inherit); max-width: 16ch; overflow: hidden; text-overflow: ellipsis; }
+.strip .cline { flex-basis: 100%; }
+#projects[role="group"] .btn[aria-pressed="true"] { background: var(--tinta); border-color: var(--tinta); color: var(--fondo); font-weight: 700; }
