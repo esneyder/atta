@@ -57,15 +57,18 @@ def command() -> list[str]:
     return [exe]
 
 
-def run(args: list[str], *, input: str | None = None) -> str:
-    """Run `gh <args>` and return stdout; GhError on any failure."""
+def run(args: list[str], *, input: str | None = None, cwd=None) -> str:
+    """Run `gh <args>` and return stdout; GhError on any failure. `cwd` is the directory gh runs
+    in (gh picks the repository from it); None keeps the caller's directory."""
     argv = [*command(), *[str(a) for a in args]]
     label = " ".join(str(a) for a in args[:2])
+    if cwd is not None and not os.path.isdir(cwd):
+        raise GhError(f"La carpeta del proyecto no existe: {cwd}.")
     try:
         proc = subprocess.run(argv, input=input, capture_output=True, text=True,
                               encoding="utf-8", errors="replace",
                               stdin=None if input is not None else subprocess.DEVNULL,
-                              timeout=GH_TIMEOUT_S)
+                              timeout=GH_TIMEOUT_S, cwd=None if cwd is None else str(cwd))
     except FileNotFoundError:
         raise GhError(f"No se encontró gh ({argv[0]}). Instálalo desde https://cli.github.com "
                       "y corre `gh auth login`.") from None
@@ -90,8 +93,8 @@ def run_json(args: list[str], **kw):
 
 # ---------------------------------------------------------------- reads
 
-def operator() -> str:
-    login = run(["api", "user", "--jq", ".login"]).strip()
+def operator(*, cwd=None) -> str:
+    login = run(["api", "user", "--jq", ".login"], cwd=cwd).strip()
     if not login:
         raise GhError("gh api user no devolvió el usuario; corre `gh auth login`.")
     return login
@@ -105,8 +108,8 @@ def list_issues(label: str, limit: int = 100) -> list[dict]:
     return rows
 
 
-def view_issue(number: int) -> dict:
-    data = run_json(["issue", "view", str(int(number)), "--json", ISSUE_FIELDS])
+def view_issue(number: int, *, cwd=None) -> dict:
+    data = run_json(["issue", "view", str(int(number)), "--json", ISSUE_FIELDS], cwd=cwd)
     if not isinstance(data, dict):
         raise GhError("gh issue view no devolvió un objeto.")
     return data
@@ -180,10 +183,10 @@ def sign(role: str, text: str) -> str:
     return f"{MARKER}\n{text.strip()}\n\n— {name} · Atta\n"
 
 
-def comment(kind: str, number: int, body: str) -> None:
+def comment(kind: str, number: int, body: str, *, cwd=None) -> None:
     if kind not in ("issue", "pr"):
         raise GhError(f"Destino de comentario desconocido: {kind}.")
-    run([kind, "comment", str(int(number)), "--body-file", "-"], input=body)
+    run([kind, "comment", str(int(number)), "--body-file", "-"], input=body, cwd=cwd)
 
 
 def close_issue(number: int) -> None:
