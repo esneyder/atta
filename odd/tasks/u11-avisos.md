@@ -26,7 +26,7 @@ Backlog U11 de `docs/PLAN.md` §6.8. Rama: `feat/u11-avisos`, desde `develop` (y
 | ID | Specs | Tarea | Ruta | Estado | Commit |
 |---|---|---|---|---|---|
 | T1 | S1-S7 | `atta/spine/notify.py`: qué jobs esperan, estado de avisos sin duplicados, canales sistema y webhook; configuración en `watch.json` y comandos para configurarla y probarla; llamada desde el supervisor y desde `atta work` sin supervisor; tests y docs. Risk: item 2 (la URL del webhook es un secreto y hay datos que salen de la máquina) → verify | writer (context backstop) | hecho; 2 rondas de verify + corrección de B3 (ver L4) | d723926 |
-| T2 | S1-S7 | Integración, suite (2317 OK), PLAN | inline | hecho; PR pendiente de decisión del usuario | 0ec0c21 |
+| T2 | S1-S7 | Integración, suite (2317 OK), PLAN | inline | hecho; mergeado en el PR #91 | 0ec0c21 |
 
 ## Log
 

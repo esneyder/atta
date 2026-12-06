@@ -30,7 +30,7 @@ Rama: `feat/f2-colonia` (apilada sobre `docs/readme-guia`, PR #3). Base de dise�
 | T4 | S7 | `atta next` + `save-artifact` + skill `/atta` | hecho (44 tests; falta conectar en cli.py) | ver commit feat(next) |
 | T5 | S8 | `atta guard` + verify independiente + corrección | hecho (55 tests) | 99ba890 |
 | T6 | S5, S6 | Agentes de la colonia (plantillas) + mapeo de tiers | hecho (checker OK; unittest al integrar T1) | ver commit feat(templates) |
-| T7 | S9 | Sandbox `esneyder/atta-sandbox` + corrida de punta a punta | pendiente | — |
+| T7 | S9 | Sandbox `esneyder/atta-sandbox` + corrida de punta a punta | hecho (corridas en el sandbox; F2 cerrada en el PR #9) | — |
 | T10 | S12, S5 | `atta models` (tiers + overrides por rol en `atta/config.json`; reescribe `.claude/agents/`; `atta next` usa la misma resolución) | hecho (561 tests) | f16e806 |
 | T11 | S3, S9 | Cierre del ciclo en GitHub: comentarios por rol en el issue (decisión de intake, PR abierto, merge), cerrar el issue tras el merge a `develop` (GitHub no lo cierra con «Closes» fuera de la rama por defecto), quitar la label `atta`, borrar la rama remota `atta/<id>` | hecho (588 tests) | ver commit feat(flow): close |
 | T12 | S9, S10 | Telemetría: `events.jsonl` con `model` y `tier` de cada etapa hecha por un agente (hoy vacío → costo «-») | hecho (588 tests) | ver commit feat(flow): close |

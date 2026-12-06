@@ -17,7 +17,7 @@ Backlog U4 de `docs/PLAN.md` §6.8, con el modelo de la skill de Kerni (Louise/L
 | T1 | S1, S2, S4 | Espina: leer `Depende de #n`, cola y `atta start` respetan bloqueadores sin gastar cupo. Risk: item 3 (cambia qué arranca la cola, que usan `atta work` y `/atta run`) → verify | hecho (L5); verify PASS (L6) | fc80835, cdfe399 |
 | T2 | S5 | `atta queue --plan`: tandas y esperas. Risk: none previsto (comando nuevo, solo lectura) | hecho (L5); verify: 1 bloqueante corregido (L6, L7) | fc80835, cdfe399 |
 | T3 | S1, S2, S3 | Skill `atta-ticket` con modo plan en atta-skills + copia instalada; README §5.6 | hecho (L5) | atta-skills d3e2f33; atta cf022bd |
-| T4 | S1-S5 | PLAN §6.8 (U4), suite completa, verificación, PRs | hecho salvo PRs (L7); publicar lo decide el usuario | este commit |
+| T4 | S1-S5 | PLAN §6.8 (U4), suite completa, verificación, PRs | hecho; mergeado en el PR #79 | este commit |
 
 ## Log
 

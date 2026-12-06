@@ -24,7 +24,7 @@ Reporte del usuario tras una sesión en atta-video (L1). Rama: `feat/hallazgos-a
 | T4 | S5, S8 | needs-human por comentario del operador (issue o PR) después de la escalada. Risk: item 2 (quién puede reanudar un job) → verify | hecho; verify con 1 bloqueante corregido | 0d1520d, ec4c19d |
 | T5 | S7 | Skill `atta-ticket`: «Decisiones tomadas» y notas con archivos concretos (atta-skills + copia instalada) | hecho | atta-skills f83e352 |
 | T7 | S9, S8 | Hormiguero: panel «te necesita» por causa (13 causas), acciones con botón (rechazar, reintentar Filtro, reintentar entrega) con confirmación. Risk: item 2 (nuevas escrituras desde el tablero) → verify | hecho; verify con 3 bloqueantes corregidos | 7c08be0 y siguiente |
-| T6 | S1-S9 | Integración, PLAN §6.8, suite, PRs | hecho salvo PR (L5) | este commit |
+| T6 | S1-S9 | Integración, PLAN §6.8, suite, PRs | hecho; mergeado en el PR #84 | este commit |
 
 ## Log
 
