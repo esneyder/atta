@@ -706,7 +706,7 @@ la Cortadora ya corrió, ya hubo una ronda de build o `atta next` ya lo aprobó:
 jobs que llegan casi juntos no construyen a la vez) nunca se frena; la marca sigue hasta que el job
 termina (si escala a `needs-human` desde `build` sigue bloqueando a los demás, y `merged` o `rejected`
 los libera). Un job que espera por `BLOCKED-BY` a otro que lo espera por archivos no lo frena: el
-segundo avanza. El tablero (`/api/jobs`) trae `waiting` `{reason, blockers}` en el job retenido. Se configura con `scope.overlap`.
+segundo avanza. El tablero (`/api/jobs`) trae `waiting` `{reason, blockers}` en el job retenido y el hormiguero lo muestra («⏳ espera a #60: …» en la tarjeta y la fila, «Espera: …» en el detalle). Se configura con `scope.overlap`.
 
 **Reanudar** es correr otra vez `/atta run`: todo el estado vive en la espina, no en la conversación.
 

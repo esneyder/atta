@@ -56,6 +56,7 @@ select { min-height: 36px; font: var(--text-pequeno); background: var(--fondo); 
    tinta encima; el aviso del guard es más callado: borde discontinuo --linea y tinta-suave. */
 .cnote { margin: 0; font: var(--text-pequeno); padding: 2px var(--space-2); border-radius: var(--radius-sm); overflow-wrap: anywhere; width: fit-content; max-width: 100%; }
 .cnote-stop { color: var(--tinta); border: 1px solid var(--tinta-suave); border-left: 4px solid var(--chicamocha); }
+.cnote-wait { color: var(--tinta-suave); border: 1px solid var(--linea); }
 .cnote-guard { color: var(--tinta-suave); border: 1px dashed var(--linea); }
 
 /* encabezado */

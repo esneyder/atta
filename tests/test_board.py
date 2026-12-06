@@ -1020,6 +1020,29 @@ class ConductorNoteTests(ServerMixin, TempDirMixin, unittest.TestCase):
         self.assertNotIn("--culona", "".join(rules))
 
 
+class WaitingViewTests(unittest.TestCase):
+    """C3 (S6, M2): the view shows `waiting.reason` (card, row and detail) as plain text."""
+
+    def setUp(self):
+        self.js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
+        self.css = (BOARD_DIR / "board.css").read_text(encoding="utf-8")
+
+    def test_view_renders_waiting_in_row_card_and_detail(self):
+        self.assertIn("function waitingNote(", self.js)
+        self.assertIn("j.waiting", self.js)
+        self.assertIn("cnote-wait", self.js)
+        self.assertEqual(self.js.count("waitingNote(j"), 4)  # the definition, row, card and detail
+        self.assertIn("Espera: ", self.js)
+
+    def test_waiting_text_goes_through_text_nodes_and_css_has_its_rule(self):
+        body = self.js[self.js.index("function waitingNote("):]
+        body = body[:body.index("\n  }\n")]
+        self.assertNotIn("innerHTML", body)
+        rules = re.findall(r"\.cnote-wait[^{]*\{[^}]*\}", self.css)
+        self.assertTrue(rules)
+        self.assertNotIn("--culona", "".join(rules))
+
+
 class IssueUrlAndReadOnlyTests(ServerMixin, unittest.TestCase):
     @classmethod
     def setUpClass(cls):

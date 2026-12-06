@@ -261,6 +261,13 @@
         title: n.at ? String(n.at) : null }, compact ? (stopped ? "⏸ Detenido por el conductor" : "ⓘ El guard negó un comando") : text);
   }
 
+  // C3: un job que espera a otro (BLOCKED-BY o archivos compartidos) dice por qué y a quién (solo texto).
+  function waitingNote(j, compact) {
+    const w = j.waiting;
+    if (!w || typeof w.reason !== "string" || !w.reason) return null;
+    return h("p", { class: "cnote cnote-wait", role: "note" }, compact ? "⏳ " + clip(w.reason, 90) : "Espera: " + w.reason);
+  }
+
   function humanReason(j) {
     if (j.stage === "awaiting-merge") {
       return "La Reina aprobó el PR" + (j.pr ? " #" + j.pr : "") + " (riesgo " + risk(j.risk) +
@@ -298,6 +305,7 @@
       h("span", { class: "r-t" }, j.title),
       h("span", { class: "r-m" }, projChip(j), badge(j, true), stallChip(j), draftChip(j), h("span", null, metaLine(j, true))),
       why ? h("span", { class: "r-why" }, why) : null,
+      waitingNote(j, true),
       conductorNote(j, true));
   }
   function group(title, jobs, alert) {
@@ -350,6 +358,7 @@
       h("span", { class: "c-title" }, j.title),
       h("span", { class: "c-meta" }, metaLine(j, false)),
       h("span", { class: "c-state" }, projChip(j), badge(j, true), stallChip(j), draftChip(j)),
+      waitingNote(j, true),
       conductorNote(j, true));
   }
 
@@ -583,6 +592,8 @@
     const top = h("div", { class: "d-top" });
     const note = conductorNote(j, false);
     if (note) top.appendChild(note);
+    const waiting = waitingNote(j, false);
+    if (waiting) top.appendChild(waiting);
     if (j.stall) top.appendChild(h("div", { class: "need soft" }, h("p", null, h("b", null, "⚠ " + j.stall.message))));
     if (j.stage === "awaiting-merge") {
       top.appendChild(h("div", { class: "need merge" },
