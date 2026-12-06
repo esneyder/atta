@@ -201,7 +201,7 @@ Tres reglas fijas de las plantillas, salidas de la auditoría de `atta-video` (S
   proyecto ya inicializado llegan con `atta init --check` y `atta init --force`.
 - **Cortadora y el guard:** no nombra `.claude/`, `atta/config.json` ni `atta/checks.json` en un comando de
   shell (la configuración se lee con Read) y nunca le pasa código a `python`/`python3` por heredoc: escribe el
-  script con Write en la carpeta temporal del sistema (`$TMPDIR`, `%TEMP%` en Windows; nunca `/tmp`, que en macOS no lo es y el guard lo niega) y ejecuta ese archivo. Así no pierde intentos con el
+  script con Write en la carpeta temporal del sistema (`$TMPDIR`, `%TEMP%` en Windows; nunca `/tmp`, que en macOS no lo es y el guard lo niega; primero imprime `$TMPDIR` y usa la ruta absoluta, porque Write no expande variables) y ejecuta ese archivo. Así no pierde intentos con el
   guard. `check_templates.py` fija ambas reglas; un proyecto ya inicializado recibe la plantilla nueva con
   `atta init --check` y `atta init --force`.
 
