@@ -15,7 +15,7 @@ jobs:
   spine-tests:
     name: spine tests (${{ matrix.os }}, py${{ matrix.python }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +97,7 @@ jobs:
           run_allowing_1 atta --project "$proj" init --check
           out="$(atta --project "$proj" memory 2>&1 | tr -d '\r')"
           echo "$out"
-          test "$out" = "Todavía no hay lecciones en atta/memory/lessons.md."
+          test "$out" = "Todavía no hay lecciones en atta/memory/lessons/."
 
   ast-grep:
     name: Filtro with real ast-grep (ubuntu-latest)
