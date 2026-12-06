@@ -63,6 +63,24 @@ class TableTests(unittest.TestCase):
 
 
 class AdvanceTests(MachineTestBase):
+    def test_handoff_retake_counts_nothing(self):
+        self.walk("spec", "build", "gate", "review", "approve", "needs-human")
+        job = self.go("awaiting-merge")
+        self.assertEqual((job["total_rounds"], job.get("human_rounds", 0)), (0, 0))
+        self.assertNotIn("escalated_from", job)
+
+    def test_human_rounds_first_leave_the_automatic_cap_whole(self):
+        self.walk("spec", "build", "needs-human", "build", "needs-human", "build", "gate")
+        job = self.walk("build", "gate", "build", "gate")
+        self.assertEqual((job["total_rounds"], job["human_rounds"], job["gate_rounds"]), (4, 2, 2))
+        self.assertRefused("build", "Tope global alcanzado en 12-exportar-csv: 2 de 2 rondas. "
+                           "Desde gate solo se puede ir a needs-human.")
+
+    def test_escalated_from_names_the_stage_and_leaves_on_reject(self):
+        job = self.walk("spec", "build", "gate", "review", "needs-human")
+        self.assertEqual(job["escalated_from"], "review")
+        self.assertNotIn("escalated_from", self.go("rejected"))
+
     def test_legal_path_to_merged(self):
         job = self.walk("spec", "spec-review", "build", "gate", "review", "approve",
                         "merging", "merged")

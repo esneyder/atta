@@ -125,8 +125,9 @@ intake → route → worktree → spec → [spec-review] → build → gate → 
 
 - `spec-review` solo en riesgo medio y alto.
 - Hasta `max_rounds` vueltas `build → gate → review`, con un tope global `max_total_rounds` que ni el
-  feedback humano reinicia.
-- Contadores separados en `job.json`: `review_rounds`, `gate_rounds`, `sync_attempts`.
+  feedback humano reinicia. Las respuestas humanas desde `needs-human` abren rondas propias
+  (`human_rounds`, también en `total_rounds`) que no gastan ese tope.
+- Contadores separados en `job.json`: `review_rounds`, `gate_rounds`, `sync_attempts`, `human_rounds`.
 - El estado vive en archivos (`atta/jobs/<id>/`), así que cualquier job se puede reanudar.
 - El builder conserva su sesión entre rondas (una sesión persistente por job).
 

@@ -593,7 +593,7 @@
     top.appendChild(h("div", { class: "reply-slot", id: "reply-slot", "data-slot": "reply" }));
     const humanRounds = typeof c.human_rounds === "number" ? c.human_rounds : 0;
     const autoRounds = typeof c.total_rounds === "number" ? Math.max(c.total_rounds - humanRounds, 0) : null;
-    if (j.stage === "needs-human" && typeof c.max_total_rounds === "number" && autoRounds !== null) {
+    if (j.stage === "needs-human" && j.human_round === true && typeof c.max_total_rounds === "number" && autoRounds !== null) {
       top.appendChild(h("p", { class: "meta" }, "Tu respuesta abre una ronda propia que no gasta el tope (" +
         "van " + humanRounds + " tuyas; la colonia usó " + autoRounds + " de " + c.max_total_rounds + " rondas)."));
     }

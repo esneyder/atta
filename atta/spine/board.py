@@ -400,6 +400,7 @@ HANDOFF_TIMEOUT_S = 600
 
 _REPLY_BUILD = ("Tu respuesta se guarda como feedback y el job vuelve a la Cortadora (build); "
                 "abre una ronda propia que no gasta el tope de rondas.")
+_REPLY_BUILD_PLAIN = "Tu respuesta se guarda como feedback y el job vuelve a la Cortadora (build)."
 _REPLY_SPEC = ("Tu respuesta se guarda como feedback y el job sigue a la Cortadora (build) con el "
                "spec tal como está: si quieres cambiarlo, edita spec.md antes.")
 _REPLY_DELIVERY = ("Tu respuesta vuelve a la Cortadora (build) como feedback y el flujo repite "
@@ -537,8 +538,13 @@ def build_human(jid: str, job_dir: Path, raw: dict, events: list[dict],
     kind = _str(failure.get("kind"))
     reject = _action(jid, "reject")
 
-    def done(cause, title, question, *, why=None, artifact=None, reply=_REPLY_BUILD,
+    # the answer opens a round of its own only when machine.human_round says so
+    opens_round = machine.human_round({"stage": "needs-human", **raw}, "build")
+
+    def done(cause, title, question, *, why=None, artifact=None, reply=None,
              reply_ok=True, actions=(), short=None):
+        if reply is None:
+            reply = _REPLY_BUILD if opens_round else _REPLY_BUILD_PLAIN
         out = {"cause": cause, "title": title,
                "question": _quote(question) or title, "why": _quote(why),
                "artifact": artifact, "reply": {"ok": reply_ok, "label": reply},
@@ -794,6 +800,8 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
                                                    "sync_attempts", "total_rounds",
                                                    "max_total_rounds")}
                     | {"human_rounds": machine.human_rounds(raw)},
+        "escalated_from": _str(raw.get(machine.ESCALATED_FROM)),
+        "human_round": machine.human_round({"stage": "needs-human", **raw}, "build"),
         "round": rounds[-1]["n"] if rounds else 0,
         "rounds": rounds,
         "latest": rounds[-1] if rounds else None,

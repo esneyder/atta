@@ -731,7 +731,7 @@ class StalledBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
         self.assertEqual(list(j), [
             "id", "issue", "title", "pr", "pr_url", "issue_url", "branch", "stage", "stage_since",
             "from_stage", "started", "ended", "column", "state", "risk", "surfaces", "intake_decision", "decision",
-            "human_reason", "human", "gate_failure", "counters", "round", "rounds", "latest", "durations", "blocked",
+            "human_reason", "human", "gate_failure", "counters", "escalated_from", "human_round", "round", "rounds", "latest", "durations", "blocked",
             "elapsed_s", "cost_usd", "tier", "models", "warnings"])
 
     def test_board_is_read_only_when_stalled(self):

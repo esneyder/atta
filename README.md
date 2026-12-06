@@ -249,7 +249,8 @@ Cada vuelta `build → gate → review` es una ronda. Hay dos límites:
   `total_rounds`. Esas rondas **no gastan** `max_total_rounds`: siempre puedes mandar otra. `atta status`
   las muestra aparte en la columna RONDAS (`3/6+2`: 3 de 6 de la colonia y 2 tuyas), y el hormiguero,
   en el detalle del job. Si el job escaló antes de la primera build (por ejemplo, la Vigía), tu
-  respuesta no abre ronda.
+  respuesta no abre ronda. Desde la ronda humana en adelante la Cortadora corre con el modelo T3
+  (regla de la ronda ≥ 2).
 
 **Refutador.** Un `CHANGES` no abre ronda por sí solo. Si cuando están todas las revisiones de la
 ronda algún `CHANGES` trae hallazgos `blocker` o `major`, el Refutador (de solo lectura) los
@@ -1177,7 +1178,7 @@ checks por riesgo y riesgo solo corren con `--kind checks`. Sale `0` si pasa, `1
 
 #### `status [job]`
 
-Tabla de jobs (o de uno): `JOB`, `ISSUE`, `ETAPA`, `RONDAS` (usadas / tope), `COSTO` (`-` si no hay
+Tabla de jobs (o de uno): `JOB`, `ISSUE`, `ETAPA`, `RONDAS` (`auto/tope+humanas`: rondas de la colonia sobre el tope, más las que abrieron tus respuestas, p. ej. `3/6+2`), `COSTO` (`-` si no hay
 precio) y `TIEMPO`. Sin jobs: «No hay jobs.». Debajo avisa («Aviso: <job> empezó sobre una base en
 rojo …») de cada job en curso que empezó sobre una base en rojo (H3) y, antes de esos avisos,
 «Aviso: <job>: sin avance hace … (límite …): retómalo con /atta run o atta work» de cada job sin
@@ -2386,7 +2387,9 @@ muestran el dashboard y el PR.
 | `branch`, `worktree` | `atta/<id>` y su carpeta de trabajo (ruta absoluta, la guarda `atta worktree`) |
 | `stage`, `stage_since` | Etapa actual y desde cuándo |
 | `review_rounds`, `gate_rounds`, `sync_attempts` | Contadores por motivo |
-| `total_rounds`, `max_total_rounds` | Rondas usadas y tope global (copiado al crear el job) |
+| `total_rounds`, `max_total_rounds` | Rondas de build usadas (incluye las humanas) y tope global (copiado al crear el job); el tope solo cuenta `total_rounds − human_rounds` |
+| `human_rounds` | Rondas abiertas por una respuesta humana desde `needs-human` (ausente = 0) |
+| `escalated_from` | Etapa desde la que el job escaló a `needs-human`; solo existe mientras espera (ausente = `build`) |
 | `intake` | `decision`, `risk`, `surfaces` |
 | `agents` | Plan del router: reviewers, lentes, tier, Vigía |
 | `started`, `ended` | Inicio y fin (UTC) |
@@ -2549,8 +2552,9 @@ de más:
   Filtro o la base en rojo, la Cortadora no lo arregla, así que el cuadro se reemplaza por una guía
   («Corrige … y usa «Reintentar el Filtro»»). En el resto, tu texto se guarda como `atta feedback`
   (`feedback-<k>.md`), el job vuelve a `build` y el conductor lo toma en su próxima vuelta
-  («Respuesta guardada: el conductor la toma en su próxima vuelta.»); el feedback no reinicia el
-  tope de rondas.
+  («Respuesta guardada: el conductor la toma en su próxima vuelta.»); si el job ya
+  había pasado por la Cortadora, tu respuesta abre una ronda propia que no gasta el tope de rondas
+  (el cuadro solo lo dice en ese caso).
 - **Botones que actúan.** Cada uno pide **confirmación** (un texto que dice qué hará, «Cancelar» con
   el foco al abrir y el resultado anunciado en una región `aria-live`) y el servidor exige
   `{"confirm": true}`:
