@@ -87,7 +87,8 @@ AGENTS = {
                    "never name `.claude/`, `atta/config.json` or `atta/checks.json` in a shell command",
                    "read them with the Read tool",
                    "never pass code to `python` or `python3` through a heredoc",
-                   "system temp folder"),
+                   "system temp folder",
+                   "`$TMPDIR` (`%TEMP%` on Windows), never `/tmp`"),
         "artifact": ("Summary", "Changes", "Tests", "Acceptance", "Risks", "Blocked"),
     },
     "atta-jardinera-code": {

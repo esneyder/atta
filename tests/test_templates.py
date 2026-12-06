@@ -236,6 +236,13 @@ class StructuredContractTests(TempDirMixin, unittest.TestCase):
         self._pinned("atta-cortadora", "never pass code to `python` or `python3` through a heredoc")
         self._pinned("atta-cortadora", "system temp folder")
 
+    def test_cortadora_temp_folder_is_tmpdir_not_slash_tmp(self):
+        # Sandbox #90: the Cortadora wrote /tmp/atta90_mutate.py and the guard denied it. On
+        # macOS the system temp folder is $TMPDIR (/var/folders/...), not /tmp.
+        self._pinned("atta-cortadora", "`$TMPDIR` (`%TEMP%` on Windows), never `/tmp`")
+        text = (TEMPLATES / "agents" / "atta-cortadora.md").read_text(encoding="utf-8")
+        self.assertNotIn("python3 /tmp/", text)
+
     def test_review_checklist_stays_within_the_item_cap(self):
         text = (TEMPLATES / "agents" / "atta-jardinera-code.md").read_text(encoding="utf-8")
         self.assertLessEqual(len(re.findall(r"^\d+\. ", text.split("## Core checklist")[1]
