@@ -26,14 +26,15 @@ Spanish; relay them as they are.
   issue, removing the `atta` label and deleting the `atta/<job>` branch after a merge are done
   by `atta merge`; never do them yourself.
 - `atta merge <job>` is safe to re-run. If a job is left in `merging` (the merge was cut
-  halfway), `atta next` prints `atta merge <job>` again: run it. It asks GitHub and finishes the
+  halfway), `atta next` prints `atta merge <job>` again: run it (exit `3` means another session holds the
+  base-branch lock: retry on the next pass). It asks GitHub and finishes the
   merge, resumes it or hands the job to a human; on a `merged` job it does nothing.
 - Never merge a pull request yourself, in any form. Who merges is decided by the spine from
   `delivery.auto_merge_up_to`: when the job's risk is above it, `atta next` prints
   `atta handoff <job>` instead of `atta merge <job>`; run it exactly like any other `run`.
   `atta next` may also print `atta handoff <job>` for a job in `needs-human` (a handoff that
   escalated and can be retaken): run it the same way. If it exits `2`, report its message and
-  leave the job for the human. Lines starting with «Aviso:» are warnings, not failures.
+  leave the job for the human; if it exits `3` (lock busy), retry on the next pass. Lines starting with «Aviso:» are warnings, not failures.
 - `awaiting-merge` is a normal stage, not an error: the PR is ready and a person reviews and
   merges it. For such a job `atta next` prints `atta merge <job>`: run it once per `/atta run`
   pass. If it prints «El PR #M sigue esperando tu revisión.» (exit `0`), the job is waiting for
@@ -135,9 +136,13 @@ Resuming is the same command: run `/atta run` again. All state lives in the spin
   element is one argument; quote them for the shell). If `then` is present, run each of its
   commands in order after `argv`: they are part of the same step (for example the
   Exploradora's acceptance comment followed by `atta advance <job> spec`), never optional. Exit codes: `0` ok; `1` is a negative verdict the spine has
-  recorded (for example `atta gate` when the Filtro fails), so keep going; `2` or anything
-  else means refused or broken: read stderr, stop this job, do not run the remaining `then`
-  commands and report it. After a successful run, call `atta next <job>` again. Lines starting
+  recorded (for example `atta gate` when the Filtro fails), so keep going; `3` means another session holds a lock
+  (`atta merge`, `atta handoff`, `atta worktree` or `atta gate` found the base-branch or the git lock
+  busy): nothing is broken and nothing needs fixing, so do not stop the job and do not run the
+  remaining `then` commands; report the «lock ocupado» message, move on to the next job and
+  retry on the next pass (`atta next` prints the same command again; a merge cut halfway stays in
+  `merging` and resumes). `2` or any other code means refused or broken: read stderr, stop this
+  job, do not run the remaining `then` commands and report it. After a successful run, call `atta next <job>` again. Lines starting
   with `Aviso:` on stderr with exit `0` (for example after `atta merge`) are warnings: report
   them and keep going.
 - `{"action": "wait", "reason": R}`: the job needs someone else (the issue author or a human).
@@ -152,8 +157,8 @@ without writing `build.md` and must write it with the Write tool: it is the one 
 missing report; if `build.md` is still missing, `atta next` escalates to a person instead of
 spawning again. After `atta model-failed`, a spawn of the same agent
 with a different `model` is a new action: run it; the same agent with the same model is not.) Prompts may end with lessons from
-`atta/memory/lessons.md`; pass them unchanged, and never edit that file: the spine harvests it
-after each merge.
+`atta/memory/lessons/` (one file per lesson); pass them unchanged, and never edit those files or `atta/journal/`: the spine harvests
+the lessons and writes the journal before each merge and commits them (`Atta-Spine: journal`) in the job's PR.
 
 ## `/atta settings [...]` and `/atta models [...]`
 

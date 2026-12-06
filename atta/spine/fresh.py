@@ -7,7 +7,11 @@ that fixes it, shared by the conductor (start of every pass) and `atta queue` (n
 
     git fetch origin  →  git merge --ff-only origin/<integration_branch>
 
-Never forced, never reset, never stashed, never another branch. Uncommitted changes do not stop
+Never forced, never reset, never stashed, never another branch. The one thing it does remove
+(M2 J2) is an UNTRACKED spine file the incoming commits add: `atta/journal/**`,
+`atta/memory/lessons/**` or the legacy `atta/memory/lessons.md`. Those are derived files (the
+J3 local copy of a journal, a legacy lessons file) and the versioned one that arrives in a PR is
+spine-owned, so the copy must not make git refuse the fast-forward. Uncommitted changes do not stop
 the attempt: git decides (S2) — a fast-forward that does not touch what the person edited
 advances and the edits survive; one that would overwrite them is refused by git and nothing
 changes. Outside a git repo or without an `origin` remote there is nothing to refresh (ok, silent).
@@ -28,7 +32,8 @@ import os
 import subprocess
 from pathlib import Path
 
-from . import baseline, gate
+from . import baseline, gate, project
+from .lock import GIT_LOCK_WAIT_S, LockTimeout, git_lock
 from .timeutil import to_iso, utcnow
 
 FRESH_FILE = "fresh.json"
@@ -65,6 +70,54 @@ def _result(ok: bool, kind: str, message: str = "", **extra) -> dict:
     return {"ok": ok, "kind": kind, "message": message, "at": to_iso(utcnow()), **extra}
 
 
+def _spine_owned(path: str) -> bool:
+    return gate.is_spine_path(path) or path.casefold() == "atta/memory/lessons.md"
+
+
+MIGRATED_SUFFIX = ".migrated"
+
+
+def clear_spine_collisions(root, remote: str) -> list[str]:
+    """Clear the UNTRACKED spine files that the fast-forward to `remote` would overwrite: files
+    the incoming commits ADD, matched by their exact path, under `atta/journal/**`,
+    `atta/memory/lessons/**` or the legacy `atta/memory/lessons.md`. Returns the paths handled.
+
+    A J3 journal copy or a lesson file is derived (the spine regenerates it), so it is deleted;
+    the legacy `lessons.md` holds lessons that may not be anywhere else, so it is renamed
+    `lessons.md.migrated` (never deleted). If the fast-forward then fails for another reason, a
+    deleted journal copy stays deleted: acceptable, `atta journal write <job>` regenerates it.
+    Tracked or modified files, a local directory sitting at an added path and anything outside
+    the spine are never touched: git decides about those."""
+    proc = _git(root, "diff", "--name-only", "-z", "--diff-filter=A", "HEAD", remote)
+    if proc is None or proc.returncode != 0:
+        return []
+    added = {p for p in proc.stdout.decode("utf-8", "replace").split("\0")
+             if p and _spine_owned(p)}
+    if not added:
+        return []
+    proc = _git(root, "--literal-pathspecs", "ls-files", "--others", "-z", "--", *sorted(added))
+    if proc is None or proc.returncode != 0:
+        return []
+    done = []
+    for rel in (p for p in proc.stdout.decode("utf-8", "replace").split("\0") if p):
+        if rel not in added:  # a file inside a local directory at an added path: not ours
+            continue
+        path = Path(root) / rel
+        try:
+            if rel.casefold() == "atta/memory/lessons.md":
+                target, n = path.with_name(path.name + MIGRATED_SUFFIX), 1
+                while target.exists():
+                    n += 1
+                    target = path.with_name(f"{path.name}{MIGRATED_SUFFIX}-{n}")
+                os.replace(path, target)
+            else:
+                path.unlink()
+            done.append(rel)
+        except OSError:
+            pass  # git will refuse and name it
+    return done
+
+
 def _fix_hint(branch: str) -> str:
     return f"git fetch origin && git merge --ff-only origin/{branch}"
 
@@ -92,15 +145,18 @@ def _branch(root) -> str:
     return _out(proc) if proc is not None and proc.returncode == 0 else ""
 
 
-def refresh_main(root, cfg) -> dict:
+def refresh_main(root, cfg, jobs_dir=None) -> dict:
     """`_refresh` plus the HEAD and branch at record time (`at_head`, `at_branch`): a record
     only speaks for the checkout state it was made in."""
-    result = _refresh(root, cfg)
+    try:
+        result = _refresh(root, cfg, jobs_dir)
+    except LockTimeout as exc:  # another session holds the git lock: report, never raise
+        result = _result(False, "failed", f"No pude poner al día el checkout principal: {exc}")
     result["at_head"], result["at_branch"] = _head(root), _branch(root)
     return result
 
 
-def _refresh(root, cfg) -> dict:
+def _refresh(root, cfg, jobs_dir=None) -> dict:
     """Fetch and fast-forward the main checkout; the result dict (`ok`, `kind`, `message`, and
     `from`/`to` when it moved). Network only through `baseline.fetch_origin`."""
     branch = cfg["integration_branch"]
@@ -111,7 +167,7 @@ def _refresh(root, cfg) -> dict:
     problem = gate.main_branch_problem(Path(root), branch)
     if problem:
         return _result(False, "branch", problem)
-    why = baseline.fetch_origin(root)
+    why = baseline.fetch_origin(root, jobs_dir=jobs_dir)
     if why:
         return _result(False, "fetch", (
             f"No pude traer origin ({why}); no sé si el checkout principal ({branch}) está al "
@@ -123,7 +179,10 @@ def _refresh(root, cfg) -> dict:
     if head == target:
         return _result(True, "same")
     if _is_ancestor(root, head, target):
-        proc = _git(root, "merge", "--ff-only", "--no-autostash", "--quiet", remote)
+        with git_lock(jobs_dir if jobs_dir is not None else project.jobs_dir(root),
+                      timeout=GIT_LOCK_WAIT_S):  # C7: one git command on the main checkout
+            clear_spine_collisions(root, remote)
+            proc = _git(root, "merge", "--ff-only", "--no-autostash", "--quiet", remote)
         if proc is not None and proc.returncode == 0:
             now = _head(root)
             return _result(True, "updated", (

@@ -298,7 +298,8 @@ class RedBaseFlow(BaselineBase):
             "jobs nuevos sobre ella; los que ya están en curso siguen. Deja develop en verde y "
             "corre `atta baseline --refresh` (o espera un commit nuevo).\n"))
         self.assertEqual(self.job_ids(), [])
-        self.assertEqual(sorted(p.name for p in self.jobs_dir.glob("*")),
+        # `.locks` (C7) holds only the git lock file, never job data
+        self.assertEqual(sorted(p.name for p in self.jobs_dir.glob("*") if p.name != ".locks"),
                          [n for n in before if n != ".baseline"] + [".baseline"])
 
     def test_enforce_does_not_stop_jobs_already_in_progress(self):

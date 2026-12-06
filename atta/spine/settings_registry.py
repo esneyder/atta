@@ -94,6 +94,11 @@ SETTINGS = (
            "issue tiene la label de labels.bug y los tests que el job agrega o cambia pasan "
            "también en la base (o no hay tests).",
            default="off", choices=config.BUGFIX_RED_MODES),
+    _entry("journal_comment", "bool",
+           "Si, al llegar un job a needs-human o rejected, Atta publica su bitácora (título y "
+           "resumen citado del issue, nunca logs) como un comentario marcado en el issue, una vez "
+           "por episodio y actualizable (sí) o no comenta (no). La copia en atta/journal/ se "
+           "escribe siempre.", default=True),
     _entry("guard.deny_commands", "list",
            "Comandos de despliegue que el guard bloquea (reemplaza la lista de fábrica).",
            default=list(DEFAULT_DENY_COMMANDS)),

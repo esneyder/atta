@@ -42,7 +42,7 @@ from pathlib import Path
 
 from . import gate, project
 from .events import append_event, read_events
-from .lock import LockTimeout, job_lock
+from .lock import BUSY_EXIT, GIT_LOCK_WAIT_S, LockBusy, LockTimeout, git_lock, job_lock
 from .store import _replace
 from .timeutil import to_iso, utcnow
 
@@ -114,15 +114,25 @@ def clear(root, sha: str, *, jobs_dir=None) -> bool:
 
 # ---------------------------------------------------------------- git helpers
 
-def fetch_origin(root) -> str | None:
+def _git_locked(root, jobs_dir=None):
+    """C7: the short repo-wide lock around one git command on the main checkout."""
+    return git_lock(jobs_dir if jobs_dir is not None else project.jobs_dir(root),
+                    timeout=GIT_LOCK_WAIT_S)
+
+
+def fetch_origin(root, jobs_dir=None) -> str | None:
     """Best-effort `git fetch origin` (FETCH_TIMEOUT_S); None on success, else why it failed.
     Fetches: `atta baseline --refresh`, `atta queue` and the conductor pass (through
     `fresh.refresh_main`); `atta start` and `atta next` use the local ref."""
     try:
-        proc = subprocess.run(["git", "-C", str(root), "fetch", "-q", "origin"],
-                              capture_output=True, stdin=subprocess.DEVNULL,
-                              timeout=FETCH_TIMEOUT_S,
-                              env=dict(gate._git_env(), LC_ALL="C", LANG="C"))
+        with _git_locked(root, jobs_dir):
+            proc = subprocess.run(["git", "-C", str(root), "fetch", "-q", "origin"],
+                                  capture_output=True, stdin=subprocess.DEVNULL,
+                                  timeout=FETCH_TIMEOUT_S,
+                                  env=dict(gate._git_env(), LC_ALL="C", LANG="C"))
+    except LockTimeout:
+        return (f"otra operación de git tiene el checkout principal ocupado (esperé "
+                f"{GIT_LOCK_WAIT_S:g} s)")
     except subprocess.TimeoutExpired:
         return f"pasaron {FETCH_TIMEOUT_S} s"
     except (OSError, subprocess.SubprocessError) as exc:
@@ -147,10 +157,11 @@ def resolve_sha(root, cfg: dict) -> str | None:
     return sha if proc.returncode == 0 and sha else None
 
 
-def _remove_worktree(root: Path, path: Path) -> None:
+def _remove_worktree(root: Path, path: Path, jobs_dir=None) -> None:
     try:
-        gate._git_run(root, "worktree", "remove", "--force", str(path))
-    except gate.GateError:
+        with _git_locked(root, jobs_dir):
+            gate._git_run(root, "worktree", "remove", "--force", str(path))
+    except (gate.GateError, LockTimeout):
         pass
     for attempt in range(3):
         if not path.exists():
@@ -159,8 +170,9 @@ def _remove_worktree(root: Path, path: Path) -> None:
         if path.exists() and attempt < 2:
             time.sleep(0.3)  # Windows: a process may still hold a file open
     try:
-        gate._git_run(root, "worktree", "prune")
-    except gate.GateError:
+        with _git_locked(root, jobs_dir):
+            gate._git_run(root, "worktree", "prune")
+    except (gate.GateError, LockTimeout):
         pass
 
 
@@ -178,7 +190,7 @@ def sweep_orphans(root: Path, base: Path) -> None:
             with ExitStack() as stack:
                 for d in locks:
                     stack.enter_context(job_lock(d, timeout=0))
-                _remove_worktree(root, wt)
+                _remove_worktree(root, wt, base.parent)
         except LockTimeout:
             continue  # a run on that sha is alive: not an orphan
         except OSError:
@@ -186,21 +198,22 @@ def sweep_orphans(root: Path, base: Path) -> None:
 
 
 @contextmanager
-def _clean_worktree(root: Path, base: Path, sha: str):
+def _clean_worktree(root: Path, base: Path, sha: str, jobs_dir=None):
     """A detached worktree of `sha`, removed on exit (also when the checks raise)."""
     path = base / f"wt-{sha[:12]}"
     base.mkdir(parents=True, exist_ok=True)
     if path.exists():  # an orphan of an earlier run (Windows kept a file open)
-        _remove_worktree(root, path)
-    gate._git_run(root, "worktree", "prune")
-    proc = gate._git_run(root, "worktree", "add", "--detach", str(path), sha)
+        _remove_worktree(root, path, jobs_dir)
+    with _git_locked(root, jobs_dir):
+        gate._git_run(root, "worktree", "prune")
+        proc = gate._git_run(root, "worktree", "add", "--detach", str(path), sha)
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", "replace").strip()
         raise gate.GateError(f"No pude crear el worktree temporal de {sha[:7]}: {err}")
     try:
         yield path
     finally:
-        _remove_worktree(root, path)
+        _remove_worktree(root, path, jobs_dir)
 
 
 # ---------------------------------------------------------------- running
@@ -246,12 +259,12 @@ def job_test_files(entries) -> list[str]:
 
 
 def passes_on_base(root: Path, spec: dict, base_sha: str, job_worktree: Path,
-                   files: list[str]) -> bool:
+                   files: list[str], jobs_dir=None) -> bool:
     """True when every check of `spec` passes on a temporary detached worktree of `base_sha`
     with `files` (taken from `job_worktree`) laid over it. The worktree is always removed."""
     scratch = Path(tempfile.mkdtemp(prefix="atta-bugfix-red-"))
     try:
-        with _clean_worktree(Path(root), scratch, base_sha) as wt:
+        with _clean_worktree(Path(root), scratch, base_sha, jobs_dir) as wt:
             for rel in files:
                 src = Path(job_worktree) / rel
                 if src.is_symlink() or not src.is_file():
@@ -308,7 +321,7 @@ def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) ->
             spec = gate.load_checks(root)
             start = time.monotonic()
             failure, attempts, outcome = None, 0, {}
-            with _clean_worktree(root, base, sha) as worktree:
+            with _clean_worktree(root, base, sha, base.parent) as worktree:
                 for attempts in range(1, ATTEMPTS + 1):
                     failure, outcome = _attempt(spec, worktree)
                     if failure is None:
@@ -610,7 +623,7 @@ def cmd_baseline(args, cfg, jobs) -> int:
         return 0
     jobs_dir = jobs.root
     if args.refresh:
-        problem = fetch_origin(args.root)
+        problem = fetch_origin(args.root, jobs_dir=jobs_dir)
         if problem:
             print(f"Aviso: no pude hacer fetch de origin ({problem}); uso la referencia "
                   f"origin/{cfg['integration_branch']} que ya tenía.", file=sys.stderr)
@@ -633,6 +646,9 @@ def cmd_baseline(args, cfg, jobs) -> int:
             return 2
         try:
             result = check(args.root, cfg, sha, jobs_dir=jobs_dir, refresh=True)
+        except LockBusy as exc:  # the git lock, not the baseline lock: retry later
+            print(str(exc), file=sys.stderr)
+            return BUSY_EXIT
         except LockTimeout:
             print(busy, file=sys.stderr)
             return 2

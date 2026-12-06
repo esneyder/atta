@@ -1,19 +1,35 @@
 """Memoria cultivada (F3 T4, S6; arquitectura §8 K1 y §10; PLAN §6.1 G9 y G12).
 
-The Cultivadora as deterministic code. `collect(job_dir)` reads every `round-*/review-*.md` and
+The Cultivadora as deterministic code. A person's `feedback-<k>.md` also counts: only its
+`PREVENTION: <rule>` lines (J5). `collect(job_dir)` reads every `round-*/review-*.md` and
 `round-*/refute*.md` of a job and keeps each `PREVENTION:` line of a review with findings (`CHANGES`, or a `PASS` with
 minors) that still has at least one finding the Refutador did not refute (a finding with any UPHELD line
 stands, as in next.py; a clean PASS never counts). `Lessons(root)` owns
-`<root>/atta/memory/lessons.md`: one `## <slug>` section per lesson, parsed and written
-deterministically, replaced atomically under the lock of `atta/memory/`.
+`<root>/atta/memory/lessons/<slug>.md` (M2 J2): ONE FILE PER LESSON, each a single `## <slug>`
+section, parsed and written deterministically, replaced atomically under the lock of
+`atta/memory/` (the spine's own writes into a job worktree pass `lock=False`: the worktree is
+the spine's alone and a `.lock` file there would dirty it). Every file stays within
+MAX_FILE_CHARS (800): the rule is cut to RULE_CHARS, at most MAX_CASES cases, case paths are
+saved relative to the repo (an absolute path inside the project loses its prefix) and, when a
+file is still too long, variants, paths and old cases are dropped step by step.
+
+The first versions kept every lesson in `atta/memory/lessons.md`, untracked. That legacy file is
+still read (its lessons are the base of `load()` until a lesson has a file of its own) and
+`migrate_legacy` converts it into per-lesson files (the spine does that inside the job's spine
+commit, so it reaches the base through the PR).
 
 A lesson is an evolving topic, not a log (G9): `upsert` finds the most similar existing rule
 (token Jaccard ≥ 0.6 after lowercasing, accent folding and stopword removal) and updates it —
 new case first, at most 5 cases, `Veces` counts distinct jobs, the rule text stays and a new
 phrasing is kept under `Variantes:` (newest first, at most 3) only when it is < 0.9 similar to
 every phrasing already there. Otherwise it creates a lesson. `harvest(job_id)` is collect +
-upsert for one job, idempotent through `atta/memory/.harvested` (one job id per line).
-`relevant(paths)` picks lessons for a prompt within BUDGET_CHARS (G12).
+upsert for one job and idempotent by itself: it writes only the lessons that change, and when
+folding the job's preventions changes nothing (the job already is a case of each lesson, with
+those paths) it answers `already` and writes nothing. There is no `.harvested` file any more: a
+tracked list of job ids would conflict between parallel jobs, while the lesson files themselves
+are the record (and a job that comes back from `build` with new preventions is harvested again).
+`relevant(paths, text=)` picks lessons for a prompt within BUDGET_CHARS (G12): only those that
+match by path (or by issue-title words), never filler by `Veces` (J4).
 
 Consolidation (S4, G9): the pure functions `stem`, `find_similar` and `near_duplicate_groups` decide
 what is "the same lesson" from the rule text alone (no slugs, no file format), so they keep
@@ -26,14 +42,22 @@ keeps its own lesson. Versioning the memory in git is J2.
 
 Ratchet (K1, F3.x T3): `ratchet(open_issue)` calls `open_issue(lesson)` once for every lesson that is
 mechanizable (`ast-grep` or `test`), seen in RATCHET_TIMES or more jobs and still without an issue,
-and keeps the returned number as `Issue: #N` right away (one atomic write per issue, under the
-lock), so a lesson never gets a second issue.
+and keeps the returned number right away (one atomic write per issue, under the lock) in the
+untracked sidecar `<jobs>/.ratchet.json` (J2: never in a tracked lesson file, which would dirty the
+main checkout), so a lesson never gets a second issue.
 
-CLI (wired by cli.py): `atta memory` lists the lessons; `atta memory harvest <job>` harvests one.
+CLI (wired by cli.py): `atta memory` lists the lessons; `atta memory harvest <job>` is a DRY RUN
+(J2: tracked lesson files are never written in the main checkout; the spine harvests into the job's
+worktree, in its commit). The lock of `Lessons` lives under `<jobs>/.locks/memory/`, never in
+`atta/memory/`.
 """
 
 from __future__ import annotations
 
+import contextlib
+import copy
+import hashlib
+import json
 import os
 import posixpath
 import re
@@ -51,9 +75,12 @@ from .store import _replace
 from .timeutil import utcnow
 
 MEMORY_RELPATH = Path("atta") / "memory"
-LESSONS_FILE = "lessons.md"
-HARVESTED_FILE = ".harvested"
-LESSONS_LABEL = "atta/memory/lessons.md"
+LESSONS_DIR = "lessons"
+LESSONS_FILE = "lessons.md"  # the legacy single file (untracked, before J2)
+LEGACY_LABEL = "atta/memory/lessons.md"
+LESSONS_LABEL = "atta/memory/lessons/"
+MIGRATED_SUFFIX = ".migrated"
+MAX_FILE_CHARS = 800
 
 MERGE_SIMILARITY = 0.6
 STEM_SIMILARITY = 0.4  # a shared stem merges only rules at least this similar
@@ -61,6 +88,7 @@ SAME_SIMILARITY = 0.9
 MAX_CASES = 5
 MAX_VARIANTS = 3
 MAX_SLUG_WORDS = 6
+MAX_SLUG_CHARS = 60
 MIN_STEM_TOKENS = 3
 REPEATED_TIMES = 3  # a lesson seen this often should become a check (doctor)
 BUDGET_CHARS = 1500
@@ -200,11 +228,20 @@ def _mechanizable(rule: str) -> str | None:
 
 
 def _slug(rule: str, taken: set[str]) -> str:
-    base = "-".join(tokens(rule)[:MAX_SLUG_WORDS]) or "leccion"
+    base = "-".join(tokens(rule)[:MAX_SLUG_WORDS])[:MAX_SLUG_CHARS].strip("-") or "leccion"
     slug, n = base, 2
     while slug in taken:
         slug, n = f"{base}-{n}", n + 1
     return slug
+
+
+def _cap_slug(slug: str) -> str:
+    """A slug longer than MAX_SLUG_CHARS becomes `<start>-<hash of the whole slug>` (stable, so
+    every caller, and a second migration, finds the same name)."""
+    if len(slug) <= MAX_SLUG_CHARS:
+        return slug
+    digest = hashlib.sha1(slug.encode("utf-8")).hexdigest()[:8]
+    return f"{slug[:MAX_SLUG_CHARS - 9].rstrip('-')}-{digest}"
 
 
 def _norm_path(path: str) -> str:
@@ -244,7 +281,9 @@ def _refute_reviewer(token: str) -> str:
 
 
 def collect(job_dir: str | Path, root: str | Path | None = None) -> list[dict]:
-    """Preventions of one job: [{rule, job, reviewer, paths}] in round and reviewer order.
+    """Preventions of one job: [{rule, job, reviewer, paths}] in round and reviewer order,
+    then the `PREVENTION:` lines of a person's `feedback-<k>.md` (reviewer `persona`, paths =
+    the spec's `FILES:`; J5).
 
     Skips malformed reviews, reviews without findings (a clean PASS) and reviews whose every
     finding was REFUTED in a
@@ -284,30 +323,64 @@ def collect(job_dir: str | Path, root: str | Path | None = None) -> list[dict]:
                 if rule:
                     out.append({"rule": rule, "job": jid, "reviewer": reviewer,
                                 "paths": list(paths)})
+    out.extend(_feedback_preventions(job_dir, root))
+    return out
+
+
+_FEEDBACK = re.compile(r"feedback-\d+\.md\Z")
+FEEDBACK_REVIEWER = "persona"
+
+
+def _feedback_preventions(job_dir: Path, root) -> list[dict]:
+    """J5 (S6): `PREVENTION: <rule>` lines of the job's `feedback-<k>.md` (a person's answer
+    to `needs-human`), in file order. Same contract as a review: the marker starts the line
+    (indentation allowed); free text and bulleted mentions are never lessons. The paths are the `FILES:` of
+    the job's spec.md, relative to the project (none without spec or `FILES:`)."""
+    from . import scope  # lazy: keeps memory importable without the gate's modules
+    try:
+        names = sorted(p.name for p in job_dir.iterdir() if _FEEDBACK.match(p.name)) \
+            if job_dir.is_dir() else []
+    except OSError:
+        return []
+    names.sort(key=lambda n: int(re.search(r"\d+", n).group()))
+    paths = []
+    for entry in scope.parse_files(_read(job_dir / "spec.md")) or []:
+        path = project_rel(entry, root)
+        if path and path not in paths:
+            paths.append(path)
+    out = []
+    for name in names:
+        for m in _PREVENTION.finditer(_read(job_dir / name)):
+            rule = generalize(m.group(1))
+            if rule:
+                out.append({"rule": rule, "job": job_dir.name, "reviewer": FEEDBACK_REVIEWER,
+                            "paths": list(paths)})
     return out
 
 
 # ---------------------------------------------------------------- parse / serialize
 
-def _damaged(lineno: int, why: str) -> LessonsError:
-    return LessonsError(f"{LESSONS_LABEL} está dañado (línea {lineno}): {why} "
+def _damaged(lineno: int, why: str, label: str = LEGACY_LABEL) -> LessonsError:
+    return LessonsError(f"{label} está dañado (línea {lineno}): {why} "
                         "Corrígelo a mano o restáuralo desde git; Atta no lo tocó.")
 
 
-def _finish(lesson: dict | None, lineno: int, out: list[Lesson]) -> None:
+def _finish(lesson: dict | None, lineno: int, out: list[Lesson],
+            label: str = LEGACY_LABEL) -> None:
     if lesson is None:
         return
-    for key, label in (("rule", "Regla"), ("times", "Veces"), ("updated", "Actualizada")):
+    for key, name in (("rule", "Regla"), ("times", "Veces"), ("updated", "Actualizada")):
         if lesson.get(key) is None:
-            raise _damaged(lineno, f"a la lección «{lesson['slug']}» le falta «{label}:».")
+            raise _damaged(lineno, f"a la lección «{lesson['slug']}» le falta «{name}:».", label)
     out.append(Lesson(slug=lesson["slug"], rule=lesson["rule"], cases=lesson["cases"],
                       times=lesson["times"], updated=lesson["updated"],
                       mechanizable=lesson.get("mechanizable"), variants=lesson["variants"],
                       issue=lesson.get("issue")))
 
 
-def parse(text: str) -> list[Lesson]:
-    """Lessons of a lessons.md text, in file order. Raises LessonsError on any damage."""
+def parse(text: str, label: str = LEGACY_LABEL) -> list[Lesson]:
+    """Lessons of a lessons.md (or one lesson file) text, in file order. Raises LessonsError on
+    any damage, naming `label`."""
     out: list[Lesson] = []
     cur: dict | None = None
     seen_fields: set[str] = set()
@@ -317,12 +390,12 @@ def parse(text: str) -> list[Lesson]:
     for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.rstrip()
         if line.startswith("## "):
-            _finish(cur, lineno, out)
+            _finish(cur, lineno, out, label)
             slug = line[3:].strip()
             if not _SLUG.match(slug):
-                raise _damaged(lineno, f"«{slug}» no es un nombre de lección válido.")
+                raise _damaged(lineno, f"«{slug}» no es un nombre de lección válido.", label)
             if slug in slugs:
-                raise _damaged(lineno, f"la lección «{slug}» está repetida.")
+                raise _damaged(lineno, f"la lección «{slug}» está repetida.", label)
             slugs.add(slug)
             cur = {"slug": slug, "rule": None, "times": None, "updated": None,
                    "cases": [], "variants": []}
@@ -339,32 +412,32 @@ def parse(text: str) -> list[Lesson]:
                 try:
                     job = sanitize_id(job.strip())
                 except InvalidId:
-                    raise _damaged(lineno, f"el caso «{item}» no empieza con un id de job.") \
+                    raise _damaged(lineno, f"el caso «{item}» no empieza con un id de job.", label) \
                         from None
                 paths = [p.strip() for p in rest.split(",") if p.strip()]
                 cur["cases"].append((job, paths))
             else:
-                raise _damaged(lineno, f"la línea «{line}» no pertenece a Casos ni a Variantes.")
+                raise _damaged(lineno, f"la línea «{line}» no pertenece a Casos ni a Variantes.", label)
             continue
         m = _FIELD.match(line)
         if not m:
-            raise _damaged(lineno, f"no se entiende la línea «{line}».")
+            raise _damaged(lineno, f"no se entiende la línea «{line}».", label)
         key, value = m.group(1), m.group(2).strip()
         if key in seen_fields:
-            raise _damaged(lineno, f"«{key}:» aparece dos veces en «{cur['slug']}».")
+            raise _damaged(lineno, f"«{key}:» aparece dos veces en «{cur['slug']}».", label)
         seen_fields.add(key)
         target = None
         if key in ("Variantes", "Casos"):
             if value:
-                raise _damaged(lineno, f"«{key}:» va sola y sus elementos en líneas «- ».")
+                raise _damaged(lineno, f"«{key}:» va sola y sus elementos en líneas «- ».", label)
             target = "variants" if key == "Variantes" else "cases"
         elif key == "Regla":
             if not value:
-                raise _damaged(lineno, "«Regla:» está vacía.")
+                raise _damaged(lineno, "«Regla:» está vacía.", label)
             cur["rule"] = value
         elif key == "Veces":
             if not value.isdigit() or int(value) < 1:
-                raise _damaged(lineno, f"«Veces: {value}» debe ser un entero mayor que 0.")
+                raise _damaged(lineno, f"«Veces: {value}» debe ser un entero mayor que 0.", label)
             cur["times"] = int(value)
         elif key == "Actualizada":
             try:
@@ -372,38 +445,53 @@ def parse(text: str) -> list[Lesson]:
             except ValueError:
                 ok = False
             if not ok:
-                raise _damaged(lineno, f"«Actualizada: {value}» debe ser una fecha AAAA-MM-DD.")
+                raise _damaged(lineno, f"«Actualizada: {value}» debe ser una fecha AAAA-MM-DD.", label)
             cur["updated"] = value
         elif key == "Issue":
             m = _ISSUE.match(value)
             if not m:
-                raise _damaged(lineno, f"«Issue: {value}» debe ser un número de issue como «#12».")
+                raise _damaged(lineno, f"«Issue: {value}» debe ser un número de issue como «#12».", label)
             cur["issue"] = int(m.group(1))
         else:  # Mecanizable
             if value not in MECHANIZABLE:
                 raise _damaged(lineno, f"«Mecanizable: {value}» debe ser "
-                                       f"{', '.join(MECHANIZABLE)}.")
+                                       f"{', '.join(MECHANIZABLE)}.", label)
             cur["mechanizable"] = value
-    _finish(cur, lineno + 1, out)
+    _finish(cur, lineno + 1, out, label)
     return out
 
 
+def serialize_one(l: Lesson) -> str:
+    """The text of one lesson file: its `## <slug>` section (no header)."""
+    lines = [f"## {l.slug}", f"Regla: {_clean(l.rule)}"]
+    if l.variants:
+        lines += ["Variantes:"] + [f"- {_clean(v)}" for v in l.variants]
+    lines.append("Casos:")
+    for job, paths in l.cases:
+        lines.append(f"- {job}: {', '.join(paths)}" if paths else f"- {job}")
+    lines += [f"Veces: {l.times}", f"Actualizada: {l.updated}"]
+    if l.mechanizable:
+        lines.append(f"Mecanizable: {l.mechanizable}")
+    if l.issue:
+        lines.append(f"Issue: #{l.issue}")
+    return "\n".join(lines) + "\n"
+
+
 def serialize(lessons: list[Lesson]) -> str:
-    parts = [HEADER]
-    for l in lessons:
-        lines = [f"## {l.slug}", f"Regla: {_clean(l.rule)}"]
-        if l.variants:
-            lines += ["Variantes:"] + [f"- {_clean(v)}" for v in l.variants]
-        lines.append("Casos:")
-        for job, paths in l.cases:
-            lines.append(f"- {job}: {', '.join(paths)}" if paths else f"- {job}")
-        lines += [f"Veces: {l.times}", f"Actualizada: {l.updated}"]
-        if l.mechanizable:
-            lines.append(f"Mecanizable: {l.mechanizable}")
-        if l.issue:
-            lines.append(f"Issue: #{l.issue}")
-        parts.append("\n".join(lines) + "\n")
-    return "\n".join(parts)
+    """The legacy single-file format (header and every lesson); kept to read old files."""
+    return "\n".join([HEADER] + [serialize_one(l) for l in lessons])
+
+
+def parse_file(text: str, name: str) -> Lesson:
+    """The lesson of `atta/memory/lessons/<name>`: exactly one section whose slug is the file
+    name. Raises LessonsError naming the file otherwise."""
+    label = f"{LESSONS_LABEL}{name}"
+    found = parse(text, label)
+    if len(found) != 1:
+        raise _damaged(1, "debe tener exactamente una lección (`## <nombre>`).", label)
+    if f"{found[0].slug}.md" != name:
+        raise _damaged(1, f"la lección «{found[0].slug}» debe vivir en {found[0].slug}.md.", label)
+    return found[0]
 
 
 def _write_atomic(path: Path, text: str) -> None:
@@ -422,11 +510,63 @@ def _write_atomic(path: Path, text: str) -> None:
         raise
 
 
+# ---------------------------------------------------------------- size cap (J2)
+
+PATH_CHARS = 80
+
+
+def _short(text: str, size: int) -> str:
+    return text if len(text) <= size else text[:size - 1].rstrip() + "…"
+
+
+def _fit(l: Lesson, root=None) -> Lesson:
+    """`l` within the file budget, in place: rule ≤ RULE_CHARS, ≤ MAX_CASES cases, paths relative
+    to the repo, and — while the file is over MAX_FILE_CHARS — variants, paths and the oldest
+    cases dropped step by step (the newest case and the rule always stay)."""
+    l.rule = _short(_clean(l.rule), RULE_CHARS)
+    cases = []
+    for job, paths in l.cases[:MAX_CASES]:
+        rel = []
+        for p in paths:
+            p = project_rel(_norm_path(p), root)
+            if p and p not in rel:
+                rel.append(p)
+        cases.append((job, rel))
+    l.cases = cases
+    l.variants = l.variants[:MAX_VARIANTS]
+
+    def size() -> int:
+        return len(serialize_one(l))
+
+    def variants(n: int, chars: int):
+        def step():
+            l.variants = [_short(_clean(v), chars) for v in l.variants[:n]]
+        return step
+
+    def paths(n: int, chars: int):
+        def step():
+            l.cases = [(j, [p for p in ps if len(p) <= chars][:n]) for j, ps in l.cases]
+        return step
+
+    def keep(n: int):
+        def step():
+            l.cases = l.cases[:n]
+        return step
+
+    for step in (variants(MAX_VARIANTS, 100), paths(4, PATH_CHARS), variants(1, 100),
+                 variants(0, 0), keep(3), paths(2, PATH_CHARS), keep(2), paths(1, PATH_CHARS),
+                 keep(1), paths(0, 0)):
+        if size() <= MAX_FILE_CHARS:
+            break
+        step()
+    return l
+
+
 # ---------------------------------------------------------------- merge (pure)
 
 def _merge(lessons: list[Lesson], item: dict, today: str) -> str:
     """Fold one prevention into `lessons` in place; 'created' or 'updated'."""
-    rule = _clean(item["rule"])
+    rule = _short(_clean(item["rule"]), RULE_CHARS)  # as it is stored: no phantom variants
     job = sanitize_id(item["job"])
     paths = [_norm_path(p) for p in item.get("paths") or [] if _norm_path(p)]
     best, _ = find_similar(lessons, rule)
@@ -470,48 +610,154 @@ def render(lessons: list[Lesson]) -> str:
 
 # ---------------------------------------------------------------- the store
 
+def _state(l: Lesson) -> tuple:
+    """Everything of a lesson but its date: what 'changed' means for a re-harvest."""
+    return (l.slug, l.rule, tuple((j, tuple(p)) for j, p in l.cases), l.times,
+            l.mechanizable, tuple(l.variants), l.issue)
+
+
+RATCHET_FILE = ".ratchet.json"
+
+
 class Lessons:
-    def __init__(self, root: str | Path):
+    """The lessons under `<root>/atta/memory/lessons/` (one file each). `lock=False` for the
+    spine's writes into a job worktree (see the module docstring). `written` collects the slugs
+    this object wrote (the spine adds exactly those files to its commit). `jobs_dir` is where
+    the ratchet sidecar lives (default `<root>/atta/jobs`, gitignored)."""
+
+    def __init__(self, root: str | Path, *, lock: bool = True, jobs_dir=None):
         self.root = Path(root)
         self.dir = self.root / MEMORY_RELPATH
-        self.path = self.dir / LESSONS_FILE
-        self.harvested_path = self.dir / HARVESTED_FILE
+        self.lessons_dir = self.dir / LESSONS_DIR
+        self.path = self.dir / LESSONS_FILE  # the legacy single file
+        self.lock = lock
+        self.jobs_dir = jobs_dir
+        self.written: list[str] = []
 
-    def load(self) -> list[Lesson]:
-        """The lessons in file order; [] when lessons.md does not exist."""
+    def sidecar_path(self) -> Path:
+        if self.jobs_dir is not None:
+            return Path(self.jobs_dir) / RATCHET_FILE
+        from . import project  # lazy: project imports the Filtro
+        return project.jobs_dir(self.root) / RATCHET_FILE
+
+    def issue_numbers(self) -> dict[str, int]:
+        """slug → number of the `atta:ratchet` issue, from the untracked sidecar ({} when it is
+        missing or unreadable: the ratchet then finds the issue again by its exact title)."""
+        try:
+            data = json.loads(self.sidecar_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {k: v for k, v in data.items()
+                if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)}
+
+    def exists(self) -> bool:
+        """True when there is anything to read: the legacy file or a lessons folder."""
+        return self.path.is_file() or self.lessons_dir.is_dir()
+
+    def path_of(self, slug: str) -> Path:
+        return self.lessons_dir / f"{slug}.md"
+
+    def _read_file(self, path: Path) -> str:
+        try:
+            return path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise LessonsError(f"No se pudo leer {LESSONS_LABEL}{path.name}: {exc}.") from exc
+
+    def load(self, issues: bool = False) -> list[Lesson]:
+        """The lessons: those of the legacy lessons.md (if it still exists) first, then the
+        per-lesson files in name order; a file replaces the legacy lesson of the same slug.
+        [] when there is nothing. `issues=True` also fills `issue` from the ratchet sidecar
+        (never when loading to write: the sidecar is not part of the tracked files)."""
+        found: dict[str, Lesson] = {}
+        for lesson in self.load_legacy():
+            found[lesson.slug] = lesson
+        try:
+            names = sorted(p.name for p in self.lessons_dir.glob("*.md") if p.is_file())
+        except OSError as exc:
+            raise LessonsError(f"No se pudo leer {LESSONS_LABEL}: {exc}.") from exc
+        for name in names:
+            lesson = parse_file(self._read_file(self.lessons_dir / name), name)
+            found[lesson.slug] = lesson
+        if issues:
+            numbers = self.issue_numbers()
+            for lesson in found.values():
+                if lesson.issue is None and lesson.slug in numbers:
+                    lesson.issue = numbers[lesson.slug]
+        return list(found.values())
+
+    def load_legacy(self) -> list[Lesson]:
         try:
             text = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return []
         except (OSError, UnicodeDecodeError) as exc:
-            raise LessonsError(f"No se pudo leer {LESSONS_LABEL}: {exc}.") from exc
-        return parse(text)
+            raise LessonsError(f"No se pudo leer {LEGACY_LABEL}: {exc}.") from exc
+        lessons = parse(text)
+        for lesson in lessons:  # the name its file gets when migrated (never a 300-char file name)
+            lesson.slug = _cap_slug(lesson.slug)
+        return lessons
 
-    def _harvested(self) -> list[str]:
-        try:
-            text = self.harvested_path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return []
-        except (OSError, UnicodeDecodeError) as exc:
-            raise LessonsError(f"No se pudo leer atta/memory/{HARVESTED_FILE}: {exc}.") from exc
-        return [line.strip() for line in text.splitlines() if line.strip()]
+    def _guard(self):
+        """The lock of the lessons: a file under `<jobs>/.locks/memory/` (gitignored), never
+        inside `atta/memory/`, where it would show up untracked in the checkout."""
+        if not self.lock:
+            return contextlib.nullcontext()
+        if self.jobs_dir is not None:
+            base = Path(self.jobs_dir)
+        else:
+            from . import project  # lazy: project imports the Filtro
+            base = project.jobs_dir(self.root)
+        folder = base / ".locks" / "memory"
+        folder.mkdir(parents=True, exist_ok=True)
+        return job_lock(folder)
 
-    def _locked(self):
-        self.dir.mkdir(parents=True, exist_ok=True)
-        return job_lock(self.dir)
+    def _write(self, lesson: Lesson, root) -> None:
+        self.lessons_dir.mkdir(parents=True, exist_ok=True)
+        _write_atomic(self.path_of(lesson.slug), serialize_one(_fit(lesson, root)))
+        if lesson.slug not in self.written:
+            self.written.append(lesson.slug)
+
+    @staticmethod
+    def _fitted_state(lesson: Lesson, root) -> tuple:
+        """The state a lesson would have on disk (after `_fit`): a change that fitting undoes
+        is not a change (no file rewritten for a date alone)."""
+        return _state(_fit(copy.deepcopy(lesson), root))
+
+    def _snapshot(self, lessons: list[Lesson], root) -> dict:
+        return {l.slug: (self._fitted_state(l, root), l.updated) for l in lessons}
+
+    def _settle(self, lessons: list[Lesson], before: dict, root) -> list[Lesson]:
+        """Lessons whose fitted state changed; the others get their old date back."""
+        changed = []
+        for lesson in lessons:
+            old = before.get(lesson.slug)
+            if old is not None and old[0] == self._fitted_state(lesson, root):
+                lesson.updated = old[1]
+            else:
+                changed.append(lesson)
+        return changed
 
     def upsert(self, lesson: dict, *, now: datetime | None = None) -> str:
-        """Fold one prevention ({rule, job, paths}) into lessons.md: 'created' or 'updated'."""
+        """Fold one prevention ({rule, job, paths}) into its lesson file: 'created' or 'updated'."""
         today = (now or utcnow()).date().isoformat()
-        with self._locked():
+        with self._guard():
             lessons = self.load()
+            before = self._snapshot(lessons, self.root)
             outcome = _merge(lessons, lesson, today)
-            _write_atomic(self.path, serialize(lessons))
+            for changed in self._settle(lessons, before, self.root):
+                self._write(changed, self.root)
         return outcome
 
     def harvest(self, job_id: str, *, jobs_dir: str | Path | None = None,
-                now: datetime | None = None) -> dict:
-        """collect + upsert for one job, once: {created, updated, already}."""
+                now: datetime | None = None, collect_root: str | Path | None = None,
+                write: bool = True) -> dict:
+        """collect + upsert for one job: {created, updated, already}. `write=False` is a dry run:
+        the same counts, nothing written and no lock. Only lessons that change
+        are written; `already` when folding the job changes nothing (see the module docstring).
+        `collect_root` is the project root the job's artifacts and finding paths belong to
+        (the main checkout) when `self.root` is a job worktree."""
         jid = sanitize_id(job_id)
         if jobs_dir is None:
             from . import project  # lazy: project imports the Filtro
@@ -520,40 +766,79 @@ class Lessons:
         if not (job_dir / "job.json").exists():
             raise LessonsError(f"No existe el job {jid}.")
         today = (now or utcnow()).date().isoformat()
-        with self._locked():
-            done = self._harvested()
-            if jid in done:
-                return {"created": 0, "updated": 0, "already": True}
+        project_root = Path(collect_root) if collect_root is not None else self.root
+        with (self._guard() if write else contextlib.nullcontext()):
             lessons = self.load()
-            counts = {"created": 0, "updated": 0}
-            for item in collect(job_dir, self.root):
-                counts[_merge(lessons, item, today)] += 1
-            if counts["created"] or counts["updated"]:
-                _write_atomic(self.path, serialize(lessons))
-            _write_atomic(self.harvested_path, "".join(f"{j}\n" for j in sorted({*done, jid})))
-        return {**counts, "already": False}
+            before = self._snapshot(lessons, project_root)
+            items = collect(job_dir, project_root)
+            for item in items:
+                _merge(lessons, item, today)
+            changed = self._settle(lessons, before, project_root)
+            if write:
+                for lesson in changed:
+                    self._write(lesson, project_root)
+        created = sum(1 for l in changed if l.slug not in before)
+        if items and not changed:
+            return {"created": 0, "updated": 0, "already": True}
+        return {"created": created, "updated": len(changed) - created, "already": False}
+
+    def migrate_legacy(self, legacy: str | Path | None = None, *, root=None) -> list[str]:
+        """Convert the legacy single file into one file per lesson here; the slugs written.
+        A lesson that already has a file is never overwritten; the legacy file is not touched.
+        A slug longer than MAX_SLUG_CHARS gets a short, stable name (its start plus a hash), so
+        migrating twice finds the same file. `root` is the project root used to make absolute
+        case paths relative."""
+        source = Path(legacy) if legacy is not None else self.path
+        try:
+            text = source.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        except (OSError, UnicodeDecodeError) as exc:
+            raise LessonsError(f"No se pudo leer {LEGACY_LABEL}: {exc}.") from exc
+        written = []
+        with self._guard():
+            for lesson in parse(text):
+                lesson.slug = _cap_slug(lesson.slug)
+                if self.path_of(lesson.slug).exists():
+                    continue
+                self._write(lesson, root if root is not None else self.root)
+                written.append(lesson.slug)
+        return written
 
     def ratchet(self, open_issue) -> list[tuple[str, int]]:
         """Open the `atta:ratchet` issue of every lesson that needs one: [(slug, number)].
 
         `open_issue(lesson)` returns the issue number; it runs under the lock of atta/memory/ and
-        each number is written before the next lesson, so an error keeps the issues already
-        opened and a second run never opens them again."""
+        each number is saved before the next lesson, so an error keeps the issues already
+        opened and a second run never opens them again. The number goes to the untracked
+        sidecar `<jobs>/.ratchet.json`, NEVER into the tracked lesson file: a change there would
+        leave the main checkout dirty and stop every later fast-forward (an `Issue:` line that a
+        lesson file already has is still honoured). A lost sidecar never duplicates an issue:
+        the caller looks for the exact title first (`github.find_issue`)."""
         opened: list[tuple[str, int]] = []
-        with self._locked():
-            lessons = self.load()
+        if not self.lessons_dir.exists() and not self.path.exists():
+            return opened  # nothing to ratchet, and no folder (or lock file) is created for it
+        with self._guard():
+            lessons = self.load(issues=True)
+            numbers = self.issue_numbers()
             for lesson in lessons:
                 if (lesson.issue is None and lesson.times >= RATCHET_TIMES
                         and lesson.mechanizable in RATCHET_MECHANIZABLE):
                     lesson.issue = int(open_issue(lesson))
-                    _write_atomic(self.path, serialize(lessons))
+                    numbers[lesson.slug] = lesson.issue
+                    sidecar = self.sidecar_path()
+                    sidecar.parent.mkdir(parents=True, exist_ok=True)
+                    _write_atomic(sidecar, json.dumps(numbers, indent=2, sort_keys=True) + "\n")
                     opened.append((lesson.slug, lesson.issue))
         return opened
 
     def relevant(self, paths: list[str], limit: int = 5,
-                 budget: int = BUDGET_CHARS) -> list[Lesson]:
-        """Lessons for a prompt: those whose case paths share a directory or glob with `paths`
-        (most Veces first), then the rest by Veces; at most `limit`, render() ≤ `budget`."""
+                 budget: int = BUDGET_CHARS, text: str = "") -> list[Lesson]:
+        """Lessons for a prompt: ONLY those whose case paths share a directory or glob with
+        `paths` and, when `text` is given (an issue title), those whose rule shares at least two
+        of its words (one when `text` has a single word). No filler (J4, S9): a lesson that
+        matches neither never enters, however many Veces it has. Path matches first, most Veces
+        first; at most `limit`, render() ≤ `budget`."""
         lessons = self.load()
 
         def key(item):
@@ -563,9 +848,13 @@ class Lessons:
         ranked = sorted(enumerate(lessons), key=key)
         related = [l for _, l in ranked
                    if any(_related(p, q) for _, ps in l.cases for p in ps for q in paths)]
-        ordered = related + [l for _, l in ranked if l not in related]
+        words = set(tokens(text))
+        if words:
+            need = min(2, len(words))
+            related += [l for _, l in ranked if l not in related
+                        and len(words & set(tokens(l.rule))) >= need]
         chosen: list[Lesson] = []
-        for l in ordered:
+        for l in related:
             if len(chosen) >= limit:
                 break
             if len(render(chosen + [l])) <= budget:
@@ -584,12 +873,17 @@ def cmd_memory(args, cfg, jobs) -> int:
     store = Lessons(args.root)
     try:
         if getattr(args, "memory_command", None) == "harvest":
-            result = store.harvest(args.job, jobs_dir=jobs.root)
+            # J2: a dry run. Writing tracked lesson files in the main checkout would leave it
+            # dirty and stop every later fast-forward; the lessons travel in the job's spine
+            # commit (atta merge / atta handoff).
+            result = store.harvest(args.job, jobs_dir=jobs.root, write=False)
+            note = ("no se escribió nada: las lecciones viajan en el commit de la espina del PR "
+                    "del job (atta merge o atta handoff), no se escriben en el checkout principal.")
             if result["already"]:
-                print(f"{args.job}: ya estaba cosechado; no se agregó nada.")
+                print(f"{args.job}: nada que agregar (ya estaba al día); {note}")
             else:
-                print(f"{args.job}: {result['created']} lecciones nuevas, "
-                      f"{result['updated']} actualizadas.")
+                print(f"{args.job}: simulación: {result['created']} lecciones nuevas y "
+                      f"{result['updated']} actualizadas; {note}")
             return OK
         lessons = sorted(store.load(), key=lambda l: -l.times)
     except (LessonsError, InvalidId, LockTimeout) as exc:
@@ -608,14 +902,17 @@ def cmd_memory(args, cfg, jobs) -> int:
 
 def register(subparsers) -> None:
     p = subparsers.add_parser(
-        "memory", help="Lecciones de la memoria cultivada (atta/memory/lessons.md).",
+        "memory", help="Lecciones de la memoria cultivada (atta/memory/lessons/<nombre>.md).",
         description="Sin subcomando lista las lecciones: nombre, veces, si es mecanizable y la "
-                    "regla. `harvest <job>` agrega las PREVENTION: de las revisiones con hallazgos del "
-                    "job que el Refutador no refutó; una lección parecida se actualiza en vez de "
-                    "repetirse. Cosechar dos veces el mismo job no agrega nada.",
-        epilog="Códigos de salida: 0 ok, 2 lessons.md dañado, job inexistente o id inválido.")
+                    "regla. `harvest <job>` es una SIMULACIÓN: muestra cuántas lecciones nuevas y actualizadas "
+                    "darían las PREVENTION: de las revisiones con hallazgos del job que el Refutador "
+                    "no refutó, y no escribe nada (escribir en el checkout principal lo dejaría sucio). "
+                    "Una lección por archivo (atta/memory/lessons/<nombre>.md, ≤800 caracteres); al "
+                    "mergear, la espina las cosecha y las commitea en el PR del job.",
+        epilog="Códigos de salida: 0 ok, 2 archivo de lección dañado, job inexistente o id inválido.")
     sub = p.add_subparsers(dest="memory_command", metavar="<subcomando>")
-    h = sub.add_parser("harvest", help="Cosecha las PREVENTION: de un job.",
-                       description="Cosecha las PREVENTION: de un job en lessons.md (una vez).")
+    h = sub.add_parser("harvest", help="Simula la cosecha de las PREVENTION: de un job (no escribe).",
+                       description="Muestra qué lecciones agregaría o actualizaría el job; no escribe nada. La cosecha real "
+                                   "la hace la espina en el commit del PR (atta merge / atta handoff).")
     h.add_argument("job", help="id del job")
     p.set_defaults(func=cmd_memory)

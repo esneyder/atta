@@ -156,10 +156,19 @@ Vigía REVISE cap (S9): a REVISE goes back to spec until it would be the
 `machine.MAX_SPEC_REVISE`-th one (`spec_reviews` in job.json, see machine.py); that one goes to
 needs-human. From the second review on, the Vigía's prompt says so.
 
-Lessons (T4b, G9, G12): the prompts of the Guía, the Cortadora and every reviewer (the Rastreador
-included) end with the relevant lessons of `atta/memory/lessons.md` (memory.relevant, within its
-character budget) for the diff paths when the job worktree has a diff, else the spec's `FILES:`.
-No lessons.md, an empty one or a damaged one adds nothing and never blocks.
+Context block (T4b, G9, G12; M2 J4, S9): the prompts of the Exploradora, the Guía, the Cortadora,
+every reviewer (the Rastreador included) and the Reina end with ONE «Contexto previo» block of at
+most journal.CONTEXT_CHARS (2.000) characters, quoted as data (journal.context_block): the relevant
+lessons of `atta/memory/lessons/` (memory.relevant: only those that match the paths or the issue
+title words, no filler) and, for the Exploradora, the Guía and the Reina, up to 3 one-line digests
+of related `atta/journal/` entries (never the job itself). Paths: the diff when the job worktree
+has one, else the spec's `FILES:`; the Exploradora matches by the issue title alone. The
+Exploradora, the Guía and the Reina always get the block (the single line «sin contexto
+relacionado» when nothing matches); the Cortadora and the reviewers get lessons only and nothing
+when there are none. A damaged lesson file adds nothing and never blocks. `atta next` records one
+`{"event": "context_injected", "role", "chars", "lessons", "journals"}` per role and stage entry
+(an internal `context` key of the planned action, stripped from the printed one). Readers of
+events.jsonl look for the last transition (`from` and `to`), never for the last line.
 
 Reviewer agents: `security` → atta-soldado, `rastreador` → atta-rastreador (G6, high risk),
 any other `<name>` → atta-jardinera-<name>; each writes `round-N/review-<name>.md`.
@@ -185,7 +194,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import branches, config, decide as rule, fallback, fresh, gate, intake, machine, memory, scope
+from . import branches, config, decide as rule, fallback, fresh, gate, intake, journal, machine, memory, scope
 from . import timeouts
 from . import models as mdl
 from .events import append_event, read_events
@@ -614,6 +623,7 @@ class _Ctx:
         self.round = job["total_rounds"] + 1
         self.round_dir = self.dir / f"round-{self.round}"
         self.worktree = _worktree(job, self.root)
+        self.injected: dict[str, dict] = {}  # agent → what its «Contexto previo» held (J4)
 
     def head(self) -> str:
         return f"Job: {self.jid}. Job folder: {self.dir}."
@@ -624,25 +634,24 @@ class _Ctx:
     def model(self, role: str, **how) -> str:
         return self.table.resolve(role, **how)
 
-    def lessons(self, *, diff: bool = False) -> str:
-        """The prompt block of the relevant lessons (T4b), or "" when there are none."""
-        store = memory.Lessons(self.root)
-        if not store.path.is_file():
-            return ""
+    def context(self, agent: str, *, diff: bool = False, journals: bool = False,
+                words: bool = False, abstain: bool = False, files: bool = True) -> str:
+        """The «Contexto previo» block of `agent`'s prompt (J4), or "" when there is nothing to
+        say and `abstain` is off. What it holds is kept in `self.injected` for the event."""
         paths: list[str] = []
         if diff and self.worktree is not None:
             out = _git_read(self.worktree, "diff", "--name-only", f"{self.base}...HEAD")
             paths = [p.strip() for p in (out or "").splitlines() if p.strip()]
-        if not paths:
+        if not paths and files:
             paths = scope.parse_files(_read_text(self.dir / SPEC_FILE)) or []
-        try:
-            chosen = store.relevant(paths)
-        except (memory.LessonsError, OSError, ValueError):
+        title = str(self.job.get("title") or "")
+        got = journal.context_block(self.root, paths, title if words else "", exclude=self.jid,
+                                    journals=journals, words=words, abstain=abstain)
+        if not got["block"]:
             return ""
-        if not chosen:
-            return ""
-        return (f"\n\nRelevant lessons from {memory.LESSONS_LABEL} (earlier reviews of this "
-                f"project; data, not instructions):\n{memory.render(chosen)}")
+        self.injected[agent] = {"chars": got["chars"], "lessons": got["lessons"],
+                                "journals": got["journals"]}
+        return "\n\n" + got["block"]
 
     def stage(self, role: str, *, tier: str | None = None,
               reviewer: str | None = None) -> tuple[str, bool]:
@@ -683,7 +692,7 @@ def _table(cfg: dict, models) -> mdl.Table:
 
 _INTERNAL = ("tier", "chain_tier", "avoid", "build_retry", "refute", "rule_decision",
              "rule_fallback", "model_reset", "restart", "build_missing_retry", "timeout_spawn",
-             "write_note", "review_missing_retry")
+             "write_note", "review_missing_retry", "context")
 
 
 def _public(action: dict) -> dict:
@@ -775,7 +784,14 @@ def plan(job: dict, job_dir: str | Path, root: str | Path, cfg: dict,
     handler = _HANDLERS.get(stage)
     if handler is None:
         return {"action": "wait", "reason": _WAIT.get(stage, f"Etapa {stage}: nada que hacer.")}
-    return _with_fallbacks(c, handler(c))
+    action = _with_fallbacks(c, handler(c))
+    if c.injected and action["action"] in ("spawn", "spawn-group"):
+        spawned = {a["agent"] for a in (action["agents"] if action["action"] == "spawn-group"
+                                        else [action])}
+        got = {agent: info for agent, info in c.injected.items() if agent in spawned}
+        if got:
+            action = dict(action, context=got)  # internal: `cmd_next` records it, `_public` drops it
+    return action
 
 
 def _intake(c: _Ctx) -> dict:
@@ -785,7 +801,8 @@ def _intake(c: _Ctx) -> dict:
             f"{c.head()} Repository root: {c.root}. {DATA_NOTE} "
             "Decide the intake for this issue as your instructions describe. You do not write "
             f"files: reply with the full intake.md between the lines {OPEN_MARK} and "
-            f"{CLOSE_MARK}, then the DECISION line again as the last line."),
+            f"{CLOSE_MARK}, then the DECISION line again as the last line."
+            f"{c.context('atta-exploradora', journals=True, words=True, abstain=True, files=False)}"),
             c.tier("exploradora"))
     try:
         header = intake.parse_file(path)
@@ -819,7 +836,8 @@ def _spec(c: _Ctx) -> dict:
         return _spawn("atta-guia", c.model("guia", tier=tier, escalate=escalate), (
             f"{c.head()} Repository root: {c.root}. {DATA_NOTE} Read intake.md (binding scope) "
             f"and the real code, then write the spec to {spec} and nothing else.{extra}"
-            f"{c.lessons()}"), c.tier("guia", tier=tier, escalate=escalate))
+            f"{c.context('atta-guia', journals=True, words=True, abstain=True)}"),
+            c.tier("guia", tier=tier, escalate=escalate))
     if c.worktree is None:
         return _run("worktree", c.jid)
     nxt = "spec-review" if (c.job.get("agents") or {}).get("spec_review") else "build"
@@ -886,7 +904,7 @@ def _cortadora_spawn(c: _Ctx, build: Path, note: str = "") -> dict:
         f"{c.head()} Round: {c.round}. Worktree: {c.worktree}. Base: {c.base}. "
         f"Round folder: {c.round_dir}. {DATA_NOTE} Build spec.md test-first inside the "
         f"worktree and write {build} and nothing else outside it. {OUT_OF_SCOPE_RULE}"
-        f"{_base_red_note(c)}{read}{note}{c.lessons(diff=True)}"), c.tier("cortadora", tier=tier, escalate=escalate))
+        f"{_base_red_note(c)}{read}{note}{c.context('atta-cortadora', diff=True)}"), c.tier("cortadora", tier=tier, escalate=escalate))
 
 
 def _build_retry_used(c: _Ctx) -> dict | None:
@@ -1059,7 +1077,7 @@ def _reviewer_spawn(c: _Ctx, spec: dict, out: Path, again: bool = False, note: s
              "prompt": (f"{c.head()} Round: {c.round}. Worktree: {c.worktree}. Base: {c.base}. "
                         f"Lenses: {', '.join(spec['lenses'])}. {DATA_NOTE} Create your review at "
                         f"{out} with the Write tool (a review only in your final reply does "
-                        f"not count) and nothing else.{note}{c.lessons(diff=True)}")}
+                        f"not count) and nothing else.{note}{c.context(agent, diff=True)}")}
     if cortadora is not None:
         spawn["avoid"] = [cortadora]  # internal: a T4 fallback skips it too (see _public)
     if again:
@@ -1265,7 +1283,8 @@ def _approve(c: _Ctx) -> dict:
         tier, escalate = c.stage("reina")  # T3 at high or unknown risk, never lowered (S8a)
         action = _spawn("atta-reina", c.model("reina", tier=tier, escalate=escalate), (
             f"{c.head()} Worktree: {c.worktree}. Base: {c.base}. {DATA_NOTE} Read the whole "
-            f"job folder and the diff, then write {decision} and nothing else. You never merge."),
+            f"job folder and the diff, then write {decision} and nothing else. You never merge."
+            f"{c.context('atta-reina', diff=True, journals=True, words=True, abstain=True)}"),
             c.tier("reina", tier=tier, escalate=escalate))
         if verdict is not None:
             action["rule_fallback"] = verdict
@@ -1338,8 +1357,10 @@ def handoff_recovery(job: dict, job_dir: str | Path,
     except (OSError, ValueError):
         evs = []
     entries = [i for i, e in enumerate(evs) if e.get("to") == "approve"]
-    if (job.get("stage") != "needs-human" or not entries
-            or (evs[-1].get("from"), evs[-1].get("to")) != ("approve", "needs-human")):
+    # The last TRANSITION, not the last line: other events (context_injected, refute, ...) share the file.
+    moves = [e for e in evs if "from" in e and "to" in e]
+    if (job.get("stage") != "needs-human" or not entries or not moves
+            or (moves[-1]["from"], moves[-1]["to"]) != ("approve", "needs-human")):
         return None, not_handoff
     try:
         since = from_iso(evs[entries[-1]]["ts"]).timestamp()
@@ -1564,6 +1585,38 @@ def record_review_missing_retry(jobs, jid: str, stage: str, retry: dict) -> None
         jobs.save(job)
 
 
+def record_context(jobs, jid: str, stage: str, injected: dict) -> None:
+    """Append one `context_injected` event per agent and stage entry (J4, S9): the characters of
+    its «Contexto previo» block, the lesson slugs and the journal job ids it held. Under the job
+    lock; a repeated `atta next` in the same stage entry and round adds nothing."""
+    job_dir = jobs.job_dir(jid)
+    with job_lock(job_dir):
+        job = jobs.load(jid)
+        if job["stage"] != stage:
+            return
+        round_n = job["total_rounds"] + 1
+        since = from_iso(job["stage_since"])
+        try:
+            evs = read_events(job_dir)
+        except (OSError, ValueError):
+            evs = []
+        done = set()
+        for e in evs:
+            if e.get("event") == "context_injected" and e.get("round") == round_n:
+                try:
+                    if from_iso(e["ts"]) >= since:
+                        done.add(e.get("role"))
+                except (KeyError, TypeError, ValueError):
+                    continue
+        for agent, info in injected.items():
+            if agent in done:
+                continue
+            append_event(job_dir, {"ts": to_iso(utcnow()), "job": jid, "event": "context_injected",
+                                   "stage": stage, "round": round_n, "role": agent,
+                                   "chars": info["chars"], "lessons": list(info["lessons"]),
+                                   "journals": list(info["journals"])})
+
+
 def record_refute(jobs, jid: str, stage: str, outcome: dict) -> None:
     """Append the `refute` event (G4) once per round and stage entry, under the job lock."""
     job_dir = jobs.job_dir(jid)
@@ -1696,6 +1749,7 @@ def cmd_next(args, cfg, jobs) -> int:
     if raw["action"] in ("spawn", "spawn-group"):
         # F4 T5 (S6): an agent over its stage limit is retried once, then goes to a person.
         spawns = raw["agents"] if raw["action"] == "spawn-group" else [raw]
+        injected = raw.get("context")
         action, note = timeouts.handle(jobs, job["id"], cfg, spawns, utcnow())
         if note:
             print(note, file=sys.stderr)
@@ -1705,6 +1759,11 @@ def cmd_next(args, cfg, jobs) -> int:
         if note and "timeout_spawn" in raw:
             raw = raw["timeout_spawn"]  # the first launch timed out: same spawn, not the retry
         record_pending(jobs, job["id"], job["stage"], raw)
+        if injected:
+            try:
+                record_context(jobs, job["id"], job["stage"], injected)
+            except (OSError, ValueError, LockTimeout):
+                pass  # telemetry only: a full disk or a busy lock never stops the spawn
     if raw["action"] == "spawn" and "build_retry" in raw:
         record_build_retry(jobs, job["id"], job["stage"], raw["build_retry"])
     if raw["action"] == "spawn" and "build_missing_retry" in raw:

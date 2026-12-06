@@ -83,6 +83,7 @@ import time
 from pathlib import Path
 
 from . import fresh, machine, project, runner, timeouts
+from . import lock
 from .lock import LOCK_NAME, LockTimeout, job_lock
 from .store import StoreError
 from .timeutil import to_iso, utcnow
@@ -107,6 +108,10 @@ _PACKAGE_PARENT = str(Path(__file__).resolve().parents[2])
 
 
 # ---------------------------------------------------------------- processes
+
+# C7: commands that exit BUSY_EXIT when another session holds the base or git lock.
+BUSY_COMMANDS = (['atta', 'merge'], ['atta', 'handoff'], ['atta', 'worktree'], ['atta', 'gate'])
+
 
 class Proc:
     def __init__(self, code, out="", err=""):
@@ -364,7 +369,7 @@ class Conductor:
         """U14 (S1, S4): fetch + fast-forward the main checkout once per pass; log (and keep for
         status.json) only an update or a failure that differs from the last one."""
         try:
-            result = fresh.refresh_main(self.root, self._cfg)
+            result = fresh.refresh_main(self.root, self._cfg, jobs_dir=self.jobs.root)
         except Exception as exc:  # noqa: BLE001 - never stop the conductor over this
             result = fresh._result(False, "failed", str(exc))
         fresh.record(self.jobs.root, result)
@@ -606,6 +611,11 @@ class Conductor:
                     done = self._exec(argv)
                     self._warnings(jid, done.err)
                     shown = " ".join(argv)
+                    if done.code == lock.BUSY_EXIT and argv[:2] in BUSY_COMMANDS:
+                        # C7: another session holds the base or git lock; nothing was written.
+                        # Wait for the next pass instead of stopping the job.
+                        self.log(jid, f"run {shown}", f"exit {done.code} (lock ocupado)")
+                        return "wait", (f"espera: {done.err.strip() or done.out.strip()}")
                     if done.code not in (0, 1):
                         self.log(jid, f"run {shown}", f"exit {done.code}")
                         return "stopped", (f"`{shown}` salió con código {done.code}: "

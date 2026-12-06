@@ -1183,8 +1183,32 @@ class MergeTests(MergeBase):
 
     # ---- T4b: the Cultivadora harvests the job once it is merged
 
-    def lessons(self):
-        return self.root / "atta" / "memory" / "lessons.md"
+    # M2 J2: lessons are one file each, committed by the spine in the job's PR; the main checkout
+    # only sees them once GitHub merged and the checkout was fast-forwarded.
+    def lessons_dir(self):
+        return self.root / "atta" / "memory" / "lessons"
+
+    def lessons_text(self):
+        return "".join(p.read_text(encoding="utf-8")
+                       for p in sorted(self.lessons_dir().glob("*.md")))
+
+    def ratchet_numbers(self):
+        """The untracked sidecar (J2): lesson slug → ratchet issue number."""
+        path = self.jobs_dir / ".ratchet.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+    def github_merges(self):
+        """What GitHub does on `gh pr merge`: the integration branch becomes the merged sha (the
+        fake gh only records the call), so the post-merge refresh brings the PR into the checkout."""
+        real = flow.github.merge_pr
+
+        def merged(number, sha, method):
+            real(number, sha, method)
+            git(self.origin, "update-ref", "refs/heads/develop", sha)
+
+        patcher = mock.patch.object(flow.github, "merge_pr", side_effect=merged)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_merge_harvests_the_job_preventions(self):
         write(self.store.job_dir(JID) / "round-1" / "review-code.md",
@@ -1193,20 +1217,26 @@ class MergeTests(MergeBase):
               "PREVENTION: Probar la constante nueva antes de exportarla\n")
         code, out, err = self.merge()
         self.assertEqual((code, err), (0, ""), out)
-        text = self.lessons().read_text(encoding="utf-8")
+        sha = self.gated_sha()
+        [lesson] = [f for f in git(self.origin, "diff-tree", "--no-commit-id", "--name-only", "-r",
+                                   sha).splitlines() if f.startswith("atta/memory/lessons/")]
+        text = git(self.origin, "show", f"{sha}:{lesson}") + "\n"
         self.assertIn("Regla: Probar la constante nueva antes de exportarla\n", text)
         self.assertIn(f"- {JID}: src/feature.py\n", text)
-        self.assertEqual((self.root / "atta" / "memory" / ".harvested").read_text(
-            encoding="utf-8"), f"{JID}\n")
+        self.assertFalse((self.root / "atta" / "memory").exists())  # nothing untracked in main
         self.assertTrue(self.merge_md().startswith("MERGE: DONE\n"))
         self.assertNotIn("## Avisos", self.merge_md())
 
     RATCHET_RULE = "Usar una regla ast-grep para prohibir eval en src"
 
     def seed_ratchet_lesson(self, issue=None):
-        write(self.lessons(), "## prohibir-eval\nRegla: " + self.RATCHET_RULE + "\nCasos:\n"
-              "- 3-otro: src/x.py\nVeces: 1\nActualizada: 2025-01-01\nMecanizable: ast-grep\n"
-              + (f"Issue: #{issue}\n" if issue else ""))
+        # The lesson is already on develop; this job is its second case (harvested in the PR).
+        self.push_to_develop(
+            "atta/memory/lessons/prohibir-eval.md",
+            "## prohibir-eval\nRegla: " + self.RATCHET_RULE + "\nCasos:\n"
+            "- 3-otro: src/x.py\nVeces: 1\nActualizada: 2025-01-01\nMecanizable: ast-grep\n"
+            + (f"Issue: #{issue}\n" if issue else ""))
+        self.github_merges()
         write(self.store.job_dir(JID) / "round-1" / "review-code.md",
               "VERDICT: CHANGES\n\n## Summary\n\nX.\n\n## Findings\n\n"
               "- [major] src/feature.py:1 — usa eval — quítalo.\n\n"
@@ -1230,8 +1260,8 @@ class MergeTests(MergeBase):
         self.assertIn(f"- {JID}: src/feature.py\n- 3-otro: src/x.py\n", body)
         self.assertIn("si quieres que Atta lo haga, agrégale la label `atta`.", body)
         self.assertTrue(body.endswith("— La Cultivadora · Atta\n"), body)
-        self.assertIn(f"Mecanizable: ast-grep\nIssue: #{number}\n",
-                      self.lessons().read_text(encoding="utf-8"))
+        self.assertEqual(self.ratchet_numbers(), {"prohibir-eval": number})
+        self.assertNotIn("Issue:", self.lessons_text())  # never a tracked file in main
         self.assertIn(f"La Cultivadora abrió el issue #{number} para convertir la lección "
                       "prohibir-eval en una regla.\n", out)
         events = [e for e in read_events(self.store.job_dir(JID))
@@ -1245,8 +1275,8 @@ class MergeTests(MergeBase):
         code, out, err = self.merge()
         self.assertEqual((code, err), (0, ""), out)
         self.assertEqual(self.gh_by("issue", "create"), [])
-        self.assertIn("Veces: 2\n", self.lessons().read_text(encoding="utf-8"))
-        self.assertIn("Issue: #7\n", self.lessons().read_text(encoding="utf-8"))
+        self.assertIn("Veces: 2\n", self.lessons_text())
+        self.assertIn("Issue: #7\n", self.lessons_text())
 
     def test_an_issue_already_on_github_is_reused_never_duplicated(self):
         self.seed_ratchet_lesson()
@@ -1257,7 +1287,7 @@ class MergeTests(MergeBase):
         code, out, err = self.merge()
         self.assertEqual((code, err), (0, ""), out)
         self.assertEqual(self.gh_by("issue", "create"), [])
-        self.assertIn("Issue: #30\n", self.lessons().read_text(encoding="utf-8"))
+        self.assertEqual(self.ratchet_numbers(), {"prohibir-eval": 30})
 
     def test_the_ratchet_label_is_configurable(self):
         self.seed_ratchet_lesson()
@@ -1280,8 +1310,9 @@ class MergeTests(MergeBase):
         def lesson(slug, rule, mech):
             return (f"## {slug}\nRegla: {rule}\nCasos:\n- 3-otro: src/x.py\n- 4-otro: src/y.py\n"
                     f"Veces: 2\nActualizada: 2025-01-01\nMecanizable: {mech}\n")
-        write(self.lessons(), lesson("a-uno", "Regla ast-grep uno sobre foo", "ast-grep") + "\n"
-              + lesson("b-dos", "Regla test dos sobre bar", "test"))
+        write(self.lessons_dir() / "a-uno.md", lesson("a-uno", "Regla ast-grep uno sobre foo",
+                                                      "ast-grep"))
+        write(self.lessons_dir() / "b-dos.md", lesson("b-dos", "Regla test dos sobre bar", "test"))
         real, calls = flow.github.create_issue, []
 
         def flaky(*a, **k):
@@ -1295,12 +1326,12 @@ class MergeTests(MergeBase):
         self.assertEqual((code, self.job()["stage"]), (0, "merged"))
         self.assertEqual(err, "Aviso: No se pudo abrir el issue atta:ratchet de la lección "
                               "b-dos: HTTP 502\n")
-        self.assertEqual(self.lessons().read_text(encoding="utf-8").count("Issue: #"), 1)
+        self.assertEqual(len(self.ratchet_numbers()), 1)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(flow._ratchet(self.root, self.cfg, self.store, JID), [])
         self.assertEqual([c[3] for c in self.gh_by("issue", "create")],
                          ["Ratchet: a-uno", "Ratchet: b-dos"])
-        self.assertEqual(self.lessons().read_text(encoding="utf-8").count("Issue: #"), 2)
+        self.assertEqual(len(self.ratchet_numbers()), 2)
 
     def test_a_ratchet_failure_is_a_warning_that_never_blocks(self):
         self.seed_ratchet_lesson()
@@ -1313,20 +1344,20 @@ class MergeTests(MergeBase):
         self.assertTrue(err.startswith("Aviso: No se pudo abrir el issue atta:ratchet de la "
                                        "lección prohibir-eval: "), err)
         self.assertIn("## Avisos", self.merge_md())
-        self.assertNotIn("Issue:", self.lessons().read_text(encoding="utf-8"))
-        self.assertIn("Veces: 2\n", self.lessons().read_text(encoding="utf-8"))
+        self.assertNotIn("Issue:", self.lessons_text())
+        self.assertIn("Veces: 2\n", self.lessons_text())
 
     def test_harvest_failure_is_a_warning_that_never_blocks(self):
-        write(self.lessons(), "## Mal Nombre\n")
+        self.push_to_develop("atta/memory/lessons/mal-nombre.md", "## Mal Nombre\n")
         code, out, err = self.merge()
         self.assertEqual(code, 0, err)
         self.assertEqual(self.job()["stage"], "merged")
-        warning = (f"No se pudieron cosechar las lecciones de {JID}: atta/memory/lessons.md "
+        warning = (f"No se pudieron cosechar las lecciones de {JID}: "
+                   "atta/memory/lessons/mal-nombre.md "
                    "está dañado (línea 1): «Mal Nombre» no es un nombre de lección válido. "
                    "Corrígelo a mano o restáuralo desde git; Atta no lo tocó.")
         self.assertEqual(err, f"Aviso: {warning}\n")
         self.assertIn(f"## Avisos\n\n- {warning}\n", self.merge_md())
-        self.assertEqual(self.lessons().read_text(encoding="utf-8"), "## Mal Nombre\n")
         sha = self.gh_by("pr", "merge")[0][-1]
         self.assert_post_merge_done(sha)
 
@@ -2269,6 +2300,7 @@ class LeasedPushTests(HandoffBase):
         code, out, err = self.handoff()
         self.assertEqual((code, err), (0, ""), out)
         self.assertEqual(self.job()["stage"], "awaiting-merge")
+        new = self.job()["spine_commit"]  # J2: what is pushed is the spine's commit on top
         self.assertEqual(self.origin_sha(f"refs/heads/{BRANCH}"), new)
         self.assertEqual(self.git_calls.count(self.leased_call(BRANCH, old)), 1)
         self.assertEqual([c for c in self.pushes() if c != self.leased_call(BRANCH, old)], [])
@@ -2283,6 +2315,7 @@ class LeasedPushTests(HandoffBase):
         code, out, err = self.merge()
         self.assertEqual((code, err), (0, ""), out)
         self.assertEqual(self.job()["stage"], "merged")
+        new = self.job()["spine_commit"]  # J2: the merge stays at the spine's final commit
         self.assertEqual([(e["branch"], e["old"], e["new"])
                           for e in self.events_named("force_push")], [(BRANCH, old, new)])
         self.assertEqual(self.gh_by("pr", "merge"),
@@ -2303,6 +2336,7 @@ class LeasedPushTests(HandoffBase):
         self.assertEqual(code, 1, out)
         self.assertEqual(self.origin_sha(f"refs/heads/{BRANCH}"), moved["sha"])
         self.assertEqual(self.job()["stage"], "needs-human")
+        new = git(self.wt(), "rev-parse", "HEAD")  # J2: the local tip is the spine's commit
         reason = (f"No empujé {BRANCH}: alguien más empujó a esa rama después de que la espina "
                   f"la trajo (esperaba {old}, en origin hay {moved['sha']}; mi rama local está "
                   f"en {new}). No reintento ni piso su trabajo: revísalo.")
@@ -2348,20 +2382,20 @@ class LeasedPushTests(HandoffBase):
         pushed = self.origin_sha(f"refs/heads/{BRANCH}")
         foreign = self.foreign_commit()
         code, out, err = self.handoff()
-        self.assert_foreign_kept(code, err, foreign, pushed, pushed)
+        self.assert_foreign_kept(code, err, foreign, pushed, git(self.wt(), "rev-parse", "HEAD"))
 
     def test_merge_never_rewinds_a_commit_pushed_before_the_fetch(self):
         pushed = self.origin_sha(f"refs/heads/{BRANCH}")
         foreign = self.foreign_commit()
         code, out, err = self.merge()
-        self.assert_foreign_kept(code, err, foreign, pushed, pushed)
+        self.assert_foreign_kept(code, err, foreign, pushed, git(self.wt(), "rev-parse", "HEAD"))
 
     def test_rebased_branch_with_a_foreign_commit_on_origin_is_not_forced(self):
         pushed = self.origin_sha(f"refs/heads/{BRANCH}")
         foreign = self.foreign_commit()
         old, new = self.rebase_from(pushed)
         code, out, err = self.handoff()
-        self.assert_foreign_kept(code, err, foreign, pushed, new)
+        self.assert_foreign_kept(code, err, foreign, pushed, git(self.wt(), "rev-parse", "HEAD"))
 
     def rebase_from(self, pushed):
         git(self.wt(), "commit", "-q", "--amend", "-m", "feature reescrita")
@@ -2373,7 +2407,7 @@ class LeasedPushTests(HandoffBase):
         self.store.save(job)
         old, new = self.rebase()
         code, out, err = self.handoff()
-        self.assert_foreign_kept(code, err, old, None, new)
+        self.assert_foreign_kept(code, err, old, None, git(self.wt(), "rev-parse", "HEAD"))
         self.assertNotIn("pushed_sha", self.job())
 
     @unittest.skipIf(os.name == "nt", "el hook pre-receive necesita un shell POSIX")
@@ -2395,7 +2429,8 @@ class LeasedPushTests(HandoffBase):
         old, new = self.rebase()
         self.assertEqual(self.job()["pushed_sha"], old)
         self.ok("handoff", JID)
-        self.assertEqual(self.job()["pushed_sha"], new)
+        self.assertEqual(self.job()["pushed_sha"], self.job()["spine_commit"])  # J2
+        self.assertNotEqual(self.job()["pushed_sha"], new)
         self.assert_only_leased_force(BRANCH, old)
 
     def test_fast_forward_push_stays_plain(self):
@@ -2617,12 +2652,12 @@ class AwaitingMergeTests(HandoffBase):
         self.assertEqual(self.merge(), (0, f"El job {JID} ya está mergeado: nada que hacer.\n",
                                         ""))
 
-    def test_human_merge_harvests_the_job_once(self):
+    def test_human_merge_writes_no_lessons_in_the_main_checkout(self):
+        # J2: the lessons travel in the PR the person merged; nothing is harvested untracked here.
         self.set_pr(state="MERGED", headRefOid=self.sha)
         code, out, err = self.merge()
         self.assertEqual((code, err), (0, ""), out)
-        harvested = self.root / "atta" / "memory" / ".harvested"
-        self.assertEqual(harvested.read_text(encoding="utf-8"), f"{JID}\n")
+        self.assertFalse((self.root / "atta" / "memory").exists())
 
     def test_human_merge_with_extra_commits_records_the_merged_sha(self):
         # The human may push fixes: Atta does not require the Filtro's sha, it records GitHub's.

@@ -37,9 +37,22 @@ are listed under a warning line), `## Tests`, `## Acceptance` and `Closes #<issu
 build.md, with any of those sections empty or missing, or without the template, the body is the
 previous one-line text. An existing PR is never edited.
 
-Lessons (T4b, S6): once a job is merged (by Atta or by a person), `_finish_merge` harvests its
-`PREVENTION:` lines into `atta/memory/lessons.md` (memory.Lessons.harvest, idempotent) as the
-last isolated post-merge step: a failure is one more warning, never a block.
+Memory travels in the PR (M2 J2, S8): after the Reina's APPROVE and before the Filtro of the merge
+(`_sync_gate_push`, so it also covers `handoff` and the resume of an interrupted merge) the spine
+harvests the job's `PREVENTION:` lines into `atta/memory/lessons/<slug>.md`, writes the journal
+`atta/journal/<job>.md` INSIDE the job worktree and makes ONE commit on `atta/<id>` with the trailer
+`Atta-Spine: journal`, touching only those two folders (`_spine_commit`). Its sha goes to job.json
+(`spine_commit`, and `spine_commits` for every one the job made). The Filtro excludes it from
+protected_paths, FILES: (K8) and the K7 «diff changed» comparison only when the sha is recorded,
+the trailer is there and it touches nothing else (gate.spine_exempt_paths); merge-checks run on that
+final sha and the merge stays at it (K6). Idempotent: nothing to commit means no commit (a commit
+the spine made but could not record before dying is adopted through `spine_pending`). A harvest or
+git failure is a warning (`## Avisos`), never a block, and leaves the worktree as it was. A legacy
+untracked `atta/memory/lessons.md` of the main checkout is converted inside that same commit. When
+the sync with the base conflicts ONLY in spine files, the spine takes the base's version and its
+own commit regenerates them on top (event `sync_spine_regen`), without sending the job to build.
+Once the job is merged, the post-merge tail refreshes the main checkout, retires the legacy file
+(renamed `lessons.md.migrated`) when the base already has every lesson, and runs the ratchet.
 
 Safe sync (F3.x, K7/S4/S2): `_sync_gate_push` captures the job's own diff
 (`git diff origin/<integration>...HEAD`, per file, hunk numbers and `index` ids stripped, context
@@ -82,26 +95,61 @@ from __future__ import annotations
 
 import hashlib
 import json
+import contextlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import tempfile
 from pathlib import Path
 
-from . import baseline, branches, config, deps, feedback, fresh, gate, github, intake, issue, machine, memory, project, stall, voice
+from . import baseline, branches, config, deps, feedback, fresh, gate, github, intake, issue, journal, machine, memory, project, stall, voice
 from .board import summary as artifact_summary
 from .github import GhError
 from .ids import InvalidId, job_id as make_job_id
 from .events import append_event
 from .initcmd import LABEL_STYLE
-from .lock import LockTimeout, job_lock
+from . import lock
+from .lock import BUSY_EXIT, LockBusy, LockTimeout, base_lock, git_lock, job_lock
 from .next import _fresh, build_section_map, handoff_recovery
 from .store import JOB_FILE, JobStore, StoreError, _replace
 from .timeutil import to_iso, utcnow
 
 OK, NEGATIVE, REFUSED = 0, 1, 2
+
+# C7: waits (seconds) for the lock per base branch and for the short git lock. Lock order, always:
+# base lock → job lock → git lock (see lock.py). The base lock is never held while waiting for a
+# person or an LLM: merge, handoff, rework and the sync with the base do neither.
+BASE_LOCK_WAIT_S = 300.0
+GIT_LOCK_WAIT_S = lock.GIT_LOCK_WAIT_S
+
+
+_post = threading.local()   # `deferred`: post-merge tail queued while the base lock is held;
+#                             `warnings`: spine-commit warnings of this command (J2)
+
+
+def _spine_warn(message: str) -> None:
+    if getattr(_post, "warnings", None) is None:
+        _post.warnings = []
+    _post.warnings.append(message)
+
+
+def _take_spine_warnings() -> list[str]:
+    taken, _post.warnings = list(getattr(_post, "warnings", None) or []), []
+    return taken
+
+
+def _base_lock(jobs: JobStore, cfg: dict):
+    """Merges, rework and the sync toward one base branch (integration_branch) go one at a time.
+    Waits up to BASE_LOCK_WAIT_S, then LockBusy (exit 3, nothing written by this command)."""
+    return base_lock(jobs.root, cfg["integration_branch"], timeout=BASE_LOCK_WAIT_S)
+
+
+def _git_lock(jobs: JobStore):
+    """Short lock around git commands that touch the main checkout (fetch, worktree, branch)."""
+    return git_lock(jobs.root, timeout=GIT_LOCK_WAIT_S)
 GIT_TIMEOUT_S = 600
 WORKTREES_DIR = ".worktrees"
 DECISION_FILE = "decision.md"
@@ -177,7 +225,9 @@ def _push(worktree: Path, branch: str, cfg: dict, *, job: dict | None = None,
     if owned and lease:
         remote = git(worktree, "ls-remote", "origin", f"refs/heads/{branch}").stdout.split()
         if remote:
-            git(worktree, "fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
+            with (_git_lock(jobs) if jobs is not None else contextlib.nullcontext()):
+                git(worktree, "fetch", "origin",
+                    f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
             tip = git(worktree, "rev-parse", "--verify",
                       f"refs/remotes/origin/{branch}").stdout.strip()
             local = git(worktree, "rev-parse", "--verify", f"refs/heads/{branch}").stdout.strip()
@@ -395,6 +445,13 @@ def _check_base(args, cfg, jobs: JobStore):
     A failure of the check itself is a warning, never a reason to stop."""
     try:
         return baseline.ensure(args.root, cfg, jobs_dir=jobs.root)
+    except LockBusy as exc:
+        # The git lock (not the baseline lock) stayed busy: say so; `enforce` still fails closed.
+        print(f"Aviso: no pude chequear la base: {exc}", file=sys.stderr)
+        sha = baseline.resolve_sha(args.root, cfg)
+        if baseline.mode_of(cfg) == "enforce" and sha:
+            return sha, {"sha": sha, "result": baseline.BUSY}
+        return None
     except LockTimeout:
         # Only `enforce` (or a refresh) waits for the lock. Fail closed: no new job without
         # the result, and say the check is still running.
@@ -591,7 +648,7 @@ def _refresh_main_checkout(args, cfg, jobs: JobStore) -> None:
     carries ATTA_CONDUCTOR and skips it). Notes go to stderr, so `--json` stays clean."""
     if os.environ.get("ATTA_CONDUCTOR"):
         return
-    result = fresh.refresh_main(Path(args.root), cfg)
+    result = fresh.refresh_main(Path(args.root), cfg, jobs_dir=jobs.root)
     fresh.record(jobs.root, result)
     if not result["ok"]:
         print(f"Aviso: no pude actualizar el checkout principal: {result['message']}",
@@ -739,8 +796,8 @@ def _start_prepare(args, cfg, jobs: JobStore, job_list: list[dict]) -> dict:
                                 f"todavía no {'están mergeados' if many else 'está mergeado'}: "
                                 "no lo arranco.")
             raise FlowError(f"#{number}: {verdict['reason']}")
-    comments = github.filter_comments(data.get("comments"), github.login_of(data.get("author")),
-                                      github.operator())
+    comments = github.drop_journal(github.filter_comments(
+        data.get("comments"), github.login_of(data.get("author")), github.operator()))
     title = data.get("title") or ""
     # H3: the base is checked before a NEW job exists (nothing is stored when `enforce` refuses).
     base = _check_base(args, cfg, jobs)
@@ -901,8 +958,8 @@ def cmd_refresh(args, cfg, jobs: JobStore) -> int:
     if queue_label not in github.labels_of(data):
         raise FlowError(f"El issue #{number} ya no tiene la label {queue_label}: salió de la "
                         f"cola; no actualicé {jid}.")
-    comments = github.filter_comments(data.get("comments"), github.login_of(data.get("author")),
-                                      github.operator())
+    comments = github.drop_journal(github.filter_comments(
+        data.get("comments"), github.login_of(data.get("author")), github.operator()))
     text = issue.render(number, data.get("title") or job.get("title") or "", data.get("body"),
                         comments, allowed_authors={c["author"] for c in comments})
     job_dir = jobs.job_dir(jid)
@@ -932,9 +989,10 @@ def cmd_worktree(args, cfg, jobs: JobStore) -> int:
     integration = cfg["integration_branch"]
     # Absolute: `atta next` and the guard read job["worktree"] from any cwd.
     path = Path(os.path.abspath(Path(args.root) / WORKTREES_DIR / jid))
-    git(args.root, "fetch", "origin")
-    git(args.root, "worktree", "add", "--no-track", "-b", branch, str(path),
-        f"origin/{integration}")
+    with _git_lock(jobs):
+        git(args.root, "fetch", "origin")
+        git(args.root, "worktree", "add", "--no-track", "-b", branch, str(path),
+            f"origin/{integration}")
     _update(jobs, jid, worktree=str(path), branch=branch)
     print(f"Worktree listo en {path} (rama {branch}, desde origin/{integration}).")
     return OK
@@ -1185,11 +1243,13 @@ def _retire_decision(job_dir: Path) -> None:
     os.replace(current, job_dir / f"decision-{k}.md")
 
 
-def _escalate(jobs: JobStore, job: dict, reason: str, code: int, cfg: dict) -> int:
-    """Any merge failure: reason to merge.md, decision.md retired, job to needs-human, Reina
-    comment, label."""
+def _escalate(jobs: JobStore, job: dict, reason: str, code: int, cfg: dict,
+              warnings: list[str] | None = None) -> int:
+    """Any merge failure: reason to merge.md (with the spine commit's warnings, if any),
+    decision.md retired, job to needs-human, Reina comment, label."""
     jid = job["id"]
-    _write_merge_md(jobs.job_dir(jid), "FAIL", reason)
+    spine = _take_spine_warnings() if warnings is None else list(warnings)
+    _write_merge_md(jobs.job_dir(jid), "FAIL", reason, warnings=spine or None)
     _retire_decision(jobs.job_dir(jid))
     machine.advance(jobs, jid, "needs-human")
     try:
@@ -1202,6 +1262,8 @@ def _escalate(jobs: JobStore, job: dict, reason: str, code: int, cfg: dict) -> i
     except GhError as exc:
         _err(f"Aviso: no se pudo poner la label en el issue #{job['issue']}: {exc}")
     _err(reason)
+    for warning in spine:
+        _err(f"Aviso: {warning}")
     return code
 
 
@@ -1226,7 +1288,7 @@ _DIFF_FILE = re.compile(r"^diff --git a/(.*) b/(.*)$")
 _HUNK = re.compile(r"^@@ .*? @@.*$")
 
 
-def _job_diff(wt: Path, integration: str) -> dict[str, str]:
+def _job_diff(wt: Path, integration: str, spine=None) -> dict[str, str]:
     """The job's own diff against origin/<integration> (`git diff origin/<integration>...HEAD`,
     from the merge base) as {path: digest}.
 
@@ -1236,7 +1298,18 @@ def _job_diff(wt: Path, integration: str) -> dict[str, str]:
     what the job changes; the `index` line is kept for binary files, where it is the content).
     Context lines stay in: when the integration branch edits next to the job's hunks the
     reviewers saw different code, which `git patch-id` (changed lines only) would miss.
+
+    `spine` (J2): the shas job.json records for the spine's own journal/lessons commits; the
+    paths only those commits changed (gate.spine_exempt_paths) are left out, so adding or
+    regenerating them never counts as «the diff changed».
     """
+    exempt: set[str] = set()
+    if spine:
+        base = git(wt, "rev-parse", "--verify", "-q", f"origin/{integration}",
+                   check=False).stdout.strip()
+        head = git(wt, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip()
+        if base and head:
+            exempt = gate.spine_exempt_paths(wt, base, head, spine)
     text = git(wt, "diff", "--no-color", "--no-ext-diff", "--no-renames",
                f"origin/{integration}...HEAD").stdout
     sections: dict[str, list[str]] = {}
@@ -1245,6 +1318,9 @@ def _job_diff(wt: Path, integration: str) -> dict[str, str]:
         match = _DIFF_FILE.match(line)
         if match:
             path = match.group(2)
+            if path in exempt and match.group(1) == path:
+                path = None
+                continue
             sections[path] = []
         if path is None:
             continue
@@ -1269,6 +1345,12 @@ def _diff_changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
 
 
 def _sync_gate_push(args, cfg, jobs: JobStore, job: dict, wt: Path, via: str = "merge") -> str:
+    with _base_lock(jobs, cfg):  # reentrant: callers already hold it
+        return _sync_gate_push_locked(args, cfg, jobs, job, wt, via)
+
+
+def _sync_gate_push_locked(args, cfg, jobs: JobStore, job: dict, wt: Path,
+                           via: str = "merge") -> str:
     """Sync with origin/<integration>, run merge-checks, push; return the sha that passed.
 
     K7 (S1): the job's own diff is captured before the fetch and again after a clean merge. If
@@ -1284,12 +1366,21 @@ def _sync_gate_push(args, cfg, jobs: JobStore, job: dict, wt: Path, via: str = "
         raise _MergeFailure(f"El worktree de {job['id']} está en «{current or 'HEAD suelto'}», "
                             f"no en {branch}.")
     _check_pr(github.view_pr(number), branch, cfg)
-    before = _job_diff(wt, integration)
-    git(wt, "fetch", "origin")
+    before = _job_diff(wt, integration, _spine_shas(jobs, job["id"]))
+    with _git_lock(jobs):  # refs/remotes/origin/* are shared with the main checkout
+        git(wt, "fetch", "origin")
     merged = git(wt, "merge", "--no-edit", f"origin/{integration}", check=False)
     room = _sync_budget_left(job, cfg, counted=job["stage"] == "merging")
     if merged.returncode != 0:
         conflicts = git(wt, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
+        if conflicts and all(gate.is_spine_path(c) for c in conflicts) \
+                and _resolve_spine_conflicts(wt, conflicts):
+            with job_lock(jobs.job_dir(job["id"])):
+                append_event(jobs.job_dir(job["id"]), {
+                    "ts": to_iso(utcnow()), "job": job["id"], "event": "sync_spine_regen",
+                    "files": conflicts, "via": via})
+            merged = subprocess.CompletedProcess([], 0, "", "")
+    if merged.returncode != 0:
         git(wt, "merge", "--abort", check=False)
         if conflicts:
             if room:
@@ -1301,7 +1392,7 @@ def _sync_gate_push(args, cfg, jobs: JobStore, job: dict, wt: Path, via: str = "
                                 f"{', '.join(conflicts)}.")
         detail = (merged.stderr or merged.stdout).strip()
         raise _MergeFailure(f"No se pudo sincronizar con origin/{integration}: {detail}")
-    after = _job_diff(wt, integration)
+    after = _job_diff(wt, integration, _spine_shas(jobs, job["id"]))
     if after != before:
         paths = _diff_changes(before, after)
         if not room:
@@ -1318,6 +1409,7 @@ def _sync_gate_push(args, cfg, jobs: JobStore, job: dict, wt: Path, via: str = "
             "review", {"event": "sync_diff", "before": _diff_id(before),
                        "after": _diff_id(after), "paths": paths, "via": via},
             voice.sync_diff_review(number, integration, paths))
+    _spine_commit(args, cfg, jobs, job, wt)  # J2: memory travels in the PR; the Filtro runs on it
     round_dir = jobs.job_dir(job["id"]) / f"round-{job['total_rounds'] + 1}"
     try:
         result = gate.run_gate(Path(args.root), wt, job, round_dir,
@@ -1340,6 +1432,258 @@ def _sync_gate_push(args, cfg, jobs: JobStore, job: dict, wt: Path, via: str = "
     return result.commit
 
 
+# ---------------------------------------------------------------- J2: the spine commit
+
+SPINE_PATHS = ("atta/journal", "atta/memory/lessons")   # git pathspecs of what the commit may touch
+SPINE_SUBJECT = "chore(atta): bitácora y lecciones de {jid}"
+
+
+def _spine_shas(jobs: JobStore, jid: str) -> list[str]:
+    """The shas job.json records for the spine's own commits (empty when none)."""
+    try:
+        job = jobs.load(jid)
+    except StoreError:
+        return []
+    shas = list(job.get("spine_commits") or [])
+    if job.get("spine_commit") and job["spine_commit"] not in shas:
+        shas.append(job["spine_commit"])
+    return [s for s in shas if isinstance(s, str)]
+
+
+def _ident(wt: Path) -> list[str]:
+    """`-c` options giving the commit an identity when git has none configured."""
+    if git(wt, "config", "user.email", check=False).stdout.strip():
+        return ["-c", "commit.gpgsign=false"]
+    return ["-c", "user.name=Atta", "-c", "user.email=atta@users.noreply.github.com",
+            "-c", "commit.gpgsign=false"]
+
+
+def _resolve_spine_conflicts(wt: Path, conflicts: list[str]) -> bool:
+    """A sync merge in progress conflicts ONLY in spine files: take the base's version of each
+    (`--theirs` is origin/<integration> in this merge) and finish the merge; the spine commit then
+    regenerates them on top, without an LLM. False (merge aborted) when any step fails."""
+    for path in conflicts:
+        if git(wt, "checkout", "--theirs", "--", path, check=False).returncode == 0:
+            ok = git(wt, "add", "--", path, check=False).returncode == 0
+        else:  # deleted on the base
+            ok = git(wt, "rm", "-q", "--", path, check=False).returncode == 0
+        if not ok:
+            git(wt, "merge", "--abort", check=False)
+            return False
+    done = git(wt, *_ident(wt), "commit", "--no-edit", "--no-verify", "-q", check=False)
+    if done.returncode != 0:
+        git(wt, "merge", "--abort", check=False)
+        return False
+    return True
+
+
+class _SpineRefused(Exception):
+    """The spine must not commit now (something it did not write is in its folders). Nothing is
+    rolled back: whatever is there stays, and the Filtro's dirty and protected checks decide."""
+
+
+def _spine_rollback(wt: Path, files: list[str]) -> None:
+    """Undo what a failed step wrote: only the explicit `files` it touched, back to HEAD (or gone
+    when they were new). Never a directory sweep."""
+    for path in files:
+        git(wt, "reset", "-q", "--", path, check=False)
+        git(wt, "checkout", "-q", "--", path, check=False)
+        git(wt, "clean", "-fq", "--", path, check=False)
+
+
+def _spine_files(wt: Path, lessons: memory.Lessons, jid: str) -> list[str]:
+    """Repo-relative paths the spine wrote: the lesson files it changed and the journal."""
+    rel = [f"{memory.MEMORY_RELPATH.as_posix()}/{memory.LESSONS_DIR}/{slug}.md"
+           for slug in lessons.written]
+    return rel + [(journal.JOURNAL_RELPATH / f"{jid}.md").as_posix()]
+
+
+def _spine_commit(args, cfg, jobs: JobStore, job: dict, wt: Path) -> None:
+    """After the Reina's APPROVE and before the Filtro of the merge (merge, handoff, resume): write
+    the job's lessons and journal into the worktree and commit them once (module docstring).
+    Never raises: a failure is a warning, the files it wrote are rolled back and the merge goes
+    on."""
+    jid = job["id"]
+    lessons = memory.Lessons(wt, lock=False)
+    try:
+        _spine_commit_locked(args, cfg, jobs, job, wt, lessons)
+    except _SpineRefused as exc:
+        _spine_clear_pending(jobs, jid, wt)
+        _spine_warn(f"No se commiteó la bitácora ni las lecciones de {jid}: {exc}")
+    except (memory.LessonsError, LockTimeout) as exc:
+        _spine_failed(jobs, jid, wt, lessons)
+        _spine_warn(f"No se pudieron cosechar las lecciones de {jid}: {exc}")
+    except Exception as exc:  # noqa: BLE001 - the memory never stops a merge
+        _spine_failed(jobs, jid, wt, lessons)
+        _spine_warn(f"No se pudo commitear la bitácora y las lecciones de {jid}: "
+                    f"{type(exc).__name__}: {exc}")
+
+
+def _spine_failed(jobs: JobStore, jid: str, wt: Path, lessons: memory.Lessons) -> None:
+    try:
+        _spine_rollback(wt, _spine_files(wt, lessons, jid))
+    except Exception:  # noqa: BLE001
+        pass
+    _spine_clear_pending(jobs, jid, wt)
+
+
+def _spine_clear_pending(jobs: JobStore, jid: str, wt: Path) -> None:
+    """Drop `spine_pending` unless the commit it announced exists (then it is for the next run)."""
+    try:
+        mark = jobs.load(jid).get("spine_pending")
+        if not mark:
+            return
+        head = git(wt, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip()
+        if isinstance(mark, dict) and mark.get("parent") != head:
+            return
+        _update(jobs, jid, spine_pending=False)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _spine_dirs_problem(wt: Path) -> str | None:
+    """Why the spine must not commit now, or None: a symlinked folder, or anything uncommitted
+    (tracked edits, planted untracked files) under atta/journal or atta/memory."""
+    for rel in ("atta", "atta/journal", "atta/memory", "atta/memory/lessons"):
+        if (wt / rel).is_symlink():
+            return f"{rel} es un enlace simbólico; no escribo a través de él."
+    dirty = git(wt, "status", "--porcelain", "--untracked-files=all", "--",
+                "atta/journal", "atta/memory").stdout.strip()
+    if dirty:
+        first = dirty.splitlines()[0].strip()
+        return ("hay cambios sin commitear en atta/journal o atta/memory que la espina no "
+                f"escribió ({first}); revísalos: el Filtro no deja pasar un worktree sucio.")
+    return None
+
+
+def _spine_ignored(wt: Path, jid: str) -> str | None:
+    """Why the spine cannot add its files (the project's .gitignore ignores them), or None."""
+    jdir = journal.JOURNAL_RELPATH.as_posix()
+    ldir = f"{memory.MEMORY_RELPATH.as_posix()}/{memory.LESSONS_DIR}"
+    # (folders with a trailing slash too: a `dir/` pattern only matches what git sees as a directory)
+    probes = [f"{jdir}/", f"{ldir}/", f"{jdir}/{jid}.md", f"{ldir}/leccion.md"]
+    if any(git(wt, "check-ignore", "-q", "--", probe, check=False).returncode == 0
+           for probe in probes):  # (`-q` takes one path at a time)
+        return ("el .gitignore del proyecto ignora atta/journal o atta/memory/lessons, así que la "
+                "memoria no puede viajar en el PR. Quita esa línea del .gitignore (solo "
+                "/atta/jobs/ y /.worktrees/ deben ignorarse) y repite el merge.")
+    return None
+
+
+def _spine_resume(jobs: JobStore, jid: str, wt: Path, integration: str) -> None:
+    """Crash windows of an earlier run, read from its `spine_pending` mark {parent, tree}:
+    - HEAD moved past `parent`: the commit exists but was never recorded: adopt it when its
+      parent and tree match the mark (never stack a second one);
+    - HEAD is still `parent` and the index holds exactly `tree`: the spine died after staging;
+      its own staged files (spine paths only) are rolled back before retrying;
+    - anything else: the mark is dropped (the checks below refuse what is left)."""
+    mark = jobs.load(jid).get("spine_pending")
+    if not mark:
+        return
+    if not isinstance(mark, dict):
+        _update(jobs, jid, spine_pending=False)
+        return
+    head = git(wt, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip()
+    if head != mark.get("parent"):
+        _adopt_spine_commit(jobs, jid, wt, integration, mark)
+        return
+    staged = set(git(wt, "diff", "--cached", "--name-only").stdout.split("\n")) - {""}
+    if staged and git(wt, "write-tree").stdout.strip() == mark.get("tree") \
+            and all(gate.is_spine_path(p) for p in staged):
+        _spine_rollback(wt, sorted(staged))
+    _update(jobs, jid, spine_pending=False)
+
+
+def _spine_commit_locked(args, cfg, jobs: JobStore, job: dict, wt: Path,
+                         lessons: memory.Lessons) -> None:
+    jid, root = job["id"], Path(args.root)
+    integration = cfg["integration_branch"]
+    _spine_resume(jobs, jid, wt, integration)
+    problem = _spine_dirs_problem(wt) or _spine_ignored(wt, jid)
+    if problem:
+        raise _SpineRefused(problem)
+    legacy = root / memory.MEMORY_RELPATH / memory.LESSONS_FILE
+    migrated = lessons.migrate_legacy(legacy, root=root) if legacy.is_file() else []
+    lessons.harvest(jid, jobs_dir=jobs.root, collect_root=root)
+    journal.write(root, jobs.root, jid, dest=wt)
+    files = _spine_files(wt, lessons, jid)
+    status = git(wt, "status", "--porcelain", "--untracked-files=all", "--", *files).stdout
+    if not status.strip():
+        return
+    current = jobs.load(jid)
+    git(wt, "add", "--", *files)
+    staged = set(git(wt, "diff", "--cached", "--name-only").stdout.split("\n")) - {""}
+    if staged - set(files):
+        _spine_rollback(wt, files)
+        raise _SpineRefused("hay otros cambios en el índice del worktree: "
+                            f"{', '.join(sorted(staged - set(files))[:3])}.")
+    head = git(wt, "rev-parse", "--verify", "HEAD").stdout.strip()
+    tree = git(wt, "write-tree").stdout.strip()
+    _update(jobs, jid, spine_pending={"parent": head, "tree": tree})
+    git(wt, *_ident(wt), "commit", "-q", "--no-verify", "-m", SPINE_SUBJECT.format(jid=jid),
+        "-m", gate.SPINE_TRAILER, "--", *files)
+    sha = git(wt, "rev-parse", "--verify", "HEAD").stdout.strip()
+    parent = git(wt, "rev-parse", "--verify", "-q", "HEAD^", check=False).stdout.strip()
+    made = git(wt, "rev-parse", "--verify", "-q", "HEAD^{tree}", check=False).stdout.strip()
+    # F7: record only the commit this step made (its parent was HEAD, its tree the staged one)
+    if parent != head or made != tree:
+        raise _SpineRefused("el commit de la espina no quedó como se esperaba (otro commit o "
+                            "cambio en el índice mientras se hacía); no lo registro.")
+    shas = [s for s in _spine_shas(jobs, jid) if s != sha] + [sha]
+    _update(jobs, jid, spine_commit=sha, spine_commits=shas, spine_pending=False,
+            spine_migrated=bool(current.get("spine_migrated") or migrated))
+
+
+def _adopt_spine_commit(jobs: JobStore, jid: str, wt: Path, integration: str, mark: dict) -> None:
+    """The spine committed but died before recording the sha. `spine_pending` (parent and tree it
+    saw just before committing) is its own mark in job.json: HEAD is adopted only when its
+    parent and tree are exactly those and it is a valid spine commit. A trailer alone, or a
+    mark that does not match, never adopts; the mark is dropped either way."""
+    head = git(wt, "rev-parse", "--verify", "HEAD").stdout.strip()
+    parent = git(wt, "rev-parse", "--verify", "-q", "HEAD^", check=False).stdout.strip()
+    tree = git(wt, "rev-parse", "--verify", "-q", "HEAD^{tree}", check=False).stdout.strip()
+    base = git(wt, "merge-base", "HEAD", f"origin/{integration}", check=False).stdout.strip()
+    if (base and parent and parent == mark.get("parent") and tree == mark.get("tree")
+            and gate._valid_spine_commit(wt, head, head, base) is not None):
+        shas = [s for s in _spine_shas(jobs, jid) if s != head] + [head]
+        _update(jobs, jid, spine_commit=head, spine_commits=shas, spine_pending=False)
+    else:
+        _update(jobs, jid, spine_pending=False)
+
+
+def _refresh_after_merge(args, cfg, jobs: JobStore) -> list[str]:
+    """Fast-forward the main checkout so it has the PR's lessons; a refresh that did not work
+    (dirty, other branch, no network) is a warning, never silent."""
+    result = fresh.refresh_main(args.root, cfg, jobs.root)
+    if result.get("ok") is False:
+        return [f"No pude poner al día el checkout principal ({result.get('kind')}): "
+                f"{result.get('message')}"]
+    return []
+
+
+def _retire_legacy(root) -> list[str]:
+    """After a merge: the legacy untracked `atta/memory/lessons.md` of the main checkout is renamed
+    `lessons.md.migrated` once the base (already fast-forwarded into the checkout) has a file for
+    every one of its lessons; until then it stays and keeps being read."""
+    store = memory.Lessons(root)
+    legacy = store.path
+    if not legacy.is_file():
+        return []
+    rel = f"{memory.MEMORY_RELPATH.as_posix()}/{memory.LESSONS_FILE}"
+    if git(root, "ls-files", "--error-unmatch", "--", rel, check=False).returncode == 0:
+        return []  # tracked: renaming it would leave a deletion and an untracked file (doctor says `git rm`)
+    slugs = [l.slug for l in store.load_legacy()]
+    if not all(store.path_of(slug).is_file() for slug in slugs):
+        return []
+    target = legacy.with_name(legacy.name + memory.MIGRATED_SUFFIX)
+    n = 1
+    while target.exists():
+        n += 1
+        target = legacy.with_name(f"{legacy.name}{memory.MIGRATED_SUFFIX}-{n}")
+    os.replace(legacy, target)
+    return []
+
+
 def _next_feedback(job_dir: Path) -> Path:
     k = 1
     while (job_dir / f"feedback-{k}.md").exists():
@@ -1353,12 +1697,14 @@ def _apply_rework(jobs: JobStore, job: dict, cfg: dict, rework: _SyncRework) -> 
     From awaiting-merge the review label goes, nobody waits for a person any more."""
     jid = job["id"]
     job_dir = jobs.job_dir(jid)
-    if rework.feedback is not None:
-        with open(_next_feedback(job_dir), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(rework.feedback)
-    _retire_decision(job_dir)
-    append_event(job_dir, {"ts": to_iso(utcnow()), "job": jid, **rework.event})
-    machine.advance(jobs, jid, rework.to)
+    with _base_lock(jobs, cfg):  # C7: before anything is written (timeout → LockBusy, exit 3, no changes)
+        with job_lock(job_dir):  # C7: feedback, retired decision and events.jsonl under the job lock
+            if rework.feedback is not None:
+                with open(_next_feedback(job_dir), "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(rework.feedback)
+            _retire_decision(job_dir)
+            append_event(job_dir, {"ts": to_iso(utcnow()), "job": jid, **rework.event})
+        machine.advance(jobs, jid, rework.to)
     if job["stage"] == AWAITING_MERGE:
         review = config.label(cfg, "needs_review")
         try:
@@ -1411,9 +1757,12 @@ def _merge_at(cfg: dict, job: dict, sha: str, method: str) -> list[str]:
     return []
 
 
-def _remove_local(root, wt: Path | None, branch: str, sha: str) -> list[str]:
+def _remove_local(root, wt: Path | None, branch: str, sha: str,
+                  jobs: JobStore | None = None) -> list[str]:
     """Remove the job's worktree (when clean) and local branch; warnings otherwise. A worktree
-    already gone is pruned and only the branch is deleted."""
+    already gone is pruned and only the branch is deleted. With `jobs`, the git commands on the
+    main checkout run under the short git lock (C7)."""
+    guard = (lambda: _git_lock(jobs)) if jobs is not None else contextlib.nullcontext
     if wt is not None and wt.is_dir():
         status = git(wt, "status", "--porcelain", check=False)
         if status.returncode != 0:
@@ -1423,11 +1772,13 @@ def _remove_local(root, wt: Path | None, branch: str, sha: str) -> list[str]:
             return [f"El worktree {wt} tiene cambios sin commitear: lo dejé, junto con la rama "
                     f"local {branch}."]
         try:
-            git(root, "worktree", "remove", str(wt))
+            with guard():
+                git(root, "worktree", "remove", str(wt))
         except FlowError as exc:
             return [f"No se pudo quitar el worktree {wt}: {exc}"]
     else:
-        git(root, "worktree", "prune", check=False)
+        with guard():
+            git(root, "worktree", "prune", check=False)
     if not git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}",
                check=False).stdout.strip():
         return []
@@ -1437,7 +1788,8 @@ def _remove_local(root, wt: Path | None, branch: str, sha: str) -> list[str]:
     if tip.stdout.strip() != sha:
         return [f"La rama local {branch} ya no apunta al commit mergeado ({sha}); la dejé."]
     try:
-        git(root, "branch", "-D", branch)
+        with guard():
+            git(root, "branch", "-D", branch)
     except FlowError as exc:
         return [f"No se pudo borrar la rama local {branch}: {exc}"]
     return []
@@ -1468,7 +1820,7 @@ def _delete_remote_after_merge(root, jid: str, branch: str, cfg: dict) -> None:
             raise
 
 
-def _after_merge(args, cfg, job: dict, wt: Path | None, sha: str, closing: str | None = None,
+def _after_merge(args, cfg, jobs: JobStore, job: dict, wt: Path | None, sha: str, closing: str | None = None,
                  extra_labels: tuple = ()) -> list[str]:
     """Close the loop on GitHub after a merge (T11). Each step is isolated: a failure is a
     warning and the next step still runs. `closing` replaces the Reina's closing text and
@@ -1486,7 +1838,7 @@ def _after_merge(args, cfg, job: dict, wt: Path | None, sha: str, closing: str |
     _step(warnings, f"No se pudo borrar la rama remota {branch}",
           lambda: _delete_remote_after_merge(args.root, job["id"], branch, cfg))
     _step(warnings, f"No se pudo limpiar el worktree {wt} y la rama local {branch}",
-          lambda: _remove_local(args.root, wt, branch, sha))
+          lambda: _remove_local(args.root, wt, branch, sha, jobs))
     return warnings
 
 
@@ -1495,17 +1847,35 @@ def _finish_merge(args, cfg, jobs: JobStore, job: dict, wt: Path | None, sha: st
                   closing: str | None = None, extra_labels: tuple = ()) -> int:
     """GitHub merged `sha`: merge.md and `→ merged` first, then the post-merge steps."""
     jid = job["id"]
-    warnings = list(warnings or [])
+    warnings = list(warnings or []) + _take_spine_warnings()
     line = line or voice.merged(job["pr"], cfg["integration_branch"])
     _write_merge_md(jobs.job_dir(jid), "DONE", line, sha, warnings)
     job = machine.advance(jobs, jid, "merged")
     print(line)
-    warnings += _after_merge(args, cfg, job, wt, sha, closing, extra_labels)
-    # T4b: the Cultivadora runs once the job is closed; isolated like every post-merge step.
-    harvested = len(warnings)
-    _step(warnings, f"No se pudieron cosechar las lecciones de {jid}",
-          lambda: _harvest(args.root, jobs, jid))
-    if len(warnings) == harvested:  # a damaged lessons.md is reported once, by the harvest
+
+    def tail() -> int:
+        return _finish_merge_tail(args, cfg, jobs, job, wt, sha, warnings, line, closing,
+                                  extra_labels)
+
+    deferred = getattr(_post, "deferred", None)
+    if deferred is not None:  # C7: cmd_merge runs it after releasing the base lock
+        deferred.append(tail)
+        return OK
+    return tail()
+
+
+def _finish_merge_tail(args, cfg, jobs, job, wt, sha, warnings, line, closing, extra_labels) -> int:
+    """Post-merge steps (GitHub, cleanup, legacy memory file, ratchet): never under the base lock.
+    The job's lessons and journal already reached the base inside its PR (J2): nothing is
+    harvested into the main checkout here."""
+    jid = job["id"]
+    warnings += _after_merge(args, cfg, jobs, job, wt, sha, closing, extra_labels)
+    _step(warnings, "No se pudo poner al día el checkout principal con las lecciones del PR",
+          lambda: _refresh_after_merge(args, cfg, jobs))
+    _step(warnings, "No se pudo retirar el atta/memory/lessons.md viejo",
+          lambda: _retire_legacy(args.root))
+    if not any(w.startswith("No se pudieron cosechar las lecciones") for w in warnings):
+        # (a damaged lesson file is reported once, by the spine commit's harvest)
         _step(warnings, f"No se pudo abrir el issue {config.label(cfg, 'ratchet')}",
               lambda: _ratchet(args.root, cfg, jobs, jid))
     if warnings:
@@ -1513,14 +1883,6 @@ def _finish_merge(args, cfg, jobs: JobStore, job: dict, wt: Path | None, sha: st
         for warning in warnings:
             _err(f"Aviso: {warning}")
     return OK
-
-
-def _harvest(root, jobs: JobStore, jid: str) -> None:
-    """Fold the job's PREVENTION: lines into atta/memory/lessons.md (once per job)."""
-    try:
-        memory.Lessons(root).harvest(jid, jobs_dir=jobs.root)
-    except (memory.LessonsError, LockTimeout) as exc:
-        raise FlowError(str(exc)) from None  # the message already says what to do
 
 
 def _ratchet(root, cfg: dict, jobs: JobStore, jid: str) -> list[str]:
@@ -1546,7 +1908,7 @@ def _ratchet(root, cfg: dict, jobs: JobStore, jid: str) -> list[str]:
         return number
 
     try:
-        opened = memory.Lessons(root).ratchet(open_issue)
+        opened = memory.Lessons(root, jobs_dir=jobs.root).ratchet(open_issue)
     except GhError as exc:
         return [f"No se pudo abrir el issue {label} de la lección {failed[-1]}: {exc}"]
     except (memory.LessonsError, LockTimeout) as exc:
@@ -1754,7 +2116,7 @@ def _finish_handoff(cfg, jobs: JobStore, job: dict, sha: str, *,
     integration, risk = cfg["integration_branch"], _job_risk(job)
     review = config.label(cfg, "needs_review")
     machine.advance(jobs, jid, AWAITING_MERGE)
-    warnings: list[str] = []
+    warnings: list[str] = _take_spine_warnings()
     escalation = job.get("risk_escalation")
     comment = voice.handoff_comment(risk, integration)
     if escalation:
@@ -1816,6 +2178,17 @@ def cmd_handoff(args, cfg, jobs: JobStore) -> int:
     if job["stage"] == AWAITING_MERGE:
         print(f"El job {jid} ya espera tu merge en el PR #{job.get('pr')}.")
         return OK
+    _post.warnings = []
+    with _base_lock(jobs, cfg):  # C7: the sync with the base goes one at a time
+        job = jobs.load(args.job)
+        return _handoff_locked(args, cfg, jobs, job)
+
+
+def _handoff_locked(args, cfg, jobs: JobStore, job: dict) -> int:
+    jid = job["id"]
+    if job["stage"] == AWAITING_MERGE:
+        print(f"El job {jid} ya espera tu merge en el PR #{job.get('pr')}.")
+        return OK
     if job["stage"] == "needs-human":
         return _recover_handoff(args, cfg, jobs, job)
     _check_approved(jobs, job, "handoff")
@@ -1833,17 +2206,41 @@ def cmd_handoff(args, cfg, jobs: JobStore) -> int:
         return _apply_rework(jobs, job, cfg, rework)
     except _MERGE_ERRORS as exc:
         reason, code = _failure(exc)
-        _write_handoff_md(jobs.job_dir(jid), "FAIL", reason)
-        return _escalate(jobs, job, reason, code, cfg)
+        spine = _take_spine_warnings()
+        _write_handoff_md(jobs.job_dir(jid), "FAIL", reason, warnings=spine or None)
+        return _escalate(jobs, job, reason, code, cfg, warnings=spine)
     return _finish_handoff(cfg, jobs, job, sha)
 
 
 def cmd_merge(args, cfg, jobs: JobStore) -> int:
+    """Merge under the base lock (C7): a second session on the same base waits up to
+    BASE_LOCK_WAIT_S and then gives up with LockBusy (exit 3, retry later); it never resumes the same worktree meanwhile.
+    The job is read again once the lock is held, because the other session may have moved it."""
     job = jobs.load(args.job)
     jid = job["id"]
     if job["stage"] == "merged":
         print(f"El job {jid} ya está mergeado: nada que hacer.")
         return OK
+    if job["stage"] == AWAITING_MERGE:
+        return _await_merge(args, cfg, jobs, job)
+    _post.deferred = []
+    _post.warnings = []
+    try:
+        with _base_lock(jobs, cfg):
+            job = jobs.load(args.job)
+            if job["stage"] == "merged":
+                print(f"El job {jid} ya está mergeado: nada que hacer.")
+                return OK
+            code = _merge_locked(args, cfg, jobs, job)
+        pending = _post.deferred
+    finally:
+        _post.deferred = None
+    # The job is merged (the lock is free): GitHub cleanup, harvest and ratchet run now.
+    return pending[0]() if pending else code
+
+
+def _merge_locked(args, cfg, jobs: JobStore, job: dict) -> int:
+    jid = job["id"]
     if job["stage"] == "merging":
         return _resume_merge(args, cfg, jobs, job)
     if job["stage"] == AWAITING_MERGE:
@@ -1878,6 +2275,9 @@ def _guarded(func):
     def handler(args, cfg, jobs):
         try:
             return func(args, cfg, jobs)
+        except LockBusy as exc:  # C7: base or git lock stayed busy: retry later. A merge cut mid-way stays in `merging`
+            _err(str(exc))
+            return BUSY_EXIT
         except _HANDLED as exc:
             _err(str(exc))
             return REFUSED
@@ -1953,7 +2353,9 @@ def register(subparsers) -> None:
 
     w = subparsers.add_parser("worktree", help="Crea el worktree atta/<id> desde origin/develop.",
                               description="git fetch y git worktree add -b atta/<id> "
-                                          "<raíz>/.worktrees/<id> origin/<integración>.")
+                                          "<raíz>/.worktrees/<id> origin/<integración>, bajo el lock "
+                                          "corto de git. Sale 0, o 3 si otra operación de git lo "
+                                          "tiene ocupado (espera 60 s; no cambia nada, se repite).")
     w.add_argument("job", help="id del job")
     w.set_defaults(func=_guarded(cmd_worktree))
 
@@ -2009,7 +2411,9 @@ def register(subparsers) -> None:
                                           "diff del job, vuelve a review; si hay conflicto, "
                                           "vuelve a build con un feedback automático (acotado "
                                           "por sync_attempts; sale 0). Sale 0 si queda "
-                                          "esperando, 1 si no pasó, 2 si se rechaza.")
+                                          "esperando, 1 si no pasó, 2 si se rechaza, 3 si otra sesión tiene "
+                                          "ocupado el lock de la rama base (espera 300 s; no cambia "
+                                          "nada, se repite).")
     h.add_argument("job", help="id del job")
     h.set_defaults(func=_guarded(cmd_handoff))
 
@@ -2037,6 +2441,9 @@ def register(subparsers) -> None:
                                           "sincronizar cambió el diff del job, vuelve a review; "
                                           "si hay conflicto, a build con feedback automático "
                                           "(ambos acotados por sync_attempts; salen 0). Sale 0 "
-                                          "si mergea, 1 si no pasó, 2 si se rechaza.")
+                                          "si mergea, 1 si no pasó, 2 si se rechaza, 3 si otra sesión tiene "
+                                          "ocupado el lock de la rama base (espera 300 s; no cambia "
+                                          "nada, se repite). El lock se suelta al quedar el job "
+                                          "en merged.")
     m.add_argument("job", help="id del job")
     m.set_defaults(func=_guarded(cmd_merge))

@@ -314,6 +314,19 @@ class DriverModelTests(TempDirMixin, unittest.TestCase):
                       "corre en el tier barato); es nada.", done.stdout)
 
 
+class SkillBusyExitTests(unittest.TestCase):
+    """C7 (S10): the skill says exit 3 is a busy lock (retry next pass), not a broken command."""
+
+    def test_skill_explains_exit_3_as_a_busy_lock_to_retry(self):
+        text = " ".join((TEMPLATES / "skills" / "atta" / "SKILL.md")
+                        .read_text(encoding="utf-8").split())
+        self.assertIn("`3` means another session holds a lock", text)
+        self.assertIn("do not stop the job", text)
+        self.assertIn("retry on the next pass", text)
+        self.assertNotIn("`2` or anything else means refused or broken", text)
+        self.assertIn("`2` or any other code means refused or broken", text)
+
+
 class SkillReplyFileTests(unittest.TestCase):
     """F4.x T7 (S7): the guard denies Claude Code's scratchpad, so the skill asks for the
     system temp folder from the start."""
