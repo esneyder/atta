@@ -20,7 +20,7 @@ Mapa del código: L3. Cada tarea lleva sus tests y docs; T1 lleva verificación 
 | T1 | S1-S7 | Módulo puro de solapamiento + config `scope.overlap` (`wait` por defecto, `warn`, `off`) + espera en `atta next` al entrar a build (antes del worktree) con `blocked_since`/`blocked_s` + `atta queue` coherente (no cuenta cupo, motivo visible) + tests + README/PLAN. Risk: item 4 y 3 → verify | worker | hecho | 6b35466, 4db5d60 |
 | T2 | S1-S7 | Verificación independiente de T1 (L5) y correcciones: B1/S5 (quitar la excepción de archivos comunes), M1 (carrera next/worktree), m1 (espera mutua BLOCKED-BY/solapamiento), M2 (hormiguero muestra quién espera a quién), m7 (README «no ocupa cupo») | worker | hecho | 37b1ffd, 057b179, a1c2284, 05ae136, 9b174be, 5a46e87, 83589d0, 6ba459f, 3bee6ed |
 | T3 | S7 | Corrida en el sandbox: dos tickets que tocan el mismo archivo; el segundo espera y se mergea sin conflicto | usuario | FALLÓ (L10) | — |
-| T4 | S2, S7 | Corrección tras T3: «empezado» no puede depender de que exista el worktree (Atta lo crea al salir de spec); al liberarse, el worktree del job retenido se pone al día con `origin/<integración>` antes de construir. Rama `fix/c3-worktree-temprano`. Risk: item 4 → verify | worker | hecho | ver L11 |
+| T4 | S2, S7 | Corrección tras T3: «empezado» no puede depender de que exista el worktree (Atta lo crea al salir de spec); al liberarse, el worktree del job retenido se pone al día con `origin/<integración>` antes de construir. Rama `fix/c3-worktree-temprano`. Risk: item 4 → verify | worker | hecho | 4d1525b, 1c897c7 |
 
 ## Log
 
