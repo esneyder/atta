@@ -24,7 +24,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import registry, runner
+from . import notify, registry, runner
 from .lock import LockTimeout, job_lock
 
 STATUS_NAME = "watch-status.json"
@@ -164,7 +164,8 @@ class _Slot:
 class Supervisor:
     def __init__(self, spawner=default_spawn, stopper=default_stop, clock=time.time,
                  sleep=time.sleep, lock_held=default_lock_held, paused=default_paused,
-                 log_echo=None):
+                 log_echo=None, notifier=notify.notify_project):
+        self.notifier = notifier
         self.spawn, self.stop_child, self.clock, self.sleep = spawner, stopper, clock, sleep
         self.lock_held, self.paused = lock_held, paused
         self.log_echo = log_echo
@@ -362,11 +363,29 @@ class Supervisor:
         for key, entry in wanted.items():
             projects[entry["name"]] = self._project_pass(entry, self.slots.setdefault(key, _Slot()))
         board = self._board_pass()
+        self._notify_pass(cfg, projects)
         self._check_startup(projects, board, wanted)
         self.last_pass_at = self.clock()
         self.report = {"projects": projects, "board": board}
         self.write_heartbeat()
         return self.report
+
+    def _notify_pass(self, cfg: dict, projects: dict) -> None:
+        """U11 (S5): announce the jobs that wait for a person, in every healthy project. A failure
+        is logged (never the webhook URL) and never stops the pass."""
+        from . import project
+        for entry in cfg["projects"]:
+            info = projects.get(entry["name"]) or {}
+            if info.get("state") == MISSING:
+                continue
+            try:
+                self.notifier(project.jobs_dir(entry["path"]), entry["name"],
+                              settings=cfg["notify"], board_port=cfg["board_port"],
+                              now=datetime.fromtimestamp(self.clock(), timezone.utc),
+                              clock=lambda: datetime.fromtimestamp(self.clock(), timezone.utc),
+                              log=self.log)
+            except Exception as exc:  # a broken project or channel never stops the others
+                self.log(f"aviso: no pude avisar de {entry['name']} ({type(exc).__name__})")
 
     def _check_startup(self, projects: dict, board: dict, wanted: dict) -> None:
         """Children spawned in this pass that are already gone did not start: say so."""

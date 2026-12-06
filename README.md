@@ -135,7 +135,8 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | Regla opcional «un bugfix empieza en rojo» (`gate.bugfix_red`, `labels.bug`) | ✅ |
 | Una máquina lista con dos comandos (U1): `atta init` registra el proyecto en `watch.json` y `atta watch install` instala el servicio de usuario (macOS, Linux, Windows) que mantiene un `atta work` por proyecto | ✅ U1 (el servicio no se ha corrido aún en un Linux ni un Windows reales) |
 | Un hormiguero para toda la máquina (U2): `atta-board --machine` con los jobs de todos los proyectos, filtro y conductor por proyecto; `--project` sigue igual | ✅ U2 |
-| Hormiguero en la nube (U3), aviso de `needs-human` (U11) | ⏳ backlog U3, U11 |
+| Hormiguero en la nube (U3) | ⏳ backlog U3 |
+| Aviso cuando un job espera a una persona (U11): notificación del sistema y webhook, recordatorios | ✅ U11 |
 | Pi como segundo runtime, benchmark | ⏳ F5-F6 |
 
 ---
@@ -1731,6 +1732,7 @@ vivo. Un supervisor por máquina; un `atta work` por proyecto; un hormiguero par
 ```text
 atta watch add [ruta] [--name X] | remove <nombre|ruta> | list
 atta watch run [--once] | status
+atta watch notify [--system on|off] [--webhook URL | --no-webhook] [--remind-hours N] [--test [--name X]]
 atta watch install [--no-start] [--dry-run] | uninstall [--dry-run] | print-service
 ```
 
@@ -1741,11 +1743,12 @@ atta watch install [--no-start] [--dry-run] | uninstall [--dry-run] | print-serv
 | `list` | Muestra los proyectos registrados |
 | `run [--once]` | El supervisor, en primer plano (es lo que corre el servicio). `--once` hace una sola vuelta y sale (los hijos siguen corriendo) |
 | `status` | Lee el latido: dice si el supervisor está vivo, el estado de cada proyecto y la URL del hormiguero. Sale `0` si está vivo y `1` si está detenido |
+| `notify [opciones]` | Muestra o cambia los avisos de jobs que esperan a una persona (ver «Avisos» abajo). Sin opciones muestra la configuración (el webhook, enmascarado). `--system on\|off` activa o apaga la notificación del sistema; `--webhook URL` pone el webhook y `--no-webhook` lo apaga; `--remind-hours N` cambia el recordatorio (`0` = no repetir). `--test [--name X]` manda un aviso de prueba por cada canal activo; `--name` es un proyecto registrado (la opción global `--project <carpeta>` no interviene). Un valor rechazado sale `2` y no cambia nada |
 | `install [--no-start] [--dry-run]` | Crea el servicio de usuario, lo arranca y registra el proyecto actual si es un proyecto Atta. Se puede repetir: reescribe la definición y la recarga. `--no-start` solo la escribe; `--dry-run` muestra archivo, contenido y comandos sin escribir ni ejecutar |
 | `uninstall [--dry-run]` | Detiene el servicio y borra su definición. No toca `watch.json` ni los proyectos |
 | `print-service` | Imprime la definición del servicio de este sistema con las rutas de esta máquina y los comandos para instalarla a mano |
 
-Códigos de salida: `0` ok, `1` (solo `status`) supervisor detenido, `2` rechazado.
+Códigos de salida: `0` ok, `1` `status` con el supervisor detenido, `notify --test` con algún canal que falló o `notify --test` sin canales activos, `2` rechazado.
 
 **`watch.json`.** Vive fuera de los repos, en la carpeta de Atta de la máquina: `$ATTA_HOME` si está
 definida; si no, `%APPDATA%\atta` en Windows y `$XDG_CONFIG_HOME/atta` o `~/.config/atta` en macOS y
@@ -1758,19 +1761,29 @@ Linux. Formato:
   "projects": [
     {"path": "/Users/tu-usuario/repos/mi-app", "name": "mi-app"},
     "/Users/tu-usuario/repos/mi-api"
-  ]
+  ],
+  "notify": {"system": true, "webhook": null, "remind_hours": 4}
 }
 ```
 
 Una entrada que es solo una ruta (texto) también vale y toma como nombre el de la carpeta.
 `interval_s` es la pausa del supervisor entre vueltas y `board_port`, el puerto del hormiguero. El
-nombre no depende de GitHub.
+nombre no depende de GitHub. `notify` es opcional y se cambia con `atta watch notify`; como el webhook puede ser un secreto, Atta escribe `watch.json` legible solo para ti (`0600` en macOS y Linux).
 
 **Qué hace el supervisor.** En cada vuelta relee `watch.json`; mantiene un `atta work` por proyecto
 (cada uno con la configuración de su repo) y el hormiguero unificado. Respeta a un conductor que ya
 corra por otro lado y nunca corta a uno a mitad de un agente: lo detiene con `atta work --stop`. Un
 proyecto roto (carpeta que no existe, configuración inválida) se salta con un aviso y no detiene a
-los demás. Nada en su bucle depende de señales POSIX.
+los demás. Nada en su bucle depende de señales POSIX. Al final de cada vuelta avisa de los jobs que esperan a una persona en cada proyecto sano (ver «Avisos»); un canal que falla se anota en `watch.log` y no detiene la vuelta.
+
+**Avisos.** Un job que espera a una persona no debe quedarse horas sin que nadie lo vea.
+- *Qué avisa:* todo lo que espera a una persona: `needs-human`, `needs-info` (la Exploradora pregunta) y `awaiting-merge` (un PR listo para tu merge).
+- *Qué dice:* una línea con el proyecto, el issue y la causa (la misma del panel «te necesita» del hormiguero), más el enlace al issue o PR y la URL del hormiguero: `atta-video #21: la Exploradora pregunta: …`.
+- *Canales:* la **notificación del sistema** (macOS `osascript`, Linux `notify-send`, Windows toast con PowerShell; activada por defecto; si falta la herramienta se anota un aviso y se sigue) y un **webhook** compatible con Slack (apagado hasta que pongas la URL).
+- *Repetición:* un aviso al entrar en espera y un recordatorio cada 4 h mientras siga esperando (`--remind-hours N`; `0` = no repetir nunca; un valor menor de 10 minutos actúa como 10 minutos). Si el job sale de la espera y vuelve, es una espera nueva. Cada canal se lleva por separado: un canal que falla se reintenta como máximo cada 10 min (también con `--remind-hours 0`) y los canales que sí entregaron no se repiten; cada canal avisa una sola vez por espera, más sus recordatorios. Un canal que activas después recibe el aviso de las esperas en curso. Los jobs que ya esperaban cuando activas los avisos reciben un aviso, uno solo.
+- *Quién avisa:* el supervisor, al final de cada vuelta y para todos los proyectos. Sin servicio, `atta work` avisa por su proyecto (solo si no hay un supervisor vivo y mientras no esté en pausa; el supervisor avisa también cuando un conductor está en pausa). Aunque corran los dos, el estado de avisos (`<jobs>/.notify/state.json`, con su propio lock) evita los duplicados.
+- *Slack:* en <https://api.slack.com/apps> crea una app, activa «Incoming Webhooks», agrega un webhook al canal que quieras y copia su URL; luego `atta watch notify --webhook https://hooks.slack.com/services/…` y comprueba con `atta watch notify --test`. Cualquier URL `https://` que acepte un POST JSON con `text` sirve.
+- *Qué sale de la máquina:* con la notificación del sistema, nada. Con webhook, un POST con el texto de una línea y `{proyecto, job, issue, etapa, causa, enlace, URL del hormiguero}`; nunca archivos del job ni tokens. La URL del webhook es un secreto: queda en `watch.json` con permisos de solo tu usuario y nunca se imprime completa (`atta watch notify` muestra `https://hooks.slack.com…`) ni va a los registros.
 
 **Latido y estados.** Cada vuelta reescribe `watch-status.json` en la carpeta de Atta, y `atta watch
 status` lo lee: el supervisor está detenido si no hay latido, si el latido tiene más de 3 intervalos
@@ -3033,7 +3046,7 @@ Corrige lo marcado con ✗ antes de correr /atta.
 | **F5** | Pi como segundo runtime para etapas baratas |
 | **A1, A3** ✅ | Conductor autónomo `atta work` (sin orquestador LLM sobre Claude Code) y marca «sin avance» en `status`, `queue`, `doctor` y el hormiguero (`odd/tasks/a3-conductor.md`) |
 | **U4-U10, U12, U13** ✅ | Backlog de uso ([`docs/PLAN.md`](docs/PLAN.md) §6.8): hormiguero de dos vistas Mesa y Camino con lector de altura completa y pruebas de navegador (U5); costo de cada corrida del conductor (U6); un deny del guard es un aviso y los jobs detenidos se ven en el hormiguero (U7); base en rojo distinta de las fallas del job, `KIND: base` (U8); contrato de `## Acceptance` que tolera líneas que no son criterios (U12); dependencias «Depende de #n» del cuerpo del issue, `atta queue --plan` y la skill `atta-ticket` en modo plan, repo esneyder/atta-skills (U4); un solo conductor por checkout que bloquea los comandos que crean o modifican jobs (U9); Ctrl+C que deja terminar lo que corre (U10); `python -m tests.run_parallel` (U13; el CI sigue con `unittest discover`). También: la regla opcional `gate.bugfix_red`, `atta feedback`, «Responder» en el hormiguero, reintento cuando un reviewer o la Cortadora no escriben su artefacto, y la skill `atta-ticket` (§5.6) |
-| **U1-U3, U11** ⏳ | Pendientes, a revisar: un comando que deje todo corriendo como servicio (U1), un hormiguero para varios proyectos (U2), hormiguero en la nube (U3) y aviso de `needs-human` (U11). Queda también de U13: partir `test_flow` y usar el runner paralelo en el CI |
+| **U3** ⏳ y **U1, U2, U11** ✅ | Pendiente, a revisar: hormiguero en la nube (U3). Hechos: un comando que deja todo corriendo como servicio (U1), un hormiguero para varios proyectos (U2) y el aviso cuando un job espera a una persona (U11). Queda también de U13: partir `test_flow` y usar el runner paralelo en el CI |
 | **F6-F7** | Benchmark y conductor sin orquestador LLM sobre Pi |
 
 - Plan de construcción: [`docs/PLAN.md`](docs/PLAN.md)
