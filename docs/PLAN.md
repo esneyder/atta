@@ -137,7 +137,9 @@ Decisiones:
    opción actual marcada y la vista previa del efecto. La fuente de verdad sigue siendo
    `atta/config.json`; `atta settings` y `atta models` quedan como base y para uso sin Claude Code.
 
-Preguntas abiertas (se deciden antes de implementar):
+Preguntas abiertas (se deciden antes de implementar). **Estado (dic-2026): resueltas**; la 2 y la 4 en
+F2.y (`odd/tasks/f2y-config.md`: `ask` del guard y perfiles), la 3 con el hormiguero interactivo
+(`odd/tasks/hormiguero-interactivo.md`).
 
 2. **Seguridad (L29 de F2).** Propuesta a validar: el guard responde `ask` (no `deny`) a
    `atta settings set`, `atta models set` y `atta init` cuando el comando viene del menú, así
@@ -179,8 +181,8 @@ Sale de analizar el conocimiento del proyecto de Kernia (`KERNI_DOMAIN.md` + `do
 `paths.yml`, gobernados por `test/architecture_test.rb`). Atta ya aprende de sus **errores**
 (`lessons.md`, K1/G9/G12), pero cada job arranca **sin mapa del proyecto** (K18 `context.md` está
 diseñado en arquitectura §10 y no existe en código) y **sin acceso a cómo se resolvieron jobs
-anteriores** (`atta/jobs/` está en `.gitignore`: queda local y ningún job futuro lo consulta). Queda
-**documentado para revisar**, no planificado. Complementa la idea de rsc-brain de la rama
+anteriores** (`atta/jobs/` está en `.gitignore`: queda local y ningún job futuro lo consulta). M2 está
+hecha (PR #98); M1 y la parte de M3 que depende de M1 siguen **documentadas para revisar**. Complementa la idea de rsc-brain de la rama
 `docs/f4x-brain-backlog`: todo vive en el repo, con stdlib, y un brain externo sería solo espejo.
 
 | # | Idea de Kernia | En Atta | Tipo | Por qué vale |
@@ -203,8 +205,8 @@ que tocaron un área sin actualizar su doc.
 1. Orden: **M2 primero** (determinista, barata, cierra el loop de `needs-human`); M1 después.
 2. Bitácora de los jobs que se mergean: **commit de la espina en el PR del job** (ver §6.4.1). De los
    que no se mergean (rechazados o escalados): **comentario en el issue + copia local**.
-3. Abierta: la rama `docs/f4x-brain-backlog`: mergearla como contexto, renumerando su «6.2 Memoria
-   compartida», que choca con la §6.2 de `main`.
+3. Cerrada: la rama `docs/f4x-brain-backlog` se borró sin mergear en la limpieza de ramas del
+   2026-12-06; su idea (rsc-brain como espejo externo) queda resumida en esta sección y en §6.4.1.
 
 #### 6.4.1 Diseño de M2: contexto de lo ya hecho para todos los agentes
 
@@ -326,7 +328,7 @@ merge en el SHA exacto (K6), `concurrency` = 3 y `BLOCKED-BY`. Queda **documenta
 |---|---|---|---|---|
 | C1 | Dos `atta start` simultáneos superan `concurrency`: el conteo se lee sin lock | `flow.py:422` | Lock de cola en `atta/jobs/` para `start`, `queue` y `next`, y claim atómico del job (idea de Beads) para que dos sesiones no lancen el mismo agente | Script |
 | C2 | Dos jobs con migraciones: `MIGRATION:` se guarda y nada lo lee | `intake.py:88-99`, `cli.py:89` | Un job con migración corre solo: no arranca si hay otro activo y nada arranca a su lado | Script |
-| C3 | Dos jobs que tocan los mismos archivos se enteran recién al sincronizar, con una ronda gastada | sin código | Al arrancar, comparar `FILES:` con los jobs activos: solapamiento → esperar (como `BLOCKED-BY`) o avisar según config | Script |
+| C3 | Dos jobs que tocan los mismos archivos se enteran recién al sincronizar, con una ronda gastada. Visto en el sandbox (2026-12-06): #60 y #61 agregaron tests al final de `tests/test_calc.py`, el PR #65 quedó `CONFLICTING` y el job volvió a build, Filtro, revisión y aprobación (desde el PR #100 el feedback nombra el archivo) | sin código | Al arrancar, comparar `FILES:` con los jobs activos: solapamiento → esperar (como `BLOCKED-BY`) o avisar según config | Script |
 | C4 | Conflicto semántico: mergea limpio, el diff no cambia y rompe | `flow.py:891-897` | Ya corren los merge-checks; documentar que dependen de `checks.json` y que `atta doctor` avise si no hay tests en los merge-checks | Script + docs |
 | C5 | El agente del job A puede escribir en el worktree de B | `guard.py:633-640` | Atar el guard al job del agente (`ATTA_JOB_ID` en el entorno del subagente) | Script |
 | C6 | Suites en paralelo comparten puertos o base de datos | `gate.py:494` | Pasar `ATTA_JOB_ID` y `ATTA_SLOT` a los checks para que el proyecto derive puertos y BD (como el `DB_NAME` por worktree de Kernia) | Script + docs |
@@ -372,7 +374,7 @@ ese `atta next`. Si la sesión termina con agentes en curso, nada avisa.
 
 **Estado:** A1 y A3 están hechas (A1 con `stall.py`). A2 ya no hace falta si el conductor es el camino principal; `/atta run` sigue disponible a mano. Pendiente de validar: una corrida real en el sandbox (Windows, cuota o red reales de `claude`). Lo que sigue de la fábrica automática (disparador por tablero, servicio por sistema operativo, varios checkouts) está en [`docs/design/fabrica-automatica.md`](design/fabrica-automatica.md).
 
-### 6.8 Experiencia de uso con varias máquinas y proyectos (backlog U1-U13, a revisar)
+### 6.8 Experiencia de uso con varias máquinas y proyectos (backlog U1-U19; pendientes: U3 y el seguimiento de U13)
 
 Hallazgos del usuario al usar la versión con `atta work`, el hormiguero interactivo y la skill
 `atta-ticket` desde Pi (2026-12-03). Las citas son textuales.
@@ -383,7 +385,7 @@ Hallazgos del usuario al usar la versión con `atta work`, el hormiguero interac
 | U2 ✅ | «cuando trabajo en varios proyectos, me toca estar corriendo el atta board en cada proyecto, eso no es viable, debemos unicart todo que cuando este corriendo varios proyecto en la misma maquina, se unifique el board, solo exista un board donde pueda vigiltar todos los proyectos, poder identificarlos por nombre de proyecto.» | El hormiguero sirve un solo proyecto por proceso (`--project`/`--jobs-dir`); el token de respuesta y el estado del conductor también son por proyecto. | Un hormiguero por máquina que lee la lista de proyectos de U1, muestra cada job con el nombre del proyecto, filtra por proyecto y responde al job correcto. Va con U1. **Hecho** en la misma rama (T3): `atta-board --machine` muestra todos los proyectos de `watch.json` con chip de proyecto, filtro, conductor y estadísticas por proyecto, y `gh` corre en el repo del job; `atta-board --project X` sigue igual. |
 | U3 | «me gustaria que ese board en una version mas adelante, se pudiese ofrecer como cloud, que los usuarios trabajen en local en sus maquinas pero que puedan tener publico el board, ellos mismos pueden exponerlo o que nos manten los datos hacian nuestra propia nube donde podamos incluso ofrecer analisis mas avanzados del uso de los modelos, calidad del codigo, vulverabilidades, etc.» | Hoy el hormiguero solo escucha en loopback a propósito; la respuesta a la colonia depende de eso (token en la página, `Origin` local). | Producto aparte, después de U1-U2: (a) exposición propia con autenticación real y TLS, nunca abrir el puerto local tal cual; (b) envío opcional de telemetría (`events.jsonl`, veredictos, costos) a una nube de Atta para análisis de modelos, calidad y vulnerabilidades. Requiere diseño de privacidad, consentimiento y qué datos salen de la máquina. |
 | U4 ✅ | «cuando uso atta skill para crear los tickes, la skill no esta teniendo en cuanta las prioridades de los tikecs. ejemplo: en un proyecto nuevo, salieron 15 tickets, no tuvo en cuenta que el proyecto estaba vacio. si no se mandan a crer los tickets en su respectivo orden, el flujo queda bloqueado. hay que buscar la forma que atta skill y atta factory sepa manejar los tickets en orden como lo hace la skill de kerni /Users/esneyder/Documents/Kerni/app» | La skill crea issues sueltos; `BLOCKED-BY` existe en la espina pero la skill no planea dependencias ni orden, y la cola ordena por número de issue. | Revisar cómo planea la skill de Kerni (referencia: `/Users/esneyder/Documents/Kerni/app`). La skill detecta el estado del proyecto (vacío o no), arma un plan ordenado con dependencias explícitas (`Depende de #n` → `BLOCKED-BY`) y prioridad; la cola respeta prioridad y dependencias (enlaza con el campo `Priority` de P2). |
-| U5 ✅ | «el board aun tiene fallas, la X no funciona, tiene comportamientos de ui/uix muy regulares, toca revisarlo a detalle para mejorar la experiencua.» | La ✕ ya está corregida en el PR #57 (la cabecera fija tapaba el botón), pendiente de merge. Faltan una revisión de UX completa y pruebas automáticas del JS (hoy solo hay contratos estáticos y pruebas manuales en Chrome). | Auditoría de UI/UX del hormiguero completo con la skill de diseño (gentle-ui-design), propuestas en artboards y pruebas de navegador automatizadas en la suite (con Chrome si está, omitidas si no). **Hecho** (PR #70): hormiguero en dos vistas, Mesa y Camino, con detalle, Responder y lector compartidos; pruebas de navegador en la suite (`tests/test_board_browser.py`). |
+| U5 ✅ | «el board aun tiene fallas, la X no funciona, tiene comportamientos de ui/uix muy regulares, toca revisarlo a detalle para mejorar la experiencua.» | La ✕ se corrigió en el PR #57, ya mergeado (la cabecera fija tapaba el botón). Faltan una revisión de UX completa y pruebas automáticas del JS (hoy solo hay contratos estáticos y pruebas manuales en Chrome). | Auditoría de UI/UX del hormiguero completo con la skill de diseño (gentle-ui-design), propuestas en artboards y pruebas de navegador automatizadas en la suite (con Chrome si está, omitidas si no). **Hecho** (PR #70): hormiguero en dos vistas, Mesa y Camino, con detalle, Responder y lector compartidos; pruebas de navegador en la suite (`tests/test_board_browser.py`). |
 | U6 ✅ | «el costo de la ejecucion de los modelos no esta saliendo en el board» | Causa encontrada: `claude -p --output-format json` devuelve `total_cost_usd` y el runner lo guarda en `Result.cost_usd`, pero `atta/spine/work.py` nunca lo registra; `machine.advance` acepta `cost_usd` y el hormiguero suma `job.cost_usd`. Con `/atta run` el costo tampoco llega si nadie lo pasa. | Registrar el costo de cada corrida del conductor (por ejemplo, al avanzar la etapa o con un evento propio) y mostrarlo por job y en total. Arreglo pequeño; buen primer candidato. |
 | U7 ✅ | «Avisar y seguir (recomendado)»: el guard negó un heredoc a python3 y `atta work` detuvo el job aunque la Cortadora se adaptó y escribió `build.md` con `STATUS: DONE` (issue #634 de clonai-code/clon-ai). | **Hecho** en `feat/guard-deny-red-base` (`odd/tasks/guard-deny-red-base.md`, S1-S2): un deny del guard es un aviso (`work.log`, `status.json` → `guard`, el hormiguero); decide el artefacto, y si el agente no escribió nada, la regla de spawn repetido detiene el job. Los jobs detenidos dejan su motivo (`stopped`, `conductor_note` en `/api/jobs`) y el hormiguero lo muestra con cómo retomarlos. | — |
 | U8 ✅ | «RED contra la base (recomendado)»: `develop` tenía el lint en rojo, el Filtro falló el job por eso, volvió a la Cortadora y esta metió en el PR #635 tres archivos ajenos al issue. | **Hecho** en la misma rama (S3-S5): el Filtro compara cada check que falla con la caché de la base (`checks` por check); si todos ya fallaban allí, `KIND: base`, `needs-human` sin gastar ronda y sin reintento automático; si falla uno nuevo, `KIND: code` con «Ya fallaban en la base». Los prompts de la Cortadora prohiben tocar archivos fuera del alcance. Límite: una base con dos checks en rojo solo registra el primero (corte en el primer fallo). | — |
@@ -407,7 +409,7 @@ Hallazgos del usuario al usar la versión con `atta work`, el hormiguero interac
 
 **U12 (PR #63):** `## Acceptance` de `build.md` tolera líneas en blanco, subtítulos `###` y líneas sin ✓/✗ que no traen un criterio de `spec.md` (#634 escaló por un subtítulo «Tabla «Caso | Esperado»…»); el reintento cita la línea y la regla rota. Hecho en `fix/build-acceptance-contract`.
 
-**Orden sugerido (solo lo pendiente):** U3 (diseño de producto cloud). Seguimiento de U13: partir `test_flow` y usar `tests.run_parallel` en el CI. U1, U2 y U11 están hechas (`feat/u1-u2-maquina`, `feat/u11-avisos`).
+**Orden sugerido (solo lo pendiente):** U3 (diseño de producto cloud). Seguimiento de U13: partir `test_flow` y usar `tests.run_parallel` en el CI. U1, U2 y U11 están hechas (PR #88 y #91). Validación pendiente de U1/U2: el servicio en un Linux y un Windows reales.
 
 ### 6.9 Ajustes tras la auditoría de atta-video (backlog V1-V10, hechos)
 
@@ -445,5 +447,5 @@ US$ 172,45, 753 tests). Detalle, specs citadas y evidencia en
 
 **Abiertas**
 
-1. Licencia: por elegir (hoy no hay archivo `LICENSE`).
+1. Licencia: **resuelta**, MIT (`LICENSE`, PR #72).
 2. Proveedores permitidos por repo para F5 y si Claude queda como tier T3 de escalamiento.
