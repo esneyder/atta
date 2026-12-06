@@ -49,7 +49,7 @@ class WiringTests(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 code = cli.main(["--project", tmp, "memory"])
         self.assertEqual((code, out.getvalue()),
-                         (0, "Todavía no hay lecciones en atta/memory/lessons.md.\n"))
+                         (0, "Todavía no hay lecciones en atta/memory/lessons/.\n"))
 
 
 if __name__ == "__main__":

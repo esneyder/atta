@@ -14,6 +14,12 @@ MAX_CHARS; when it does not fit, lists and summaries shrink step by step.
 `write(root, jobs_dir, job)` stores it in `<root>/atta/journal/<job>.md`, outside the job folder
 (so the Reina's whole-folder read and the Cortadora's earlier rounds never pull it in).
 
+J2: for a job that is merged the entry travels in the PR: the spine writes it into the job's
+worktree (`write(..., dest=<worktree>)`) and commits it with the lessons (`flow._spine_commit`).
+The J3 local copy of a job that is NOT merged stays untracked in the main checkout; if that job
+is merged later, `fresh.refresh_main` removes the untracked copy before the fast-forward that
+brings the versioned one (the copy is derived, the versioned file is spine-owned).
+
 J3 (jobs that are not merged): `publish(store, job, frm, to)` is the post-advance hook that
 `machine.advance` calls after it released the job lock, when a job enters `needs-human` or
 `rejected`. It refreshes the local copy and publishes the journal as ONE marked comment on the
@@ -318,14 +324,17 @@ def path_for(root, job: str) -> Path:
     return Path(root) / JOURNAL_RELPATH / f"{sanitize_id(job)}.md"
 
 
-def write(root, jobs_dir, job: str) -> Path:
-    """Write the entry of `job` to `<root>/atta/journal/<job>.md` (atomic, `\\n` newlines)."""
+def write(root, jobs_dir, job: str, dest=None) -> Path:
+    """Write the entry of `job` to `<root>/atta/journal/<job>.md` (atomic, `\\n` newlines).
+
+    J2: `dest` is another project tree to write into (the job's worktree, where the spine
+    commits it); `root` stays the project the paths in the text are relative to."""
     jid = sanitize_id(job)
     job_dir = Path(jobs_dir) / jid
     if not (job_dir / "job.json").is_file():
         raise JournalError(f"No existe el job {jid}.")
     text = render(job_dir, root)
-    target = path_for(root, jid)
+    target = path_for(dest if dest is not None else root, jid)
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{jid}.", suffix=".tmp", dir=target.parent)
     try:

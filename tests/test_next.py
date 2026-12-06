@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -1369,7 +1370,7 @@ OK_CHECKS = json.dumps({"checks": [{"name": "ok", "run": "git --version"}]})
 class LessonsInPromptsTest(NextBase):
     """T4b (G9, G12): relevant lessons reach the Guía, the Cortadora and the reviewers."""
 
-    HEADER = "Relevant lessons from atta/memory/lessons.md"
+    HEADER = "Relevant lessons from atta/memory/lessons/"
 
     def setUp(self):
         super().setUp()
@@ -1432,9 +1433,9 @@ class LessonsInPromptsTest(NextBase):
         self.routed(risk="low")
         self.with_worktree()
         self.job["stage"] = "build"
-        self.store.path.write_text("## Mal Nombre\n", encoding="utf-8")
+        (self.store.lessons_dir / "mal-nombre.md").write_text("## Mal Nombre\n", encoding="utf-8")
         self.assertNotIn(self.HEADER, self.decide()["prompt"])
-        self.store.path.unlink()
+        shutil.rmtree(self.store.lessons_dir)
         self.assertNotIn(self.HEADER, self.decide()["prompt"])
 
     def test_other_agents_get_no_lessons(self):

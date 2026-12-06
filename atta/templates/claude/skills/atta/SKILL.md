@@ -157,8 +157,8 @@ without writing `build.md` and must write it with the Write tool: it is the one 
 missing report; if `build.md` is still missing, `atta next` escalates to a person instead of
 spawning again. After `atta model-failed`, a spawn of the same agent
 with a different `model` is a new action: run it; the same agent with the same model is not.) Prompts may end with lessons from
-`atta/memory/lessons.md`; pass them unchanged, and never edit that file: the spine harvests it
-after each merge.
+`atta/memory/lessons/` (one file per lesson); pass them unchanged, and never edit those files or `atta/journal/`: the spine harvests
+the lessons and writes the journal before each merge and commits them (`Atta-Spine: journal`) in the job's PR.
 
 ## `/atta settings [...]` and `/atta models [...]`
 

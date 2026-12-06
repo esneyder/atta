@@ -268,7 +268,7 @@ class CrossProcessTests(C7Base):
 class PostMergeTests(C7Base):
     def test_base_lock_is_released_once_the_job_is_merged(self):
         seen = {}
-        real_after, real_harvest = flow._after_merge, flow._harvest
+        real_after, real_ratchet = flow._after_merge, flow._ratchet
 
         def probe():
             return is_held_elsewhere(lambda: lock.base_lock(self.jobs_dir, "develop", timeout=0))
@@ -277,14 +277,14 @@ class PostMergeTests(C7Base):
             seen["after"] = probe()
             return real_after(*a, **kw)
 
-        def harvest(*a, **kw):
-            seen["harvest"] = probe()
-            return real_harvest(*a, **kw)
+        def ratchet(*a, **kw):
+            seen["ratchet"] = probe()
+            return real_ratchet(*a, **kw)
 
         with mock.patch.object(flow, "_after_merge", side_effect=after), \
-                mock.patch.object(flow, "_harvest", side_effect=harvest):
+                mock.patch.object(flow, "_ratchet", side_effect=ratchet):
             self.assertEqual(self.merge()[0], 0)
-        self.assertEqual(seen, {"after": False, "harvest": False})
+        self.assertEqual(seen, {"after": False, "ratchet": False})
         self.assertEqual(self.job()["stage"], "merged")
 
     def test_resume_of_an_already_merged_pr_also_releases_the_lock(self):

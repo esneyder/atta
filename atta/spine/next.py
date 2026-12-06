@@ -156,9 +156,9 @@ Vigía REVISE cap (S9): a REVISE goes back to spec until it would be the
 needs-human. From the second review on, the Vigía's prompt says so.
 
 Lessons (T4b, G9, G12): the prompts of the Guía, the Cortadora and every reviewer (the Rastreador
-included) end with the relevant lessons of `atta/memory/lessons.md` (memory.relevant, within its
+included) end with the relevant lessons of `atta/memory/lessons/` (memory.relevant, within its
 character budget) for the diff paths when the job worktree has a diff, else the spec's `FILES:`.
-No lessons.md, an empty one or a damaged one adds nothing and never blocks.
+No lessons, an empty folder or a damaged file adds nothing and never blocks.
 
 Reviewer agents: `security` → atta-soldado, `rastreador` → atta-rastreador (G6, high risk),
 any other `<name>` → atta-jardinera-<name>; each writes `round-N/review-<name>.md`.
@@ -626,7 +626,7 @@ class _Ctx:
     def lessons(self, *, diff: bool = False) -> str:
         """The prompt block of the relevant lessons (T4b), or "" when there are none."""
         store = memory.Lessons(self.root)
-        if not store.path.is_file():
+        if not store.exists():
             return ""
         paths: list[str] = []
         if diff and self.worktree is not None:

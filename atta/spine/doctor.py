@@ -479,6 +479,47 @@ def _agents_md(r: Report, root: Path) -> None:
                "bitácora", "Corre atta init en tu terminal (lo crea sin tocar lo tuyo).")
 
 
+def _tracked(root: Path, rel: str) -> bool:
+    proc = _proc(["git", "-C", str(root), "ls-files", "--error-unmatch", "--", rel])
+    return proc is not None and proc.returncode == 0
+
+
+def _legacy_lessons(r: Report, root: Path) -> None:
+    """J2: the old `atta/memory/lessons.md` (a warning, never a failure; no line when it does not
+    exist, so the report stays as it was). Tracked by git it cannot be renamed by the spine:
+    the fix is `git rm`."""
+    if not (root / "atta" / "memory" / "lessons.md").is_file():
+        return
+    if _tracked(root, "atta/memory/lessons.md"):
+        r.warn("atta/memory/lessons.md es el formato viejo de las lecciones y está versionado: "
+               "ahora van una por archivo en atta/memory/lessons/<nombre>.md",
+               "Deja que el próximo atta merge o atta handoff convierta sus lecciones (commit de "
+               "la espina) y después quítalo con git rm atta/memory/lessons.md y commitea; Atta "
+               "no renombra un archivo versionado.")
+        return
+    r.warn("atta/memory/lessons.md es el formato viejo de las lecciones (sin versionar): ahora "
+           "van una por archivo en atta/memory/lessons/<nombre>.md y viajan en el PR de cada job",
+           "No hace falta convertirlo a mano: el próximo atta merge o atta handoff lo convierte en "
+           "atta/memory/lessons/<nombre>.md dentro del commit de la espina (Atta-Spine: "
+           "journal) y, ya mergeado, lo renombra a lessons.md.migrated. Si ya lo convertiste, "
+           "mueve o borra el viejo.")
+
+
+def _spine_ignored(r: Report, root: Path, is_repo: bool) -> None:
+    """J2: a .gitignore that ignores atta/journal or atta/memory/lessons stops the spine from
+    committing the job's memory (a warning; no line when they are not ignored)."""
+    if not is_repo:
+        return
+    probes = ("atta/journal/", "atta/memory/lessons/", "atta/journal/x.md",
+              "atta/memory/lessons/x.md")
+    procs = [_proc(["git", "-C", str(root), "check-ignore", "-q", "--", probe])
+             for probe in probes]  # (`-q` takes one path at a time)
+    if any(p is not None and p.returncode == 0 for p in procs):
+        r.warn(".gitignore ignora atta/journal o atta/memory/lessons: la espina no puede "
+               "commitear la bitácora y las lecciones del job (no viajan en el PR)",
+               "Quita esa línea de .gitignore: solo /atta/jobs/ y /.worktrees/ deben ignorarse.")
+
+
 def collect(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> Report:
     root = Path(root).resolve()
     r = Report()
@@ -487,6 +528,8 @@ def collect(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> Repo
     _git(r, root, is_repo, cfg["integration_branch"])
     _baseline(r, root, cfg, is_repo, jobs_dir)
     _stalled(r, root, cfg, jobs_dir)
+    _legacy_lessons(r, root)
+    _spine_ignored(r, root, is_repo)
     if no_github:
         r.skip("GitHub (gh y labels)", "--no-github")
     else:

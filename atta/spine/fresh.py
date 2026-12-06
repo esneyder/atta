@@ -7,7 +7,11 @@ that fixes it, shared by the conductor (start of every pass) and `atta queue` (n
 
     git fetch origin  →  git merge --ff-only origin/<integration_branch>
 
-Never forced, never reset, never stashed, never another branch. Uncommitted changes do not stop
+Never forced, never reset, never stashed, never another branch. The one thing it does remove
+(M2 J2) is an UNTRACKED spine file the incoming commits add: `atta/journal/**`,
+`atta/memory/lessons/**` or the legacy `atta/memory/lessons.md`. Those are derived files (the
+J3 local copy of a journal, a legacy lessons file) and the versioned one that arrives in a PR is
+spine-owned, so the copy must not make git refuse the fast-forward. Uncommitted changes do not stop
 the attempt: git decides (S2) — a fast-forward that does not touch what the person edited
 advances and the edits survive; one that would overwrite them is refused by git and nothing
 changes. Outside a git repo or without an `origin` remote there is nothing to refresh (ok, silent).
@@ -64,6 +68,54 @@ def _is_ancestor(root, a: str, b: str) -> bool:
 
 def _result(ok: bool, kind: str, message: str = "", **extra) -> dict:
     return {"ok": ok, "kind": kind, "message": message, "at": to_iso(utcnow()), **extra}
+
+
+def _spine_owned(path: str) -> bool:
+    return gate.is_spine_path(path) or path.casefold() == "atta/memory/lessons.md"
+
+
+MIGRATED_SUFFIX = ".migrated"
+
+
+def clear_spine_collisions(root, remote: str) -> list[str]:
+    """Clear the UNTRACKED spine files that the fast-forward to `remote` would overwrite: files
+    the incoming commits ADD, matched by their exact path, under `atta/journal/**`,
+    `atta/memory/lessons/**` or the legacy `atta/memory/lessons.md`. Returns the paths handled.
+
+    A J3 journal copy or a lesson file is derived (the spine regenerates it), so it is deleted;
+    the legacy `lessons.md` holds lessons that may not be anywhere else, so it is renamed
+    `lessons.md.migrated` (never deleted). If the fast-forward then fails for another reason, a
+    deleted journal copy stays deleted: acceptable, `atta journal write <job>` regenerates it.
+    Tracked or modified files, a local directory sitting at an added path and anything outside
+    the spine are never touched: git decides about those."""
+    proc = _git(root, "diff", "--name-only", "-z", "--diff-filter=A", "HEAD", remote)
+    if proc is None or proc.returncode != 0:
+        return []
+    added = {p for p in proc.stdout.decode("utf-8", "replace").split("\0")
+             if p and _spine_owned(p)}
+    if not added:
+        return []
+    proc = _git(root, "--literal-pathspecs", "ls-files", "--others", "-z", "--", *sorted(added))
+    if proc is None or proc.returncode != 0:
+        return []
+    done = []
+    for rel in (p for p in proc.stdout.decode("utf-8", "replace").split("\0") if p):
+        if rel not in added:  # a file inside a local directory at an added path: not ours
+            continue
+        path = Path(root) / rel
+        try:
+            if rel.casefold() == "atta/memory/lessons.md":
+                target, n = path.with_name(path.name + MIGRATED_SUFFIX), 1
+                while target.exists():
+                    n += 1
+                    target = path.with_name(f"{path.name}{MIGRATED_SUFFIX}-{n}")
+                os.replace(path, target)
+            else:
+                path.unlink()
+            done.append(rel)
+        except OSError:
+            pass  # git will refuse and name it
+    return done
 
 
 def _fix_hint(branch: str) -> str:
@@ -129,6 +181,7 @@ def _refresh(root, cfg, jobs_dir=None) -> dict:
     if _is_ancestor(root, head, target):
         with git_lock(jobs_dir if jobs_dir is not None else project.jobs_dir(root),
                       timeout=GIT_LOCK_WAIT_S):  # C7: one git command on the main checkout
+            clear_spine_collisions(root, remote)
             proc = _git(root, "merge", "--ff-only", "--no-autostash", "--quiet", remote)
         if proc is not None and proc.returncode == 0:
             now = _head(root)

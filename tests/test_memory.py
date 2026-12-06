@@ -44,6 +44,10 @@ class Base(TempDirMixin, unittest.TestCase):
         self.lessons = memory.Lessons(self.root)
         self.path = self.root / "atta" / "memory" / "lessons.md"
 
+    def files_snapshot(self) -> dict:
+        return {p.name: p.read_bytes()
+                for p in (self.root / "atta" / "memory" / "lessons").glob("*.md")}
+
     def job(self, jid: str) -> Path:
         d = self.jobs_dir / jid
         write(d / "job.json", '{"id": "%s"}\n' % jid)
@@ -122,7 +126,7 @@ class UpsertTest(Base):
                                          "de clientes de otros paises sin moneda"), now=NOW)
         slugs = [l.slug for l in self.lessons.load()]
         self.assertEqual(len(set(slugs)), 2)
-        self.assertEqual(slugs[0], "probar-filtro-facturas-anuladas")
+        self.assertIn("probar-filtro-facturas-anuladas", slugs)
 
     def test_cases_capped_at_five_newest_first(self):
         for i in range(1, 8):
@@ -266,14 +270,17 @@ class CollectHarvestTest(Base):
         self.make_job()
         result = self.lessons.harvest("7-cifrar-tokens", jobs_dir=self.jobs_dir, now=NOW)
         self.assertEqual(result, {"created": 2, "updated": 0, "already": False})
-        first = snapshot(self.path)
-        self.assertNotIn("texto plano", first.decode("utf-8"))
-        self.assertNotIn("algo que no cuenta", first.decode("utf-8"))
-        self.assertEqual((self.root / "atta" / "memory" / ".harvested")
-                         .read_text(encoding="utf-8"), "7-cifrar-tokens\n")
+        first = self.files_snapshot()
+        self.assertEqual(len(first), 2)  # J2: one file per lesson
+        text = b"".join(first.values()).decode("utf-8")
+        self.assertNotIn("texto plano", text)
+        self.assertNotIn("algo que no cuenta", text)
+        # J2: no `.harvested` list (it would conflict between parallel jobs): the lesson files are
+        # the record, so folding the same job again changes nothing.
+        self.assertFalse((self.root / "atta" / "memory" / ".harvested").exists())
         again = self.lessons.harvest("7-cifrar-tokens", jobs_dir=self.jobs_dir, now=LATER)
         self.assertEqual(again, {"created": 0, "updated": 0, "already": True})
-        self.assertEqual(snapshot(self.path), first)
+        self.assertEqual(self.files_snapshot(), first)
 
     def test_harvest_unknown_job_is_an_error(self):
         with self.assertRaises(memory.LessonsError) as ctx:
@@ -343,14 +350,21 @@ class CliTest(Base):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("Todavía no hay lecciones", out)
 
-    def test_harvest_then_list(self):
+    def test_cli_harvest_is_a_dry_run_then_list_after_a_real_harvest(self):
+        # J2: the CLI never writes tracked lesson files in the main checkout.
         CollectHarvestTest.make_job(self)
-        code, out, err = self.run_cli("memory", "harvest", "7-cifrar-tokens")
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual(out, "7-cifrar-tokens: 2 lecciones nuevas, 0 actualizadas.\n")
+        note = ("no se escribió nada: las lecciones viajan en el commit de la espina del PR del "
+                "job (atta merge o atta handoff), no se escriben en el checkout principal.")
+        for _ in range(2):  # a dry run changes nothing, so it reports the same both times
+            code, out, err = self.run_cli("memory", "harvest", "7-cifrar-tokens")
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(out, f"7-cifrar-tokens: simulación: 2 lecciones nuevas y 0 "
+                                  f"actualizadas; {note}\n")
+        self.assertFalse((self.root / "atta" / "memory").exists())
+        self.lessons.harvest("7-cifrar-tokens", jobs_dir=self.jobs_dir)  # what the spine does
         code, out, _ = self.run_cli("memory", "harvest", "7-cifrar-tokens")
-        self.assertEqual((code, out), (0, "7-cifrar-tokens: ya estaba cosechado; "
-                                          "no se agregó nada.\n"))
+        self.assertEqual((code, out), (0, f"7-cifrar-tokens: nada que agregar (ya estaba al "
+                                          f"día); {note}\n"))
         code, out, err = self.run_cli("memory")
         self.assertEqual((code, err), (0, ""))
         lines = out.splitlines()
@@ -391,7 +405,7 @@ class RatchetTest(Base):
         write(self.path, memory.serialize(lessons))
 
     def issues(self):
-        return {l.slug: l.issue for l in self.lessons.load()}
+        return {l.slug: l.issue for l in self.lessons.load(issues=True)}
 
     def test_opens_one_issue_per_mechanizable_lesson_seen_twice_and_keeps_its_number(self):
         self.seed(("a", 2, "ast-grep", None), ("b", 3, "test", None), ("c", 1, "ast-grep", None),
@@ -402,7 +416,9 @@ class RatchetTest(Base):
         self.assertEqual(opened, [("a", 41), ("b", 42)])
         self.assertEqual(self.issues(), {"a": 41, "b": 42, "c": None, "d": None, "e": None,
                                          "f": 9})
-        self.assertIn("Mecanizable: ast-grep\nIssue: #41\n", self.path.read_text(encoding="utf-8"))
+        # the number goes to the untracked sidecar, never into the (tracked) lesson file
+        self.assertFalse((self.root / "atta" / "memory" / "lessons" / "a.md").exists())
+        self.assertTrue((self.root / "atta" / "jobs" / ".ratchet.json").is_file())
 
     def test_second_run_never_opens_a_duplicate(self):
         self.seed(("a", 2, "ast-grep", None))
