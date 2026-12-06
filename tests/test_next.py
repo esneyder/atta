@@ -2610,5 +2610,225 @@ class DepsInNextTest(NextBase):
                          "atta-guia")
 
 
+class OverlapInNextTest(NextBase):
+    """C3 (S1-S7): `atta next` holds a job that has not started building while a job with open
+    work shares its FILES:; the wait is BLOCKED-BY's (`wait` action, `blocked_since`)."""
+
+    def setUp(self):
+        super().setUp()
+        self.routed(risk="low")
+        self.job["stage"] = "build"
+        self.spec(self.job["id"], "calc.py, tests/test_calc.py")
+
+    def spec(self, jid, files):
+        path = self.jobs.job_dir(jid) / "spec.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"# Spec\n\nFILES: {files}\n\n## Criterios\n- x\n", encoding="utf-8")
+
+    def partner(self, issue, stage="build", files="calc.py, tests/test_calc.py", **fields):
+        job = store.new_job(issue, f"Socio {issue}", None, self.cfg, support.T0)
+        job.update(stage=stage, **fields)
+        self.jobs.job_dir(job["id"]).mkdir(parents=True, exist_ok=True)
+        self.jobs.save(job)
+        if files:
+            self.spec(job["id"], files)
+        return job["id"]
+
+    def mode(self, mode):
+        self.cfg = config.with_defaults({"scope": {"overlap": mode}})
+
+    call = DepsInNextTest.call
+    call_at = DepsInNextTest.call_at
+
+    def wait(self, reason):
+        return {"action": "wait", "reason": reason}
+
+    def test_shared_file_waits_with_the_reason_and_writes_only_blocked_since(self):
+        self.partner(7, "gate", files="calc.py")
+        self.jobs.save(self.job)
+        before = json.loads((self.dir / "job.json").read_text(encoding="utf-8"))
+        code, out, err = self.call_at("2020-01-01T00:01:00Z", "next", JID)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), self.wait("espera a #7: comparte calc.py."))
+        self.assertEqual(self.jobs.load(JID), {**before, "blocked_since": "2020-01-01T00:01:00Z"})
+        self.assertFalse(self.wt.exists())
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir() if p.name != ".lock"),
+                         ["job.json", "spec.md"])
+
+    def test_several_files_follow_the_files_order_and_test_files_count(self):  # S4, S7
+        self.partner(7, "review", files="tests/test_calc.py, calc.py")
+        self.jobs.save(self.job)
+        out = json.loads(self.call("next", JID)[1])
+        self.assertEqual(out, self.wait("espera a #7: comparte calc.py, tests/test_calc.py."))
+
+    def test_only_a_test_file_in_common_still_holds(self):  # S4
+        self.partner(7, "gate", files="tests/test_calc.py")
+        self.jobs.save(self.job)
+        out = json.loads(self.call("next", JID)[1])
+        self.assertEqual(out, self.wait("espera a #7: comparte tests/test_calc.py."))
+
+    def test_several_blockers_are_listed_like_deps(self):
+        self.partner(7, "gate", files="calc.py")
+        self.partner(8, "approve", files="tests/test_calc.py")
+        self.jobs.save(self.job)
+        out = json.loads(self.call("next", JID)[1])
+        self.assertEqual(out, self.wait("espera a #7 y #8: comparten calc.py, tests/test_calc.py."))
+
+    def test_folder_and_glob_entries_are_conservative(self):
+        self.spec(JID, "src/orders/service.py")
+        self.partner(7, "gate", files="src/orders/")
+        self.partner(8, "gate", files="src/*/service.py")
+        self.jobs.save(self.job)
+        out = json.loads(self.call("next", JID)[1])
+        self.assertEqual(out, self.wait("espera a #7 y #8: comparten src/orders/service.py."))
+
+    def test_job_proceeds_from_fresh_origin_when_the_partner_merges(self):  # S2
+        other = self.partner(7, "awaiting-merge")
+        self.jobs.save(self.job)
+        self.call_at("2020-01-01T00:01:00Z", "next", JID)
+        partner = self.jobs.load(other)
+        partner["stage"] = "merged"
+        self.jobs.save(partner)
+        code, out, err = self.call_at("2020-01-01T00:41:00Z", "next", JID)
+        self.assertEqual((code, err, json.loads(out)), (0, "", self.run_action("worktree", JID)))
+        job = self.jobs.load(JID)
+        self.assertEqual(job["blocked_s"], 2400)
+        self.assertNotIn("blocked_since", job)
+
+    def test_rejected_partner_releases_the_job(self):
+        self.partner(7, "rejected")
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", JID)[1]), self.run_action("worktree", JID))
+
+    def test_every_open_stage_is_a_partner(self):  # S2
+        for n, stage in enumerate(("build", "gate", "review", "approve", "merging",
+                                   "awaiting-merge")):
+            with self.subTest(stage=stage):
+                self.jobs.save(self.job)
+                self.spec(JID, f"f{n}.py")
+                other = self.partner(1 + n if stage == "build" else 30 + n, stage,
+                                     files=f"f{n}.py")
+                out = json.loads(self.call("next", JID)[1])
+                self.assertEqual(out["action"], "wait", stage)
+                partner = self.jobs.load(other)
+                partner["stage"] = "merged"
+                self.jobs.save(partner)
+
+    def test_stages_before_build_are_not_partners(self):
+        for i, stage in enumerate(("spec", "spec-review", "intake", "new")):
+            if stage in machine.STAGES:
+                self.partner(7 + i, stage)
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", JID)[1]), self.run_action("worktree", JID))
+
+    def test_needs_human_partner_keeps_blocking_when_it_escalated_from_build_or_later(self):  # S6
+        other = self.partner(7, "needs-human", escalated_from="review")
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", JID)[1]),
+                         self.wait("espera a #7: comparte calc.py, tests/test_calc.py."))
+        partner = self.jobs.load(other)
+        partner["escalated_from"] = "spec"
+        self.jobs.save(partner)
+        self.assertEqual(json.loads(self.call("next", JID)[1]), self.run_action("worktree", JID))
+
+    def test_hub_files_are_ignored(self):  # S5
+        self.partner(7, "gate", files="calc.py")
+        for n in range(20, 25):
+            self.partner(n, "merged", files="calc.py")
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", JID)[1]), self.run_action("worktree", JID))
+
+    def test_a_hub_file_does_not_hide_another_shared_file(self):  # S5
+        self.partner(7, "gate", files="calc.py, tests/test_calc.py")
+        for n in range(20, 25):
+            self.partner(n, "merged", files="calc.py")
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", JID)[1]),
+                         self.wait("espera a #7: comparte tests/test_calc.py."))
+
+    def test_two_unstarted_jobs_the_lower_issue_goes_first(self):  # S2
+        self.partner(20, "build")  # higher number: yields to job 12
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", JID)[1]), self.run_action("worktree", JID))
+        lower = self.partner(5, "build")
+        self.assertEqual(json.loads(self.call("next", JID)[1]),
+                         self.wait("espera a #5: comparte calc.py, tests/test_calc.py."))
+        self.assertEqual(json.loads(self.call("next", lower)[1]), self.run_action("worktree", lower))
+
+    def test_a_started_build_partner_blocks_even_with_a_higher_issue(self):
+        self.partner(20, "build", total_rounds=1)
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", JID)[1])["action"], "wait")
+
+    def test_a_job_that_already_started_is_never_held(self):  # S2
+        self.partner(7, "review")
+        cases = {
+            "worktree": lambda: self.with_worktree(),
+            "worktree folder only": lambda: self.wt.mkdir(parents=True),
+            "round already ran": lambda: self.job.update(total_rounds=1),
+            "cortadora launched": lambda: self.job.update(pending_agent={
+                "stage": "build", "agent": "atta-cortadora", "model": "sonnet", "at": PAST}),
+        }
+        for name, setup in cases.items():
+            with self.subTest(name):
+                self.job.pop("worktree", None)
+                self.job["total_rounds"] = 0
+                self.job.pop("pending_agent", None)
+                if self.wt.exists():
+                    self.wt.rmdir()
+                setup()
+                self.jobs.save(self.job)
+                code, out, err = self.call("next", JID)
+                self.assertEqual((code, err), (0, ""))
+                self.assertNotIn("espera a", out)
+                self.assertNotIn("blocked_since", self.jobs.load(JID))
+
+    def test_warn_never_waits_and_prints_once(self):
+        self.mode("warn")
+        self.partner(7, "gate", files="calc.py")
+        self.jobs.save(self.job)
+        code, out, err = self.call("next", JID)
+        self.assertEqual((code, json.loads(out)), (0, self.run_action("worktree", JID)))
+        self.assertEqual(err, "Aviso: el issue #12 comparte calc.py con #7, que tiene trabajo "
+                              "abierto; con scope.overlap en warn no espera y puede haber "
+                              "conflicto al sincronizar.\n")
+        self.assertTrue(self.jobs.load(JID)["overlap_warned"])
+        self.assertNotIn("blocked_since", self.jobs.load(JID))
+        code, out, err = self.call("next", JID)
+        self.assertEqual((code, err, json.loads(out)), (0, "", self.run_action("worktree", JID)))
+
+    def test_off_does_not_check(self):
+        self.mode("off")
+        self.partner(7, "gate")
+        self.jobs.save(self.job)
+        code, out, err = self.call("next", JID)
+        self.assertEqual((code, err, json.loads(out)), (0, "", self.run_action("worktree", JID)))
+        self.assertNotIn("overlap_warned", self.jobs.load(JID))
+
+    def test_build_without_partners_starts_as_before(self):  # PRESERVE
+        self.partner(7, "gate", files="other.py")
+        self.partner(8, "gate", files=None)
+        self.jobs.save(self.job)
+        code, out, err = self.call("next", JID)
+        self.assertEqual((code, err, json.loads(out)), (0, "", self.run_action("worktree", JID)))
+        self.assertEqual(self.jobs.load(JID), json.loads(
+            (self.dir / "job.json").read_text(encoding="utf-8")))
+        self.assertFalse({"blocked_since", "overlap_warned"} & set(self.jobs.load(JID)))
+
+    def test_blocked_by_still_waits_in_build_and_wins(self):  # PRESERVE
+        self.job["intake"]["blocked_by"] = [9]
+        self.partner(9, "gate", files="other.py")
+        self.partner(7, "gate")
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", JID)[1]),
+                         self.wait("espera a #9: todavía no está mergeado."))
+
+    def test_decide_stays_pure(self):
+        self.partner(7, "gate")
+        self.jobs.save(self.job)
+        self.assertEqual(nxt.decide(self.jobs.load(JID), self.dir, self.root, self.cfg),
+                         self.run_action("worktree", JID))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -105,7 +105,7 @@ import threading
 import tempfile
 from pathlib import Path
 
-from . import baseline, branches, config, deps, feedback, fresh, gate, github, intake, issue, journal, machine, memory, project, stall, voice
+from . import baseline, branches, config, deps, feedback, fresh, gate, github, intake, issue, journal, machine, memory, overlap, project, stall, voice
 from .board import summary as artifact_summary
 from .github import GhError
 from .ids import InvalidId, job_id as make_job_id
@@ -343,6 +343,14 @@ def _blocked(job_list: list[dict], closed=None) -> dict[str, dict]:
     return out
 
 
+def _overlaps(args, cfg: dict, jobs: JobStore, job_list: list[dict]) -> dict[str, dict]:
+    """C3: {job id: verdict} of the jobs in build held for sharing FILES: with a job that has open
+    work; {} unless `scope.overlap` is wait."""
+    if overlap.mode_of(cfg) != "wait":
+        return {}
+    return overlap.verdicts(jobs.root, job_list, args.root)
+
+
 def _issue_closed(open_numbers=()):
     """closed(number) for deps: open queue issues need no call; others ask gh once each. An
     issue gh cannot read counts as open, so its dependents keep waiting."""
@@ -373,7 +381,7 @@ def author_answered(data: dict, operator_login: str | None) -> bool:
 
 
 def plan_queue(issues: list[dict], job_list: list[dict], cfg: dict,
-               answered=None, closed=None) -> list[dict]:
+               answered=None, closed=None, overlaps=None) -> list[dict]:
     """Rows {action, issue, title, job, stage, reason}; action is new|resume|wait|hold|skip.
 
     Jobs in running stages (not terminal, not waiting for a human) hold the `concurrency` slots,
@@ -384,10 +392,12 @@ def plan_queue(issues: list[dict], job_list: list[dict], cfg: dict,
     whose BLOCKED-BY is not merged is `wait` (a rejected blocker or a cycle: `hold`) and frees
     its slot; `closed(number)` says whether a blocker's issue is closed (F4 S7, `deps`). An issue
     with no job whose body says «Depende de #n» gets the same `wait`/`hold` (U4 S4), takes no slot
-    and creates no job; the order stays the issue number (S1).
+    and creates no job; the order stays the issue number (S1). `overlaps` ({job id: verdict},
+    `overlap.verdicts`, C3) holds a job in build that shares FILES: with a job that has open work:
+    the same `wait`, no slot.
     """
     cap = cfg["concurrency"]
-    blocked = _blocked(job_list, closed)
+    blocked = {**(overlaps or {}), **_blocked(job_list, closed)}
     running = _running(job_list, blocked)
     index = deps.with_candidates(issues, deps.by_issue(job_list))  # U4: body dependencies
     hold_labels = [cfg["labels"]["needs_human"], cfg["labels"]["needs_info"]]
@@ -721,7 +731,7 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
     if not args.plan:  # S5: answers to needs-human jobs written as comments
         _apply_operator_answers(jobs, job_list, queue_label=label)
         job_list = _all_jobs(jobs)
-    rows = plan_queue(issues, job_list, cfg, answered, closed)
+    rows = plan_queue(issues, job_list, cfg, answered, closed, _overlaps(args, cfg, jobs, job_list))
     if args.plan:  # U4 (S5): read-only preview, no stall marks, no base check, no writes
         if args.json:
             print(json.dumps(plan_waves(rows, issues, job_list, cfg, closed), ensure_ascii=False))
@@ -753,7 +763,8 @@ def _start_prepare(args, cfg, jobs: JobStore, job_list: list[dict]) -> dict:
     """Every check `start` makes before a job exists; raises FlowError when it must refuse and
     writes nothing. Returns what `_start_create` needs (the issue as read from gh now)."""
     number = args.issue
-    running, cap = _running(job_list, _blocked(job_list, _issue_closed())), cfg["concurrency"]
+    held = {**_overlaps(args, cfg, jobs, job_list), **_blocked(job_list, _issue_closed())}
+    running, cap = _running(job_list, held), cfg["concurrency"]
     if running >= cap:
         raise FlowError(f"El issue #{number} espera: sin cupo ({running} de {cap} jobs "
                         "corriendo).")

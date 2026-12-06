@@ -174,6 +174,80 @@ class StartDepsTests(DepsBase):
         self.assertNotIn("depends_on", job)
 
 
+class OverlapQueueTests(DepsBase):
+    """C3: a job in build held for sharing FILES: shows the reason and frees its slot."""
+
+    def spec(self, jid, files):
+        path = self.store.job_dir(jid) / "spec.md"
+        path.write_text(f"# Spec\n\nFILES: {files}\n", encoding="utf-8")
+
+    def setUp(self):
+        super().setUp()
+        self.put((1, None), (2, None), (3, None))
+        first = self.make_job(1, "gate", total_rounds=1)
+        self.second = self.make_job(2, "build")
+        self.spec(first, "calc.py, tests/test_calc.py")
+        self.spec(self.second, "calc.py")
+
+    def test_held_job_waits_with_the_reason_and_does_not_count_as_running(self):
+        rows = self.queue(config.with_defaults({"concurrency": 2}))
+        self.assertEqual((rows[1]["action"], rows[1]["stage"]), ("resume", "gate"))
+        self.assertEqual((rows[2]["action"], rows[2]["reason"], rows[2]["stage"]),
+                         ("wait", "espera a #1: comparte calc.py.", "build"))
+        # Only job 1 holds a slot: issue 3 gets the free one.
+        self.assertEqual(rows[3]["action"], "new")
+
+    def test_without_the_check_the_held_job_counts(self):
+        for mode in ("warn", "off"):
+            rows = self.queue(config.with_defaults({"concurrency": 2,
+                                                    "scope": {"overlap": mode}}))
+            self.assertEqual(rows[2]["action"], "resume", mode)
+            self.assertEqual(rows[3]["action"], "wait", mode)
+
+    def test_a_job_that_started_building_is_not_held(self):
+        self.set_job(self.second, total_rounds=1)
+        rows = self.queue(config.with_defaults({"concurrency": 2}))
+        self.assertEqual((rows[2]["action"], rows[2]["reason"]),
+                         ("resume", "en curso en la etapa build."))
+
+    def test_merged_partner_releases_the_job(self):
+        self.set_job(self.store.list_ids()[0], stage="merged")
+        rows = self.queue()
+        self.assertEqual((rows[2]["action"], rows[2]["reason"]),
+                         ("resume", "en curso en la etapa build."))
+
+    def test_blocked_by_reason_wins_over_the_overlap(self):
+        self.set_job(self.second, intake={"risk": "low", "surfaces": [], "decision": "ACCEPT",
+                                          "blocked_by": [9], "migration": False})
+        rows = self.queue()
+        self.assertEqual(rows[2]["reason"], "espera a #9: todavía no está mergeado.")
+
+    def test_plan_places_the_held_job_with_the_running_ones(self):
+        out = json.loads(self.ok("queue", "--plan", "--json"))
+        self.assertEqual([r["issue"] for r in out["running"]], [1, 2])
+        self.assertEqual([w["issues"][0]["issue"] for w in out["waves"]], [3])
+        self.assertEqual(self.ok("queue", "--plan"),
+                         "En curso: #1 Tarea 1 (gate)\nEn curso: #2 Tarea 2 (build)\n"
+                         "Tanda 1 (arranca ya): #3 Tarea 3\n")
+
+    def test_start_does_not_count_the_held_job(self):
+        cfg = config.with_defaults({"concurrency": 2})
+        code, out, err = self.run_cmd("start", "3", cfg=cfg)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.store.load(out.strip())["issue"], 3)
+
+    def test_start_counts_the_job_when_the_check_is_off(self):
+        code, out, err = self.run_cmd("start", "3", cfg=config.with_defaults(
+            {"concurrency": 2, "scope": {"overlap": "off"}}))
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err, "El issue #3 espera: sin cupo (2 de 2 jobs corriendo).\n")
+
+    def test_table_shows_the_reason(self):
+        out = self.ok("queue")
+        self.assertRegex(out, r"(?m)^wait\s+#2\s+2-tarea-2\s+build\s+espera a #1: comparte "
+                              r"calc\.py\.$")
+
+
 class PlanTests(DepsBase):
     def plan(self, *extra, cfg=None):
         return self.ok("queue", "--plan", *extra, cfg=cfg)

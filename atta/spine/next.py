@@ -194,7 +194,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import branches, config, decide as rule, fallback, fresh, gate, intake, journal, machine, memory, scope
+from . import branches, config, decide as rule, fallback, fresh, gate, intake, journal, machine, memory, overlap, scope
 from . import timeouts
 from . import models as mdl
 from .events import append_event, read_events
@@ -205,6 +205,7 @@ from .timeutil import from_iso, to_iso, utcnow
 RUNTIME = mdl.RUNTIME
 INTAKE_FILE = "intake.md"
 SPEC_FILE = "spec.md"
+OVERLAP_WARNED = "overlap_warned"  # job.json: the scope.overlap warning was printed
 SPEC_REVIEW_FILE = "spec-review.md"
 DECISION_FILE = "decision.md"
 HANDOFF_FILE = "handoff.md"
@@ -1705,6 +1706,35 @@ def _blocked(jobs, job: dict) -> dict | None:
     return None if verdict is None else {"action": "wait", "reason": verdict["reason"]}
 
 
+def _overlap(jobs, job: dict, root, cfg: dict) -> dict | None:
+    """C3: the `wait` action of a job in build that has not started and shares FILES: with a job
+    that has open work (`scope.overlap` wait), else None. With `warn` it never waits: the first
+    time it prints one warning on stderr and remembers it in job.json (`overlap_warned`). Nothing
+    else is written; the worktree and the Cortadora come only after this passes."""
+    mode = overlap.mode_of(cfg)
+    if job["stage"] != "build" or mode == "off":
+        return None
+    if mode == "warn" and job.get(OVERLAP_WARNED):
+        return None
+    everyone = []
+    for jid in jobs.list_ids():
+        try:
+            everyone.append(job if jid == job["id"] else jobs.load(jid))
+        except (StoreError, OSError, ValueError):
+            continue
+    verdict = overlap.verdicts(jobs.root, everyone, root, only={job["id"]}).get(job["id"])
+    if verdict is None:
+        return None
+    if mode == "wait":
+        return {"action": "wait", "reason": verdict["reason"]}
+    print(overlap.warning(job, verdict["blockers"], verdict["files"]), file=sys.stderr)
+    with job_lock(jobs.job_dir(job["id"])):
+        fresh_job = jobs.load(job["id"])
+        fresh_job[OVERLAP_WARNED] = True
+        jobs.save(fresh_job)
+    return None
+
+
 def record_blocked(jobs, jid: str, stage: str, waiting: bool) -> None:
     """Time the BLOCKED-BY wait of `stage` in job.json, under the job lock (F4.x T3, S3): the
     first wait writes `blocked_since`; the first `atta next` that finds the job unblocked folds
@@ -1728,7 +1758,7 @@ def record_blocked(jobs, jid: str, stage: str, waiting: bool) -> None:
 
 def cmd_next(args, cfg, jobs) -> int:
     job = jobs.load(args.job)
-    blocked = _blocked(jobs, job)
+    blocked = _blocked(jobs, job) or _overlap(jobs, job, args.root, cfg)
     if (blocked is not None) != (machine.BLOCKED_SINCE in job):
         record_blocked(jobs, job["id"], job["stage"], blocked is not None)
     if blocked is not None:
