@@ -705,8 +705,8 @@ la Cortadora ya corrió, ya hubo una ronda de build o `atta next` ya lo aprobó:
 `job.json`, que se escribe con los candados de los jobs en `build` antes de pedir el worktree, así dos
 jobs que llegan casi juntos no construyen a la vez) nunca se frena; la marca sigue hasta que el job
 termina (si escala a `needs-human` desde `build` sigue bloqueando a los demás, y `merged` o `rejected`
-los libera). Un job que espera por `BLOCKED-BY` a otro que lo espera por archivos no lo frena: el
-segundo avanza. El tablero (`/api/jobs`) trae `waiting` `{reason, blockers}` en el job retenido y el hormiguero lo muestra («⏳ espera a #60: …» en la tarjeta y la fila, «Espera: …» en el detalle). Se configura con `scope.overlap`.
+los libera). Un job que espera por `BLOCKED-BY` (directo o en cadena) a otro job con el que comparte archivos no es
+socio de ese otro, esté empezado o no: el que es esperado avanza y el otro sigue en su `BLOCKED-BY`. El tablero (`/api/jobs`) trae `waiting` `{reason, blockers}` en el job retenido (sin consultar GitHub: un bloqueador sin job no se muestra) y el hormiguero lo muestra («⏳ espera a #60: …» en la tarjeta y la fila, «Espera: …» en el detalle). Se configura con `scope.overlap`.
 
 **Reanudar** es correr otra vez `/atta run`: todo el estado vive en la espina, no en la conversación.
 
@@ -2565,7 +2565,7 @@ Sin la label, o con la regla en `off`, el Filtro no cambia nada (no crea ningún
 | `gate.bugfix_red` | `"off"` | `off` o `enforce`: con `enforce`, el Filtro exige que un bugfix traiga tests que fallen en la base (sección 9) |
 | `scope.enforce` | `false` (`atta init` escribe `true`) | Con `true`, salir de `FILES:` del spec o de los hallazgos de la ronda anterior hace fallar el Filtro; con `false` solo avisa (sección 9). `atta doctor` avisa si está en `false` |
 | `scope.max_files` | `12` | Archivos cambiados a partir de los cuales el Filtro avisa que el diff es grande (nunca falla) |
-| `scope.overlap` | `"wait"` | Qué hace un job en `build` que aún no empezó si su `FILES:` comparte archivos con un job con trabajo abierto (C3, sección 5.2): `wait` espera a que se mergee, sin ocupar cupo y con «espera a #61: comparte calc.py.»; `warn` no espera y avisa una vez por stderr (`overlap_warned` en `job.json`); `off` no lo comprueba |
+| `scope.overlap` | `"wait"` | Qué hace un job en `build` que aún no empezó si su `FILES:` comparte archivos con un job con trabajo abierto (C3, sección 5.2): `wait` espera a que se mergee, con «espera a #61: comparte calc.py.» (no cuenta como corriendo para `atta queue` ni `atta start`; el conductor solo toma el cupo un instante por pasada para preguntarle a `atta next`); `warn` no espera y avisa una vez por stderr (`overlap_warned` en `job.json`); `off` no lo comprueba |
 
 Las claves editables se cambian con `atta settings` y los modelos con `atta models` (sección 7.3);
 `routing`, `risk_rules` y `prices_usd_per_mtok` se editan a mano. La configuración se valida al
