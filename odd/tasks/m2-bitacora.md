@@ -19,7 +19,7 @@ Diseño en `docs/PLAN.md` §6.4.1 (PR #90 y #93). Rama: `feat/m2-bitacora`, desd
 
 | ID | Specs | Tarea | Ruta | Estado | Commit |
 |---|---|---|---|---|---|
-| T1 | S1-S4, S10 | J1: `atta/spine/journal.py` (render ≤2.000 caracteres, secciones fijas, campos truncados, texto del issue citado) y `atta journal show|write <job>`; tests y README. Risk: none | inline | en curso | |
+| T1 | S1-S4, S10 | J1: `atta/spine/journal.py` (render ≤2.000 caracteres, secciones fijas, campos truncados, texto del issue citado) y `atta journal show|write <job>`; tests y README. Risk: none | inline | hecho; 24 tests, suite 2341 OK | 3d52ddc |
 | T2 | S5, S3 | J3: comentario en el issue al quedar `rejected`/`needs-human` + copia en `atta/journal/` | inline | pendiente | |
 | T3 | S6 | J5: feedback como lecciones, `AGENTS.md` neutral, aviso en doctor | inline | pendiente | |
 | T4 | S7 | C7: lock de merge/rework/sync por rama base | inline | pendiente | |
