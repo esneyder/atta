@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="es" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atta · Perfiles de la hormiga · D · Mandíbulas que hablan</title>
+<style>
+  :root, [data-theme="light"] {
+    --fondo: #f7f1e6; --fondo-elevado: #efe5d3; --tinta: #24170f; --tinta-suave: #6b5444;
+    --culona: #a0381a; --sobre-culona: #fff7ee; --hoja: #2f6b35; --chicamocha: #d39b2a; --linea: #dccdb5;
+  }
+  [data-theme="dark"] {
+    --fondo: #17110d; --fondo-elevado: #221913; --tinta: #f4eadb; --tinta-suave: #bba894;
+    --culona: #e57a52; --sobre-culona: #1a0f09; --hoja: #7cc283; --linea: #3a2c22;
+  }
+  :root {
+    --space-1: 4px; --space-2: 8px; --space-4: 16px; --space-6: 24px; --space-8: 32px;
+    --radius-sm: 4px; --radius-md: 10px; --radius-hoja: 24px;
+    --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+    --font-sans: "IBM Plex Sans", system-ui, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--fondo); color: var(--tinta); font: 400 16px/24px var(--font-sans); }
+  main { max-width: 1360px; margin: 0 auto; padding: var(--space-8) var(--space-6); }
+  header.top { display: flex; gap: var(--space-6); align-items: flex-start; justify-content: space-between; flex-wrap: wrap; border-bottom: 1px solid var(--linea); padding-bottom: var(--space-6); }
+  .eyebrow { font: 500 13px/18px var(--font-sans); color: var(--tinta-suave); margin: 0 0 var(--space-1); }
+  h1 { font: 700 36px/42px var(--font-display); letter-spacing: -0.01em; margin: 0 0 var(--space-2); }
+  h2 { font: 600 22px/30px var(--font-sans); margin: var(--space-8) 0 var(--space-4); }
+  h3 { font: 600 16px/24px var(--font-sans); margin: 0; }
+  .lead { max-width: 72ch; margin: 0; color: var(--tinta-suave); }
+  button { font: 500 13px/18px var(--font-sans); color: var(--tinta); background: var(--fondo-elevado); border: 1px solid var(--tinta-suave); border-radius: var(--radius-md); padding: var(--space-2) var(--space-4); min-height: 44px; cursor: pointer; }
+  button.primary { background: var(--culona); color: var(--sobre-culona); border-color: var(--culona); }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--culona); outline-offset: 2px; }
+  .panel { background: var(--fondo-elevado); border-radius: var(--radius-md); padding: var(--space-4); }
+  .tile { display: flex; align-items: center; justify-content: center; background: var(--fondo-elevado); border-radius: var(--radius-hoja) 0 var(--radius-hoja) 0; }
+  .tile svg { width: 90%; height: 90%; overflow: visible; }
+
+  .hero { display: grid; grid-template-columns: 1.4fr 1fr; gap: var(--space-6); margin-top: var(--space-6); align-items: start; }
+  .stage { aspect-ratio: 16 / 10; }
+  .controls { display: flex; flex-direction: column; gap: var(--space-4); }
+  .row { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
+  .phrase { font: 400 16px/26px var(--font-sans); margin: 0; }
+  .phrase span { border-radius: var(--radius-sm); padding: 0 2px; }
+  .phrase span.on { background: var(--chicamocha); color: #24170f; }
+  .now { font: 400 14px/22px var(--font-mono); color: var(--tinta-suave); margin: 0; }
+  label { font: 500 13px/18px var(--font-sans); display: grid; gap: var(--space-1); }
+  input[type=range] { width: 100%; accent-color: var(--culona); min-height: 32px; }
+  .hint { font: 500 13px/18px var(--font-sans); color: var(--tinta-suave); margin: 0; }
+
+  .visemes { display: grid; grid-template-columns: repeat(5, minmax(150px, 1fr)); gap: var(--space-4); list-style: none; margin: 0; padding: 0; }
+  .visemes li { display: flex; flex-direction: column; gap: var(--space-2); }
+  .visemes .tile { aspect-ratio: 1; }
+  .code { font: 400 14px/22px var(--font-mono); color: var(--tinta-suave); }
+  .visemes p { margin: 0; font: 500 13px/18px var(--font-sans); color: var(--tinta-suave); }
+
+  .rig { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-6); align-items: start; }
+  table { width: 100%; border-collapse: collapse; font: 500 13px/18px var(--font-sans); }
+  th, td { text-align: left; padding: var(--space-2); border-top: 1px solid var(--linea); vertical-align: top; }
+  th { color: var(--tinta-suave); font-weight: 600; }
+  td code { font: 400 13px/18px var(--font-mono); }
+
+  .b { fill: var(--culona); }
+  .l { fill: none; stroke: var(--culona); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+  .p { fill: none; stroke: var(--culona); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .eye { fill: #000; opacity: .5; }
+  .facet { fill: #000; opacity: .25; }
+  .shine { fill: var(--fondo); opacity: .8; }
+  .pivot { fill: var(--chicamocha); stroke: var(--tinta); stroke-width: .8; }
+  .show-pivots .pivot { display: inline; } .pivot { display: none; }
+  .mand, .pal { transition: none; }
+  @media (prefers-reduced-motion: no-preference) { .mand, .pal { transition: transform 70ms linear; } }
+  @media (max-width: 1000px) { .hero, .rig { grid-template-columns: 1fr; } .visemes { grid-template-columns: repeat(2, 1fr); } h1 { font-size: 28px; line-height: 34px; } }
+</style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <div>
+      <p class="eyebrow">Atta · Perfiles de la hormiga · preparada para video</p>
+      <h1>D · Mandíbulas que hablan</h1>
+      <p class="lead">Una hormiga real no tiene labios: «habla» abriendo las mandíbulas dentadas y moviendo los palpos. Tiene ojo compuesto como el de una hormiga real (oscuro, brillante y sin párpado: las hormigas no parpadean), sin cejas ni gestos de caricatura. El rig ya trae las bocas listas para sincronizar con una voz. El costo: el perfil necesita la cabeza más grande que en el logo y, mientras habla, la Cortadora no puede llevar la hoja en las mandíbulas.</p>
+    </div>
+    <button type="button" id="theme" aria-pressed="false">Ver en tema oscuro</button>
+  </header>
+
+  <section class="hero" aria-labelledby="h-demo">
+    <div class="tile stage" id="stageTile"></div>
+    <div class="panel controls">
+      <h2 id="h-demo" style="margin:0">Prueba de sincronía</h2>
+      <p class="phrase" id="phrase" aria-live="off"></p>
+      <p class="now" id="now">Boca: cerrada</p>
+      <div class="row">
+        <button type="button" class="primary" id="play">Reproducir la frase</button>
+        <button type="button" id="pivots" aria-pressed="false">Mostrar pivotes</button>
+      </div>
+      <label>Apertura máxima de las mandíbulas: <span id="maxv">26°</span>
+        <input type="range" id="max" min="12" max="40" value="26">
+      </label>
+      <button type="button" id="copy">Copiar como prompt</button>
+      <p class="hint" id="copied" role="status"></p>
+      <p class="hint">La animación no arranca sola. Si tienes activado «reducir movimiento», las bocas cambian sin transición.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-bocas">
+    <h2 id="h-bocas">Tabla de bocas (para la sincronía labial)</h2>
+    <ul class="visemes" id="visemes"></ul>
+  </section>
+
+  <section aria-labelledby="h-rig">
+    <h2 id="h-rig">Capas del rig</h2>
+    <div class="rig">
+      <div class="tile" style="aspect-ratio:16/10" id="rigTile"></div>
+      <div class="panel">
+        <table>
+          <thead><tr><th>Capa (id SVG)</th><th>Se mueve</th><th>Pivote</th></tr></thead>
+          <tbody>
+            <tr><td><code>mandibula-sup</code></td><td>Rota hacia arriba al abrir</td><td><code>112, 55</code></td></tr>
+            <tr><td><code>mandibula-inf</code></td><td>Rota hacia abajo al abrir (80 % del ángulo)</td><td><code>112, 64</code></td></tr>
+            <tr><td><code>palpos</code></td><td>Se adelantan en O/U y vibran al hablar</td><td><code>111, 67</code></td></tr>
+            <tr><td><code>ojo</code></td><td>Fijo: sin párpado, no parpadea. Solo el brillo puede desplazarse un poco para dar vida</td><td>—</td></tr>
+            <tr><td><code>antenas</code></td><td>Acompañan el énfasis</td><td><code>104, 36</code></td></tr>
+            <tr><td><code>cabeza</code></td><td>Asiente un poco en los acentos</td><td><code>92, 56</code></td></tr>
+            <tr><td><code>cuerpo</code>, <code>patas</code></td><td>Respiración y caminata</td><td>—</td></tr>
+          </tbody>
+        </table>
+        <p class="hint" style="margin-top:var(--space-4)">Al pulir en Recraft hay que conservar estas capas separadas y con estos ids; si Recraft las aplana, se rehacen a mano antes de animar.</p>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+  // Una sola hormiga, dibujada en código: cada boca es la misma figura con otros ángulos.
+  const BODY = `
+    <g id="patas" class="l"><path d="M66 66 L52 76 L42 96"/><path d="M74 67 L79 80 L74 98"/><path d="M80 63 L95 71 L104 92"/></g>
+    <g id="cuerpo" class="b"><ellipse cx="30" cy="66" rx="22" ry="16"/><circle cx="56" cy="64" r="5"/><ellipse cx="72" cy="60" rx="13" ry="8" transform="rotate(-14 72 60)"/></g>`;
+  function ant({ open = 0, palp = 0, full = true, vb }) {
+    const lower = open * 0.8;
+    return `<svg viewBox="${vb}" role="img" aria-label="Hormiga con ojo compuesto y las mandíbulas ${open < 3 ? "cerradas" : "abiertas " + Math.round(open) + " grados"}">
+      ${full ? BODY : ""}
+      <g id="cabeza">
+        <path id="antenas" class="l" stroke-width="3" d="M104 36 L108 18 L131 12"/>
+        <g id="palpos" class="pal" style="transform-origin:111px 67px;transform:rotate(${-palp}deg)">
+          <path class="p" d="M111 67 L117 72 L125 72"/><path class="p" d="M109 68 L113 75 L120 77"/>
+        </g>
+        <path id="mandibula-inf" class="b mand" style="transform-origin:112px 64px;transform:rotate(${lower}deg)"
+          d="M111 61 L120 61 L123 62.8 L126 61 L129 62.8 L132 61 L135 61.5 C130 67 120 70 110 68 Z"/>
+        <circle class="b" cx="104" cy="50" r="16"/>
+        <g id="ojo"><ellipse class="eye" cx="108.5" cy="45" rx="4.6" ry="6.2" transform="rotate(-20 108.5 45)"/><g class="facet"><circle cx="107" cy="42.5" r=".7"/><circle cx="109.6" cy="43.6" r=".7"/><circle cx="107.6" cy="46" r=".7"/><circle cx="110.2" cy="47.2" r=".7"/><circle cx="108.4" cy="49.2" r=".7"/></g><ellipse class="shine" cx="110" cy="42.6" rx="1.3" ry="1.8" transform="rotate(-20 110 42.6)"/></g>
+        <path id="mandibula-sup" class="b mand" style="transform-origin:112px 55px;transform:rotate(${-open}deg)"
+          d="M110 50 C120 48 132 52 138 58 L134 58.5 L132 56.5 L129 58.5 L126 56.5 L123 58.5 L120 57 L112 59 Z"/>
+        <circle class="pivot" cx="112" cy="55" r="1.8"/><circle class="pivot" cx="112" cy="64" r="1.8"/><circle class="pivot" cx="111" cy="67" r="1.8"/>
+      </g></svg>`;
+  }
+  const FULL = "0 0 150 110", HEAD = "84 6 62 80";
+  let MAX = 26;
+  const V = {
+    cerrada:    { t: "Cerrada",     k: "M · B · P · reposo", d: "Mandíbulas juntas, palpos quietos.", o: () => 0, p: 0 },
+    entre:      { t: "Entreabierta", k: "S · T · D · E · I", d: "Apenas se separan las puntas.",      o: () => MAX * .3, p: 4 },
+    abierta:    { t: "Abierta",      k: "A",                 d: "Las mandíbulas se abren del todo.",  o: () => MAX * .8, p: 6 },
+    enfasis:    { t: "Muy abierta",  k: "A acentuada · ¡!",  d: "Para el énfasis y las exclamaciones.", o: () => MAX * 1.1, p: 10 },
+    redonda:    { t: "Redonda",      k: "O · U",             d: "Abertura media y palpos al frente.",  o: () => MAX * .5, p: 22 },
+  };
+  const visemesEl = document.getElementById("visemes");
+  function drawTable() {
+    visemesEl.innerHTML = Object.values(V).map(v => `<li><div class="tile">${ant({ open: v.o(), palp: v.p, full: false, vb: HEAD })}</div>
+      <h3>${v.t}</h3><span class="code">${v.k}</span><p>${v.d}</p></li>`).join("");
+  }
+  const stage = document.getElementById("stageTile");
+  const rigTile = document.getElementById("rigTile");
+  function setMouth(key) {
+    const v = V[key];
+    stage.querySelector("#mandibula-sup").style.transform = `rotate(${-v.o()}deg)`;
+    stage.querySelector("#mandibula-inf").style.transform = `rotate(${v.o() * .8}deg)`;
+    stage.querySelector("#palpos").style.transform = `rotate(${-v.p}deg)`;
+    document.getElementById("now").textContent = "Boca: " + v.t.toLowerCase() + " (" + v.k + ")";
+  }
+  stage.innerHTML = ant({ vb: FULL });
+  rigTile.innerHTML = ant({ open: 18, palp: 8, vb: FULL });
+  rigTile.classList.add("show-pivots");
+  drawTable();
+
+  // Frase de prueba con bocas aproximadas por sílaba.
+  const SEQ = [["La","abierta"],["ex","entre"],["plo","redonda"],["ra","abierta"],["do","redonda"],["ra","abierta"],[" ","cerrada"],
+    ["re","entre"],["cha","abierta"],["zó","redonda"],[" ","cerrada"],["el","entre"],[" ","cerrada"],["is","entre"],["sue","redonda"],[" ","cerrada"],
+    ["nú","redonda"],["me","entre"],["ro","redonda"],[" ","cerrada"],["cin","entre"],["co","redonda"],["¡Ya!","enfasis"]];
+  const phrase = document.getElementById("phrase");
+  phrase.innerHTML = SEQ.map(([s], i) => s === " " ? " " : `<span data-i="${i}">${s}</span>`).join("");
+  let timer = null;
+  const playBtn = document.getElementById("play");
+  function stop() { clearInterval(timer); timer = null; playBtn.textContent = "Reproducir la frase"; setMouth("cerrada");
+    phrase.querySelectorAll(".on").forEach(e => e.classList.remove("on")); }
+  playBtn.addEventListener("click", () => {
+    if (timer) return stop();
+    let i = 0; playBtn.textContent = "Detener";
+    timer = setInterval(() => {
+      phrase.querySelectorAll(".on").forEach(e => e.classList.remove("on"));
+      if (i >= SEQ.length) return stop();
+      const sp = phrase.querySelector(`[data-i="${i}"]`); if (sp) sp.classList.add("on");
+      setMouth(SEQ[i][1]); i++;
+    }, 170);
+  });
+  document.getElementById("pivots").addEventListener("click", e => {
+    const on = stage.classList.toggle("show-pivots"); e.currentTarget.setAttribute("aria-pressed", String(on));
+    e.currentTarget.textContent = on ? "Ocultar pivotes" : "Mostrar pivotes";
+  });
+  document.getElementById("max").addEventListener("input", e => {
+    MAX = +e.target.value; document.getElementById("maxv").textContent = MAX + "°"; drawTable(); if (!timer) setMouth("cerrada");
+  });
+  document.getElementById("copy").addEventListener("click", async () => {
+    const txt = `Hormiga Atta para video: apertura máxima de mandíbulas ${MAX}°; bocas: cerrada 0°, entreabierta ${Math.round(MAX*.3)}°, abierta ${Math.round(MAX*.8)}°, muy abierta ${Math.round(MAX*1.1)}°, redonda ${Math.round(MAX*.5)}° con palpos a 22°. Mandíbula inferior al 80 % del ángulo.`;
+    try { await navigator.clipboard.writeText(txt); document.getElementById("copied").textContent = "Copiado."; }
+    catch { document.getElementById("copied").textContent = txt; }
+  });
+  const btn = document.getElementById("theme");
+  btn.addEventListener("click", () => {
+    const dark = document.documentElement.dataset.theme !== "dark";
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    btn.setAttribute("aria-pressed", String(dark));
+    btn.textContent = dark ? "Ver en tema claro" : "Ver en tema oscuro";
+  });
+</script>
+</body>
+</html>
