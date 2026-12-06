@@ -236,6 +236,12 @@ class StructuredContractTests(TempDirMixin, unittest.TestCase):
         self._pinned("atta-cortadora", "never pass code to `python` or `python3` through a heredoc")
         self._pinned("atta-cortadora", "system temp folder")
 
+    def test_cortadora_resolves_the_temp_folder_to_a_literal_path(self):
+        # Sandbox #93: Write to «$TMPDIR/edit93.py» was denied («No se puede verificar el destino
+        # … usa una ruta literal»): the Write tool does not expand variables.
+        self._pinned("atta-cortadora", "the Write tool does not expand variables")
+        self._pinned("atta-cortadora", "use the absolute path it prints")
+
     def test_cortadora_temp_folder_is_tmpdir_not_slash_tmp(self):
         # Sandbox #90: the Cortadora wrote /tmp/atta90_mutate.py and the guard denied it. On
         # macOS the system temp folder is $TMPDIR (/var/folders/...), not /tmp.

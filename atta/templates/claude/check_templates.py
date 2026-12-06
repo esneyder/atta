@@ -88,7 +88,9 @@ AGENTS = {
                    "read them with the Read tool",
                    "never pass code to `python` or `python3` through a heredoc",
                    "system temp folder",
-                   "`$TMPDIR` (`%TEMP%` on Windows), never `/tmp`"),
+                   "`$TMPDIR` (`%TEMP%` on Windows), never `/tmp`",
+                   "the Write tool does not expand variables",
+                   "use the absolute path it prints"),
         "artifact": ("Summary", "Changes", "Tests", "Acceptance", "Risks", "Blocked"),
     },
     "atta-jardinera-code": {
