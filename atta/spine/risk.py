@@ -36,6 +36,14 @@ again with the effective risk and the same surfaces (security joins on high), jo
 `risk_rules`, `risk_effective` and `risk_escalation`, events.jsonl gets a `risk` event (not a
 transition: it has no `from`/`to`), and the Filtro's summary and checks.md say so:
 «El Filtro subió el riesgo a alto: migrations/0003.sql (datos).»
+
+Rework history (S2): a file of the diff that another job of the same project already needed
+`REWORK_ROUNDS` (2) or more rounds to land raises the effective risk to at least `medium`
+(`rework_history_hits`, pure). The history is `load_history`: the sibling folders of
+`atta/jobs/` (any stage, not the current job) with `job.json` `total_rounds` >= 2, and the
+entries of their `spec.md` `FILES:` as the files they touched (globs and `folder/` work; `.`,
+`*` and `**` are ignored). It is a stand-in until the M2 journal keeps a per-file history, and
+it fails open: no folder, no `FILES:` or unreadable data means no change.
 """
 
 from __future__ import annotations
@@ -553,16 +561,76 @@ def escalation_message(level: str, hits, rules: dict) -> str:
         f"El Filtro subió el riesgo a {RISK_ES[level]}."
 
 
-def evaluate(job: dict, found: dict, hits, cfg: dict) -> dict:
-    """Pure: {effective, base, escalated, agents, message} for `job` after the diff `found`.
+REWORK_ROUNDS = 2
+_VAGUE_FILES = {".", "*", "**", "/", "./"}
 
-    effective = max(intake RISK, rules risk, previous risk_effective). `base` is the risk the
-    job was routed with (else the intake's); when effective is above it the review is planned
-    again with the effective risk and the job's surfaces (`agents`, else None)."""
+
+def rework_history_hits(paths, history, min_rounds: int = REWORK_ROUNDS):
+    """Pure: [(path, job_id, rounds)] for each of `paths` named by the files of a history
+    entry `{id, rounds, files}` with at least `min_rounds` rounds (first entry per path)."""
+    from . import scope
+    out = []
+    for path in paths or []:
+        for entry in history or []:
+            files = [f for f in entry.get("files") or [] if f.strip() not in _VAGUE_FILES]
+            if entry.get("rounds", 0) >= min_rounds and files and scope.matches(path, files):
+                out.append((path, entry["id"], entry["rounds"]))
+                break
+    return out
+
+
+def load_history(jobs_dir, exclude_id=None) -> list[dict]:
+    """[{id, rounds, files}] of the job folders in `jobs_dir` other than `exclude_id`, with
+    `total_rounds` >= REWORK_ROUNDS and a `spec.md` `FILES:`. Fail-open: anything missing or
+    unreadable is skipped."""
+    import json
+    from . import scope
+    out: list[dict] = []
+    if not jobs_dir:
+        return out
+    try:
+        folders = sorted(p for p in Path(jobs_dir).iterdir() if p.is_dir())
+    except OSError:
+        return out
+    for folder in folders:
+        try:
+            data = json.loads((folder / "job.json").read_text(encoding="utf-8"))
+            rounds = data.get("total_rounds")
+            if folder.name == exclude_id or data.get("id") == exclude_id \
+                    or isinstance(rounds, bool) or not isinstance(rounds, int) \
+                    or rounds < REWORK_ROUNDS:
+                continue
+            files = scope.parse_files((folder / "spec.md").read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError, AttributeError):
+            continue
+        if files:
+            out.append({"id": folder.name, "rounds": rounds, "files": files})
+    return out
+
+
+def _history_reason(hit) -> str:
+    return f"{hit[0]}: historial — ya tuvo {hit[2]} rondas en el job {hit[1]}"
+
+
+def evaluate(job: dict, found: dict, hits, cfg: dict, jobs_dir=None, paths=None,
+             history=None) -> dict:
+    """Pure: {effective, base, escalated, agents, message, history} for `job` after `found`.
+
+    effective = max(intake RISK, rules risk, previous risk_effective, medium when a file of
+    `paths` has rework history). The history is `history`, else `load_history(jobs_dir)`.
+    `base` is the risk the job was routed with (else the intake's); when effective is above
+    it the review is planned again with the effective risk and the job's surfaces (`agents`,
+    else None). `history` in the result lists the reasons of the rework rule."""
     from . import router  # lazy: keeps config → risk free of cycles
     intake = job.get("intake") or {}
     agents = job.get("agents") or {}
+    if history is None and jobs_dir and paths:
+        history = load_history(jobs_dir, job.get("id"))
+    rework = rework_history_hits(paths, history)
     effective = highest(intake.get("risk"), found["risk"], job.get("risk_effective"))
+    by_rules = effective
+    if rework:
+        effective = highest(effective, "medium")
     base = highest(agents.get("risk")) or highest(intake.get("risk"))
     escalated = base is not None and rank(effective) > rank(base)
     plan = None
@@ -572,8 +640,13 @@ def evaluate(job: dict, found: dict, hits, cfg: dict) -> dict:
             surfaces = intake.get("surfaces") or []
         plan = router.plan(effective, surfaces, cfg)
     message = escalation_message(effective, hits, rules_of(cfg)) if escalated else None
+    if escalated and rework and rank(by_rules) < rank(effective):
+        first, more = rework[0], len(rework) - 1
+        message = (f"El Filtro subió el riesgo a {RISK_ES[effective]}: {first[0]} (ya tuvo "
+                   f"{first[2]} rondas en el job {first[1]})"
+                   + (f" y {more} más." if more else "."))
     return {"effective": effective, "base": base, "escalated": escalated, "agents": plan,
-            "message": message}
+            "message": message, "history": [_history_reason(h) for h in rework]}
 
 
 def report_lines(job: dict, found: dict, outcome: dict) -> list[str]:
@@ -589,9 +662,10 @@ def report_lines(job: dict, found: dict, outcome: dict) -> list[str]:
              f"Riesgo efectivo: {RISK_ES.get(effective, 'sin medir')}."]
     if outcome["message"]:
         lines.append(outcome["message"])
-    if found["reasons"]:
+    reasons = list(found["reasons"]) + list(outcome.get("history") or [])
+    if reasons:
         lines.append("")
-        lines += [f"- {r}" for r in found["reasons"]]
+        lines += [f"- {r}" for r in reasons]
     return lines
 
 
@@ -619,7 +693,8 @@ def record(job_dir, jid: str, found: dict, outcome: dict) -> dict | None:
                                    "stage": job.get("stage"), "risk_from": outcome["base"],
                                    "risk_to": outcome["effective"],
                                    "categories": list(found["categories"]),
-                                   "reasons": list(found["reasons"]),
+                                   "reasons": list(found["reasons"])
+                                   + list(outcome.get("history") or []),
                                    "message": outcome["message"]})
         jobs.save(job)
         return job

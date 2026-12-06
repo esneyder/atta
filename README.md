@@ -331,7 +331,15 @@ cada reviewer decide su modelo en Claude Code (sección 5.4).
 **Riesgo efectivo.** El riesgo de la Exploradora es un piso, no la última palabra. Cuando el Filtro
 pasa una ronda (`checks`), clasifica el diff real con `risk_rules` (sección 10) en categorías de
 alto riesgo: datos irreversibles, seguridad, contratos consumidos y concurrencia (suben a alto),
-entrega/CI y código sin test (suben a medio). Un archivo modificado cuyo cambio solo toca líneas
+entrega/CI y código sin test (suben a medio). Además, un archivo del diff que ya
+estuvo en otro job con 2 rondas o más (`total_rounds` ≥ 2 en `atta/jobs/*/job.json`, y el archivo
+nombrado en el `FILES:` de su `spec.md`; cuenta cualquier job, en cualquier etapa, salvo el
+actual; los tests, los lockfiles y las entradas `.`, `*` y `**` no cuentan) sube a medio, y el
+motivo («src/x.py: historial — ya tuvo 3 rondas en el job 7-x») va en el resumen, en `## Riesgo` y
+en el evento `risk`. Limitación: sin el diario de M2 (J4) no hay historial por archivo; se usa el
+`FILES:` del spec, y los jobs sin `spec.md` o sin `FILES:` no cuentan (sin datos no cambia nada).
+La Exploradora también fija al menos `medium` para cambios de cálculo numérico o de tiempos
+(segmentos, duraciones, redondeo, ventanas de fecha, agenda, dinero). Un archivo modificado cuyo cambio solo toca líneas
 vacías o comentarios (en un lenguaje conocido), o en `.py` solo docstrings, comentarios o líneas
 vacías (mismo AST), no cuenta como código sin test (`untested`, F4.x); los detalles están en la
 sección 9. El **riesgo efectivo** es el mayor entre el de la
