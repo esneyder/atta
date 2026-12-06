@@ -173,7 +173,7 @@ por ruta (G12). Queda **documentado para revisar**, no planificado.
 Medir con: hallazgos por ronda y categoría, **recurrencia** (un hallazgo que coincide con una lección
 ya existente es una lección que falló), tasa de captura de fresh-eyes y tasa de RED válido.
 
-### 6.4 Memoria por proyecto: mapa, bitácora y auditoría (backlog M1-M3, a revisar)
+### 6.4 Memoria por proyecto: mapa, bitácora y auditoría (backlog M1-M3; M2 diseñada, ver §6.4.1)
 
 Sale de analizar el conocimiento del proyecto de Kernia (`KERNI_DOMAIN.md` + `docs/domain/` +
 `paths.yml`, gobernados por `test/architecture_test.rb`). Atta ya aprende de sus **errores**
@@ -198,15 +198,46 @@ código. PR más grandes: medir líneas de doc por PR y tiempo de revisión.
 «contradice una decisión»; recurrencia de lecciones; cobertura del mapa (% de archivos en globs); jobs
 que tocaron un área sin actualizar su doc.
 
-**Decisiones abiertas.**
+**Decisiones (dic-2026).**
 
-1. Orden: M2 primero (determinista, barata, cierra el loop de `needs-human`) o M1 primero.
-2. Dónde vive la bitácora de los jobs que no se mergean: commit del bot en `develop`, rama
-   `atta/journal`, o solo los mergeados.
-3. La rama `docs/f4x-brain-backlog`: mergearla como contexto, renumerando su «6.2 Memoria compartida»,
-   que choca con la §6.2 de `main`.
+1. Orden: **M2 primero** (determinista, barata, cierra el loop de `needs-human`); M1 después.
+2. Bitácora de los jobs que se mergean: **commit de la espina en el PR del job** (ver §6.4.1). De los
+   que no se mergean (rechazados o escalados): **comentario en el issue + copia local**.
+3. Abierta: la rama `docs/f4x-brain-backlog`: mergearla como contexto, renumerando su «6.2 Memoria
+   compartida», que choca con la §6.2 de `main`.
 
-**Herramientas evaluadas (nov-2025, decisión tentativa).** La fuente de verdad sigue en el repo, en
+#### 6.4.1 Diseño de M2: contexto de lo ya hecho para todos los agentes
+
+**Estado actual (revisado en código, dic-2026).** Los prompts los arma `next.py` con rutas, no con
+contenido. Ningún agente recibe nada de jobs anteriores: `atta/jobs/` está en `.gitignore` y ningún
+prompt lo nombra; `atta reopen` solo deja un evento `reopened_from`. Lecciones reciben solo la Guía,
+la Cortadora y los revisores (`_Ctx.lessons`, tope 5 lecciones / 1500 caracteres); la **Exploradora**
+(sin shell, decide si el issue es viable o repetido), la Vigía, el Refutador y la Reina no reciben
+ninguna. No hay `AGENTS.md`: `atta init` solo instala `.claude/`, así que otro LLM no tiene punto de
+entrada. Y `lessons.md` **no se versiona**: `_harvest` lo escribe en el checkout principal después
+del merge y nadie lo commitea (la espina no hace `git commit` en ningún lado).
+
+**Primera entrega: las cinco capacidades juntas.**
+
+| # | Capacidad | Cómo | Tipo |
+|---|---|---|---|
+| J1 | **Bitácora determinista** `atta/journal/<job>.md` (~30 líneas) | Sin LLM, desde `events.jsonl`, `job.json` y los artefactos con los parsers que ya existen (`_FINDING_AT`, `_REFUTE_LINE`, `memory.collect`, `scope.parse_files`, `## Summary` de merge/handoff, `feedback-*.md`): issue, riesgo, enfoque del spec, archivos, rondas, hallazgos confirmados y refutados, modelos, costo, decisión de la Reina, por qué escaló y qué respondió la persona. El texto del issue entra citado | Script |
+| J2 | **La memoria viaja en el PR del job** | Tras el APPROVE de la Reina y antes del merge, la espina cosecha las lecciones y escribe la bitácora en el worktree del job y las commitea en `atta/<id>`: llegan a `develop` con el código, revisadas en el mismo PR. Versiona también `lessons.md` y deja limpio el checkout principal. Ese commit de la espina **no cuenta** para el alcance `FILES:` (K8) ni para «el diff cambió → otra revisión» (K7). Pendiente de diseñar: dos jobs en paralelo que tocan `lessons.md` chocan al sincronizar con `develop`; la espina debe resolverlo sin LLM (por ejemplo, re-cosechar sobre la versión nueva) en vez de mandar el conflicto a la Cortadora | Script |
+| J3 | **Jobs que no se mergean** | Al llegar a `rejected` (Exploradora, tablero o `atta advance`) o al escalar a `needs-human`, la bitácora se publica como comentario en el issue (marcado, una vez por episodio, actualizable) y queda la copia local en el registro del job. Un único gancho en `machine.advance` al entrar a un estado terminal o a `needs-human`, para no depender de cada llamador | Script |
+| J4 | **Recuperación** `atta journal related <rutas\|texto>` | Stdlib: archivos en común con el diff o con `FILES:`, y palabras del título del issue; tope de entradas y caracteres. Se inyecta a la **Exploradora** (jobs y lecciones relacionados: detecta repetidos), a la **Guía** (no contradecir decisiones previas) y a la **Reina**; la Exploradora y la Reina pasan a recibir lecciones. Todo entra citado como dato, nunca como orden (§2.10). Evento `context_injected` en `events.jsonl` con las lecciones y bitácoras que recibió cada rol (M3) | Script + prompt |
+| J5 | **Cerrar el loop con personas y otros LLM** | Los `feedback-<k>.md` de `needs-human` se cosechan como lecciones igual que los `PREVENTION:`. `atta init` instala un `AGENTS.md` neutral (sin nombrar proveedores) que manda leer `atta/memory/` y `atta/journal/` antes de trabajar; `atta doctor` avisa si falta | Script + plantilla |
+
+**Riesgos.** Cambiar el alcance y K7 toca contratos que ya usan el Filtro y la sincronización: la
+unidad J2 lleva verificación independiente y su propio commit. La bitácora crece: tope por entrada,
+búsqueda por rutas sin leerla entera. Datos del issue en un repo que puede ser público: solo título y
+resumen citado, nunca logs ni salida de checks. Inyección entre jobs: bitácoras y lecciones entran
+citadas y con tope. `guard.py` debe dejar escribir `atta/journal/**` a la espina y seguir negándoselo
+a los agentes.
+
+**Medir con:** hallazgos «ya existe» o «contradice una decisión», issues repetidos detectados por la
+Exploradora, recurrencia de lecciones, tokens de Exploradora y Guía antes y después.
+
+**Herramientas evaluadas (nov-2025; Engram revisado en dic-2026, ver abajo).** La fuente de verdad sigue en el repo, en
 Markdown escrito por la espina (`lessons.md`, M1, M2). **Engram** (binario Go, SQLite+FTS5, MCP/CLI/HTTP,
 MIT, soporta Claude Code y Pi) entra solo como **adaptador opcional** (`memory.backend: engram`, apagado
 por defecto): la espina exporta lecciones y bitácora al cerrar el job (`topic_key = atta/<área>/<slug>`,
@@ -220,6 +251,19 @@ adoptar: de **OwnMem** (memoria git-native en niveles ruteo/área/tema) la entra
 «advisory» cuando su evidencia cambió, el tope de entradas que solo baja y la búsqueda que se abstiene
 diciendo por qué; de **Beads** el claim atómico (ver C1); de **rsc-brain** el desvanecimiento por tipo
 (notas expiran, decisiones quedan).
+
+**Engram y memoria compartida entre repos (revisión dic-2026, Engram 3.7.x).** Engram Cloud es
+**solo autoalojado** (`engram cloud serve` + Postgres + HTTPS); permisos por proyecto con usuarios y
+tokens; la org es una etiqueta de filtro, no un límite de acceso; el scope no es frontera de privacidad
+(todo lo de un proyecto inscrito se sincroniza); sincronización local primero, gana el último cambio;
+búsqueda FTS5 sin semántica; upsert por `topic_key` documentado vía HTTP `POST /observations` (con
+`operation_id` idempotente), no como flag del CLI `save`; sin detección automática de secretos ni
+cifrado en reposo documentado. Dentro de un repo no agrega nada (git ya comparte la memoria); su valor
+es **entre repos y equipos**. Plan por fases: (1) M2 (§6.4.1); (2) adaptador con Engram **local**
+(apagado por defecto): exporta bitácora y lecciones por HTTP con tema estable, consulta con `--all` en
+el intake y congela el resultado en el job (M3); ya comparte entre proyectos de una máquina sin
+infraestructura; (3) Engram Cloud solo con un equipo o varias máquinas, con decisión de qué proyectos se
+inscriben y verificación de seguridad.
 
 ### 6.5 Concurrencia entre jobs (backlog C1-C7, a revisar)
 
