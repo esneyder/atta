@@ -21,7 +21,8 @@ The prompt gives you the job folder path and the repository checkout path.
 
 Read only `issue.md`, `intake.md`, `spec.md`, your previous `spec-review.md`, the files and
 symbols the spec names and the relevant lessons the prompt names. Grep for a symbol instead of
-opening whole folders; do not read the whole repo.
+opening whole folders; do not read the whole repo. Never read `atta/journal/` or `atta/memory/`
+folders.
 
 ## What to check
 

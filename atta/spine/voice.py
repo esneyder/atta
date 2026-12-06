@@ -147,7 +147,7 @@ def ratchet_issue(slug: str, rule: str, times: int, mechanizable: str, cases, qu
     lines = [f"La Cultivadora vio esta lección en {times} jobs y se puede convertir en {how}.",
              "", f"Regla: {rule}", "", "Casos:"]
     lines += [f"- {job}: {', '.join(paths)}" if paths else f"- {job}" for job, paths in cases]
-    lines += ["", f"Es la lección `{slug}` de `atta/memory/lessons.md`. Este issue no entra en la "
+    lines += ["", f"Es la lección `{slug}` de `atta/memory/lessons/{slug}.md`. Este issue no entra en la "
                   f"cola de Atta: si quieres que Atta lo haga, agrégale la label `{queue}`."]
     return "\n".join(lines)
 

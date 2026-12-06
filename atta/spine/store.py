@@ -49,9 +49,22 @@ def new_job(issue: int, title: str, issue_url: str | None, cfg: dict, now: datet
     }
 
 
+def same_dir(a, b) -> bool:
+    """Same folder: `samefile` when both exist (case-insensitive file systems), else resolved."""
+    try:
+        if Path(a).exists() and Path(b).exists():
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    return Path(a).resolve() == Path(b).resolve()
+
+
 class JobStore:
-    def __init__(self, root: str | Path = JOBS_DIR):
+    def __init__(self, root: str | Path = JOBS_DIR, project_root: str | Path | None = None):
         self.root = Path(root)
+        # The project this store serves, when the caller knows it (cli.main, the board): the
+        # post-advance journal hook (J3) only acts with it. Never guessed from `root`.
+        self.project_root = None if project_root is None else Path(project_root)
 
     def job_dir(self, jid: str) -> Path:
         return self.root / sanitize_id(jid)

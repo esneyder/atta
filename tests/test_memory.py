@@ -44,6 +44,10 @@ class Base(TempDirMixin, unittest.TestCase):
         self.lessons = memory.Lessons(self.root)
         self.path = self.root / "atta" / "memory" / "lessons.md"
 
+    def files_snapshot(self) -> dict:
+        return {p.name: p.read_bytes()
+                for p in (self.root / "atta" / "memory" / "lessons").glob("*.md")}
+
     def job(self, jid: str) -> Path:
         d = self.jobs_dir / jid
         write(d / "job.json", '{"id": "%s"}\n' % jid)
@@ -122,7 +126,7 @@ class UpsertTest(Base):
                                          "de clientes de otros paises sin moneda"), now=NOW)
         slugs = [l.slug for l in self.lessons.load()]
         self.assertEqual(len(set(slugs)), 2)
-        self.assertEqual(slugs[0], "probar-filtro-facturas-anuladas")
+        self.assertIn("probar-filtro-facturas-anuladas", slugs)
 
     def test_cases_capped_at_five_newest_first(self):
         for i in range(1, 8):
@@ -152,6 +156,49 @@ class UpsertTest(Base):
             self.lessons.upsert(lesson_input("validar entrada"), now=NOW)
         self.assertIn("lessons.md está dañado", str(ctx.exception))
         self.assertEqual(snapshot(self.path), before)
+
+
+class FeedbackHarvestTest(Base):
+    """J5 (S6): `PREVENTION:` lines of a person's `feedback-<k>.md` become lessons."""
+
+    def feedback_job(self, texts, spec="# Spec\n\nFILES: src/a.py, src/b/\n"):
+        d = self.job("5-persona")
+        if spec is not None:
+            write(d / "spec.md", spec)
+        for k, text in enumerate(texts, 1):
+            write(d / f"feedback-{k}.md", text)
+        return d
+
+    def test_feedback_prevention_is_harvested_with_spec_files(self):
+        d = self.feedback_job(["Usa otro enfoque.\nPREVENTION: validar el monto antes de cobrar\n"])
+        self.assertEqual(memory.collect(d), [
+            {"rule": "validar el monto antes de cobrar", "job": "5-persona",
+             "reviewer": "persona", "paths": ["src/a.py", "src/b/"]}])
+        result = self.lessons.harvest("5-persona", jobs_dir=self.jobs_dir, now=NOW)
+        self.assertEqual(result, {"created": 1, "updated": 0, "already": False})
+        [lesson] = self.lessons.load()
+        self.assertEqual(lesson.cases, [("5-persona", ["src/a.py", "src/b/"])])
+
+    def test_feedback_without_spec_files_has_no_paths(self):
+        d = self.feedback_job(["PREVENTION: nunca cobrar dos veces\n"], spec=None)
+        self.assertEqual(memory.collect(d)[0]["paths"], [])
+
+    def test_feedback_free_text_is_never_a_lesson(self):
+        d = self.feedback_job(["Hazlo distinto, por favor.\nCreo que prevention: no cuenta.\n"
+                               "- PREVENTION: con viñeta tampoco\n"])
+        self.assertEqual(memory.collect(d), [])
+        self.lessons.harvest("5-persona", jobs_dir=self.jobs_dir, now=NOW)
+        self.assertEqual(self.lessons.load(), [])
+
+    def test_reviews_are_collected_as_before_next_to_feedback(self):
+        d = self.feedback_job(["PREVENTION: regla de la persona\n"])
+        write(d / "round-1" / "review-code.md", review(
+            "CHANGES", [("major", "src/a.py:1")], ["regla del revisor"]))
+        self.assertEqual(memory.collect(d), [
+            {"rule": "regla del revisor", "job": "5-persona", "reviewer": "code",
+             "paths": ["src/a.py"]},
+            {"rule": "regla de la persona", "job": "5-persona", "reviewer": "persona",
+             "paths": ["src/a.py", "src/b/"]}])
 
 
 class CollectHarvestTest(Base):
@@ -223,14 +270,17 @@ class CollectHarvestTest(Base):
         self.make_job()
         result = self.lessons.harvest("7-cifrar-tokens", jobs_dir=self.jobs_dir, now=NOW)
         self.assertEqual(result, {"created": 2, "updated": 0, "already": False})
-        first = snapshot(self.path)
-        self.assertNotIn("texto plano", first.decode("utf-8"))
-        self.assertNotIn("algo que no cuenta", first.decode("utf-8"))
-        self.assertEqual((self.root / "atta" / "memory" / ".harvested")
-                         .read_text(encoding="utf-8"), "7-cifrar-tokens\n")
+        first = self.files_snapshot()
+        self.assertEqual(len(first), 2)  # J2: one file per lesson
+        text = b"".join(first.values()).decode("utf-8")
+        self.assertNotIn("texto plano", text)
+        self.assertNotIn("algo que no cuenta", text)
+        # J2: no `.harvested` list (it would conflict between parallel jobs): the lesson files are
+        # the record, so folding the same job again changes nothing.
+        self.assertFalse((self.root / "atta" / "memory" / ".harvested").exists())
         again = self.lessons.harvest("7-cifrar-tokens", jobs_dir=self.jobs_dir, now=LATER)
         self.assertEqual(again, {"created": 0, "updated": 0, "already": True})
-        self.assertEqual(snapshot(self.path), first)
+        self.assertEqual(self.files_snapshot(), first)
 
     def test_harvest_unknown_job_is_an_error(self):
         with self.assertRaises(memory.LessonsError) as ctx:
@@ -258,10 +308,11 @@ class RelevantTest(Base):
         u(lesson_input("delta cuatro", job="4-d", paths=["src/orders/import.py"]), now=NOW)
         u(lesson_input("delta cuatro", job="5-e", paths=["z.py"]), now=NOW)
 
-    def test_matching_directory_first_then_top_by_veces(self):
+    def test_matching_directory_by_veces_and_no_filler(self):
+        # J4 (S9 «Sin relleno»): `beta dos` (3 Veces, docs/) used to fill the third slot.
         self.seed()
         got = [l.rule for l in self.lessons.relevant(["src/orders/new.py"], limit=3)]
-        self.assertEqual(got, ["delta cuatro", "alfa uno", "beta dos"])
+        self.assertEqual(got, ["delta cuatro", "alfa uno"])
 
     def test_glob_paths_match(self):
         self.seed()
@@ -300,14 +351,21 @@ class CliTest(Base):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("Todavía no hay lecciones", out)
 
-    def test_harvest_then_list(self):
+    def test_cli_harvest_is_a_dry_run_then_list_after_a_real_harvest(self):
+        # J2: the CLI never writes tracked lesson files in the main checkout.
         CollectHarvestTest.make_job(self)
-        code, out, err = self.run_cli("memory", "harvest", "7-cifrar-tokens")
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual(out, "7-cifrar-tokens: 2 lecciones nuevas, 0 actualizadas.\n")
+        note = ("no se escribió nada: las lecciones viajan en el commit de la espina del PR del "
+                "job (atta merge o atta handoff), no se escriben en el checkout principal.")
+        for _ in range(2):  # a dry run changes nothing, so it reports the same both times
+            code, out, err = self.run_cli("memory", "harvest", "7-cifrar-tokens")
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(out, f"7-cifrar-tokens: simulación: 2 lecciones nuevas y 0 "
+                                  f"actualizadas; {note}\n")
+        self.assertFalse((self.root / "atta" / "memory").exists())
+        self.lessons.harvest("7-cifrar-tokens", jobs_dir=self.jobs_dir)  # what the spine does
         code, out, _ = self.run_cli("memory", "harvest", "7-cifrar-tokens")
-        self.assertEqual((code, out), (0, "7-cifrar-tokens: ya estaba cosechado; "
-                                          "no se agregó nada.\n"))
+        self.assertEqual((code, out), (0, f"7-cifrar-tokens: nada que agregar (ya estaba al "
+                                          f"día); {note}\n"))
         code, out, err = self.run_cli("memory")
         self.assertEqual((code, err), (0, ""))
         lines = out.splitlines()
@@ -350,17 +408,18 @@ class ConsolidateTest(Base):
                          {"created": 1, "updated": 0, "already": False})
         self.assertEqual(self.harvest("2-b", b, "src/two.py"),
                          {"created": 0, "updated": 1, "already": False})
-        self.assertEqual(self.path.read_text(encoding="utf-8"), memory.HEADER + "\n" + "\n".join([
-            "## toda-descarga-define-tamano-maximo-plazo",
-            f"Regla: {a}",
-            "Variantes:",
-            f"- {b}",
-            "Casos:",
-            "- 2-b: src/two.py",
-            "- 1-a: src/one.py",
-            "Veces: 2",
-            "Actualizada: 2025-03-04",
-            ""]))
+        self.assertEqual(self.files_snapshot(), {"toda-descarga-define-tamano-maximo-plazo.md":
+            ("\n".join([
+                "## toda-descarga-define-tamano-maximo-plazo",
+                f"Regla: {a}",
+                "Variantes:",
+                f"- {b}",
+                "Casos:",
+                "- 2-b: src/two.py",
+                "- 1-a: src/one.py",
+                "Veces: 2",
+                "Actualizada: 2025-03-04",
+                ""])).encode("utf-8")})
 
     def test_exact_duplicate_of_a_dash_n_copy_bumps_that_copy_not_the_first(self):  # B1
         head = "toda descarga define tamaño máximo y plazo total; "
@@ -397,7 +456,7 @@ class ConsolidateTest(Base):
                  "los reintentos usan espera exponencial con tope y variación aleatoria"]
         for i, tail in enumerate(tails, 1):
             self.harvest(f"{i}-j", head + tail, f"f{i}.py")
-        text = self.path.read_text(encoding="utf-8")
+        text = b"\n".join(self.files_snapshot().values()).decode("utf-8")
         for tail in tails:
             self.assertIn(tail, text)
         self.assertEqual([(l.times, l.variants) for l in self.lessons.load()], [(1, [])] * 5)
@@ -419,7 +478,7 @@ class ConsolidateTest(Base):
     def test_exact_duplicate_in_another_job_keeps_its_slug_and_has_no_variant(self):
         self.harvest("1-a", "validar entrada servidor", "src/one.py")
         self.assertEqual(self.harvest("2-b", "validar entrada servidor", "src/two.py")["updated"], 1)
-        self.assertEqual(self.harvest("2-b", "validar entrada servidor")["already"], True)
+        self.assertEqual(self.harvest("2-b", "validar entrada servidor", "src/two.py")["already"], True)
         [lesson] = self.lessons.load()
         self.assertEqual((lesson.slug, lesson.times, lesson.variants),
                          ("validar-entrada-servidor", 2, []))
@@ -471,7 +530,7 @@ class RatchetTest(Base):
         write(self.path, memory.serialize(lessons))
 
     def issues(self):
-        return {l.slug: l.issue for l in self.lessons.load()}
+        return {l.slug: l.issue for l in self.lessons.load(issues=True)}
 
     def test_opens_one_issue_per_mechanizable_lesson_seen_twice_and_keeps_its_number(self):
         self.seed(("a", 2, "ast-grep", None), ("b", 3, "test", None), ("c", 1, "ast-grep", None),
@@ -482,7 +541,9 @@ class RatchetTest(Base):
         self.assertEqual(opened, [("a", 41), ("b", 42)])
         self.assertEqual(self.issues(), {"a": 41, "b": 42, "c": None, "d": None, "e": None,
                                          "f": 9})
-        self.assertIn("Mecanizable: ast-grep\nIssue: #41\n", self.path.read_text(encoding="utf-8"))
+        # the number goes to the untracked sidecar, never into the (tracked) lesson file
+        self.assertFalse((self.root / "atta" / "memory" / "lessons" / "a.md").exists())
+        self.assertTrue((self.root / "atta" / "jobs" / ".ratchet.json").is_file())
 
     def test_second_run_never_opens_a_duplicate(self):
         self.seed(("a", 2, "ast-grep", None))

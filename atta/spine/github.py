@@ -41,6 +41,7 @@ ROLES = {
     "jardineras": "Las Jardineras",
     "soldado": "El Soldado",
     "reina": "La Reina",
+    "espina": "La Espina",
     "cultivadora": "La Cultivadora",
 }
 
@@ -183,10 +184,43 @@ def sign(role: str, text: str) -> str:
     return f"{MARKER}\n{text.strip()}\n\n— {name} · Atta\n"
 
 
-def comment(kind: str, number: int, body: str, *, cwd=None) -> None:
+_COMMENT_ID = re.compile(r"#issuecomment-(\d+)")
+
+
+def post_comment(kind: str, number: int, body: str, *, cwd=None) -> int | None:
+    """Post a comment and return its id (parsed from the URL `gh` prints), or None."""
     if kind not in ("issue", "pr"):
         raise GhError(f"Destino de comentario desconocido: {kind}.")
-    run([kind, "comment", str(int(number)), "--body-file", "-"], input=body, cwd=cwd)
+    out = run([kind, "comment", str(int(number)), "--body-file", "-"], input=body, cwd=cwd)
+    found = _COMMENT_ID.search(out or "")
+    return int(found.group(1)) if found else None
+
+
+def comment(kind: str, number: int, body: str, *, cwd=None) -> None:
+    post_comment(kind, number, body, cwd=cwd)
+
+
+_ISSUE_URL = re.compile(r"\Ahttps://github\.com/([^/\s]+)/([^/\s]+)/(?:issues|pull)/\d+/?\Z")
+JOURNAL_MARKER = "<!-- atta:journal"
+
+
+def repo_of(issue_url) -> str | None:
+    """`owner/repo` from https://github.com/<owner>/<repo>/issues/N, or None."""
+    found = _ISSUE_URL.match(issue_url) if isinstance(issue_url, str) else None
+    return f"{found.group(1)}/{found.group(2)}" if found else None
+
+
+def drop_journal(comments) -> list[dict]:
+    """The comments without Atta's journal comment (it never goes into a job's issue.md, S3)."""
+    return [c for c in comments or [] if JOURNAL_MARKER not in str(c.get("body") or "")]
+
+
+def edit_comment(comment_id: int, body: str, *, cwd=None, repo: str | None = None) -> None:
+    """Replace the body of an issue/PR comment (`gh api` PATCH). `repo` is `owner/repo`; without
+    it gh fills {owner}/{repo} from the directory."""
+    path = f"repos/{repo}" if repo else "repos/{owner}/{repo}"
+    run(["api", f"{path}/issues/comments/{int(comment_id)}",
+         "--method", "PATCH", "--input", "-"], input=json.dumps({"body": body}), cwd=cwd)
 
 
 def close_issue(number: int) -> None:

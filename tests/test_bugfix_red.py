@@ -35,6 +35,50 @@ class BugfixRedBase(GateFixture):
         return git(self.main, "worktree", "list", "--porcelain").count("worktree ")
 
 
+class BugfixRedLockTests(BugfixRedBase, unittest.TestCase):
+    """C7: the temporary base worktree takes the git lock of the job's own jobs dir."""
+
+    def _commit_a_test(self):
+        write(self.wt / "tests" / "test_bug.py", "def test_x(): pass\n")
+        self.commit_wt("test")
+
+    def test_git_lock_lives_in_the_jobs_dir_of_the_job(self):
+        self._commit_a_test()
+        self.gate()
+        jobs_dir = self.round.parent.parent
+        self.assertTrue((jobs_dir / ".locks" / "git.lock").exists())
+        self.assertFalse((self.main / "atta" / "jobs" / ".locks").exists())
+
+    def test_busy_git_lock_raises_busy_and_writes_no_report_and_leaves_no_files(self):
+        import threading
+        from unittest import mock
+        from atta.spine import lock
+        self._commit_a_test()
+        jobs_dir = self.round.parent.parent
+        before = self.worktrees()
+        ready, release = threading.Event(), threading.Event()
+
+        def hold():
+            with lock.git_lock(jobs_dir):
+                ready.set()
+                release.wait(30)
+
+        t = threading.Thread(target=hold)
+        t.start()
+        self.assertTrue(ready.wait(10))
+        try:
+            with mock.patch.object(baseline, "GIT_LOCK_WAIT_S", 0.2):
+                with self.assertRaises(lock.LockBusy):
+                    self.gate()
+        finally:
+            release.set()
+            t.join(10)
+        self.assertFalse((self.round / "checks.md").exists())
+        self.assertEqual(self.worktrees(), before)
+        self.assertEqual(git(self.wt, "status", "--porcelain"), "")
+        self.assertTrue(self.gate().passed is False)  # the retry runs the rule normally
+
+
 class BugfixRedTests(BugfixRedBase, unittest.TestCase):
     def test_test_passing_on_the_base_fails_with_the_message_and_kind_code(self):
         write(self.wt / "tests" / "test_bug.py", "def test_x(): pass\n")

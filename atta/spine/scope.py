@@ -149,12 +149,17 @@ def _live_paths(entries) -> list[str]:
     return out
 
 
-def assess(worktree, commit: str, round_dir, cfg: dict, entries, tests) -> dict:
+def assess(worktree, commit: str, round_dir, cfg: dict, entries, tests,
+           exempt_paths=()) -> dict:
     """{lines, fail, warnings} of the scope rules for a `checks` round.
 
     `entries` are the (status, paths) of the diff `<base>...HEAD`; `tests` the risk_rules
     `tests` globs. `fail` is the gate summary when `scope.enforce` turns a warning into a
-    failure; `warnings` names what warned («alcance», «tamaño», «corrección»)."""
+    failure; `warnings` names what warned («alcance», «tamaño», «corrección»).
+
+    `exempt_paths` (J2): paths only the spine's own journal/lessons commit changed
+    (`gate.spine_exempt_paths`); they count for neither FILES, the size nor the bounded
+    correction. `entries` already come without them; the round's own span is filtered here."""
     from . import gate
     enforce, max_files = settings(cfg)
     round_dir = Path(round_dir)
@@ -214,7 +219,8 @@ def assess(worktree, commit: str, round_dir, cfg: dict, entries, tests) -> dict:
             lines.append(f"{label}: no encontré el commit de la ronda anterior en esta rama; "
                          "no se acota la corrección.")
         else:
-            span = gate.changed_entries(worktree, f"{prev}..{commit}")
+            span = gate.without_exempt(gate.changed_entries(worktree, f"{prev}..{commit}"),
+                                       exempt_paths)
             allowed = cited + list(files or [])
             outside = [p for p in _live_paths(span)
                        if not exempt(p, tests) and not matches(p, allowed)]

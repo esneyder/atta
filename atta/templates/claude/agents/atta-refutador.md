@@ -24,7 +24,8 @@ judge and the path of the file to write.
 ## Context budget
 
 Read only the spec, the reviews you judge, the diff, the files the findings name with their
-callers and tests, and the relevant lessons the prompt names; do not read the whole repo.
+callers and tests, and the relevant lessons the prompt names; do not read the whole repo. Never
+read `atta/journal/` or `atta/memory/` folders.
 
 ## Tools, read-only
 

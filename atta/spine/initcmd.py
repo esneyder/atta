@@ -18,6 +18,9 @@ What it does, on the project root:
   outside FILES: fails the Filtro); an existing one is never modified.
   A fresh checks.json also gets, in its `_comment`, a suggested lint check for the detected
   language (S5: pyproject.toml/setup.py, package.json, go.mod, Cargo.toml), never an active one.
+- `AGENTS.md` at the project root from `atta/templates/AGENTS.md` (J5: neutral, ≤1,500 characters,
+  points agents to `atta journal related <paths>`), only when missing: an existing one is kept
+  even with `--force`.
 - Only with `--ci` (S8 / D4): `.github/workflows/atta-checks.yml` from `templates/ci/`, a workflow
   that runs atta/checks.json (read when the CI runs, no Atta needed) on pull requests to and
   pushes on the integration branch. Never replaced, not even with `--force`. Without `--ci`,
@@ -290,6 +293,12 @@ def _plan(root: Path, templates: Path, runtime: str, force: bool,
             merged, changed = _merge_settings(user, template)
             data = (json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
             plan.update(dst, data if changed else None, False, owned=True)
+
+    # J5: a neutral AGENTS.md for any agent; never replaced (not even with --force) and not
+    # part of `--check`/doctor's "outdated" list: the project owns it once it exists.
+    agents_md = templates / "AGENTS.md"
+    if agents_md.is_file():
+        plan.file(root / "AGENTS.md", agents_md.read_bytes(), replaceable=False)
 
     plan.file(project.config_path(root), new_config_bytes(), replaceable=False)
     plan.file(project.checks_path(root), new_checks_bytes(root), replaceable=False)

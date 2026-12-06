@@ -525,9 +525,10 @@ class LessonsHealthTest(DoctorBase):
 
     def put(self, lessons):
         from atta.spine import memory
-        d = self.root / "atta" / "memory"
+        d = self.root / "atta" / "memory" / "lessons"
         d.mkdir(parents=True, exist_ok=True)
-        (d / "lessons.md").write_text(memory.serialize(lessons), encoding="utf-8")
+        for l in lessons:
+            (d / f"{l.slug}.md").write_text(memory.serialize_one(l), encoding="utf-8")
 
     def lesson(self, slug, rule, times=1):
         from atta.spine import memory
@@ -556,7 +557,7 @@ class LessonsHealthTest(DoctorBase):
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         self.assertEqual(self.warnings(out), [
-            "⚠ Hay 3 lecciones casi repetidas en atta/memory/lessons.md: la cosecha ya las "
+            "⚠ Hay 3 lecciones casi repetidas en atta/memory/lessons/: la cosecha ya las "
             "agrupa; revisa y une las viejas."])
         self.assertEqual(tree(self.root), before)
 
@@ -565,7 +566,7 @@ class LessonsHealthTest(DoctorBase):
                   self.lesson("b", "alpha beta gamma epsilon")])
         code, out = self.run_doctor()
         self.assertEqual(self.warnings(out), [
-            "⚠ Hay 1 lección casi repetida en atta/memory/lessons.md: la cosecha ya la "
+            "⚠ Hay 1 lección casi repetida en atta/memory/lessons/: la cosecha ya la "
             "agrupa; revísala y únela con la vieja."])
 
     def test_lessons_seen_three_times_are_candidates_to_become_a_check(self):
@@ -586,13 +587,13 @@ class LessonsHealthTest(DoctorBase):
             "ast-grep (atta/checks.json)."])
 
     def test_damaged_lessons_md_is_a_warning_not_a_crash(self):
-        d = self.root / "atta" / "memory"
+        d = self.root / "atta" / "memory" / "lessons"
         d.mkdir(parents=True)
-        (d / "lessons.md").write_text("## x\nbasura\n", encoding="utf-8")
+        (d / "x.md").write_text("## x\nbasura\n", encoding="utf-8")
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         [w] = self.warnings(out)
-        self.assertIn("lessons.md está dañado", w)
+        self.assertIn("x.md está dañado", w)
 
 
 class FailureTest(DoctorBase):
@@ -914,6 +915,26 @@ class FailureTest(DoctorBase):
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         self.assert_line(out, "⚠ archivos de Atta desactualizados: .claude/agents/atta-guia.md")
+
+
+class AgentsMdTest(DoctorBase):
+    def test_missing_agents_md_is_a_warning_with_the_fix(self):
+        (self.root / "AGENTS.md").unlink()
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        lines = out.splitlines()
+        line = ("⚠ falta AGENTS.md en la raíz del proyecto: los agentes no saben consultar la "
+                "bitácora")
+        self.assertIn(line, lines, out)
+        self.assertEqual(lines[lines.index(line) + 1],
+                         "    → Corre atta init en tu terminal (lo crea sin tocar lo tuyo).")
+        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", lines)
+
+    def test_present_agents_md_has_no_warning(self):
+        code, out = self.run_doctor(no_github=True)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("falta AGENTS.md", out)
+        self.assertNotIn("AGENTS.md", out)
 
 
 class NotARepoTest(TempDirMixin, unittest.TestCase):

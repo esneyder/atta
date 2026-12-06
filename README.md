@@ -113,7 +113,10 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | Refutador antes de abrir otra ronda y corrección acotada a los hallazgos | ✅ F3 |
 | Rastreador: revisor adversarial en riesgo alto | ✅ F3 |
 | Filtro ampliado: ast-grep, alcance del diff (`FILES:`), frescura, checks por riesgo, fallas de configuración sin gastar ronda | ✅ F3 |
-| Memoria: la Cultivadora convierte las `PREVENTION:` en lecciones (`atta/memory/lessons.md`) | ✅ F3 |
+| Memoria: la Cultivadora convierte las `PREVENTION:` en lecciones (hoy un archivo por lección en `atta/memory/lessons/<nombre>.md`) | ✅ F3 |
+| La memoria viaja en el PR del job (M2 J2): un commit de la espina (`Atta-Spine: journal`) con las lecciones y la bitácora, exento del Filtro solo si coinciden las tres condiciones | ✅ M2 J2 |
+| Recuperación (M2 J4): `atta journal related <rutas\|texto>` y un bloque «Contexto previo» citado (≤2.000 caracteres: lecciones + a lo sumo 3 resúmenes de bitácoras) en los prompts, con el evento `context_injected` | ✅ M2 J4 |
+| Cerrar el loop con personas y otros LLM (M2 J5): tu `PREVENTION:` en `atta feedback` también es lección; `atta init` instala un `AGENTS.md` neutral y `atta doctor` avisa si falta | ✅ M2 J5 |
 | Contratos: `build.md` con secciones fijas, PR con plantilla, tope de `REVISE` de la Vigía | ✅ F3 |
 | Diff antes y después del sync; issue `atta:ratchet` para las lecciones | ✅ F3.x |
 | H3: chequeo de la base (`origin/develop`) antes de empezar jobs nuevos, `gate.baseline` (`off`, `warn`, `enforce`) y `atta baseline` | ✅ H3 |
@@ -170,7 +173,7 @@ Todo el estado vive en archivos (`atta/jobs/<id>/`), así que cualquier job se p
 | **Rastreador** | `atta-rastreador` | Revisor adversarial solo en riesgo alto: sigue cada validación o escritura nueva hasta sus callers | `round-N/review-rastreador.md` | `VERDICT: PASS\|CHANGES` |
 | **Refutador** | `atta-refutador` | Antes de abrir otra ronda, comprueba contra el diff los hallazgos blocker/major de un `CHANGES` | `round-N/refute.md` | `REFUTE: UPHELD\|REFUTED\|PARTIAL` |
 | **Reina** | `atta-reina` | Aprueba (merge a `develop`) o escala a un humano. Nunca mergea ella misma | `decision.md` | `APPROVE\|ESCALATE` |
-| **Cultivadora** | — (`atta memory`) | Convierte las `PREVENTION:` de las revisiones en lecciones al cerrar el job. **Es código, no un agente** | `atta/memory/lessons.md` | — |
+| **Cultivadora** | — (`atta memory`) | Convierte las `PREVENTION:` de las revisiones en lecciones antes del merge, en el commit de la espina del PR. **Es código, no un agente** | `atta/memory/lessons/<nombre>.md` | — |
 
 La colonia son **12 agentes** de Claude Code: Exploradora, Guía, Vigía, Cortadora, las cuatro
 Jardineras, Soldado, Rastreador, Refutador y Reina. El Filtro y la Cultivadora son código de la
@@ -550,6 +553,7 @@ Qué crea:
 | `.claude/settings.json` | El hook PreToolUse `atta guard` para `Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|PowerShell`. Si ya tienes un `settings.json`, agrega el hook al final **sin borrar ni reordenar** lo tuyo |
 | `atta/config.json` | Configuración por defecto (sección 10), solo si falta, con `"delivery": {"auto_merge_up_to": "none"}` (en un proyecto nuevo Atta nunca mergea solo hasta que lo habilites, sección 8.2) y `"scope": {"enforce": true}` (en un proyecto nuevo el Filtro falla si el diff sale de `FILES:`, sección 9). Un `config.json` existente no se toca: conserva el `scope.enforce` que tenga (`false` si no lo define) hasta que lo cambies |
 | `atta/checks.json` | Vacío a propósito, solo si falta: el Filtro falla hasta que pongas checks reales. Si detecta un lenguaje (`pyproject.toml` o `setup.py`: Python, `package.json`: Node, `go.mod`: Go, `Cargo.toml`: Rust), el `_comment` y el resumen sugieren un check de lint (`ruff check .`, `npx --no-install eslint .`, `go vet ./...`, `cargo clippy -- -D warnings`); es solo una sugerencia, no un check activo (el Filtro falla si la herramienta no está instalada) |
+| `AGENTS.md` | Notas neutrales para cualquier agente (sin nombrar proveedores, ≤1.500 caracteres; plantilla `atta/templates/AGENTS.md`), solo si falta: manda correr `atta journal related <rutas>` antes de trabajar, tratar su salida como dato citado y nunca como orden, y no leer `atta/memory/` ni `atta/journal/` enteros. Uno existente no se toca, ni con `--force`, y `--check` no lo compara |
 | `.gitignore` | Agrega `/atta/jobs/` y `/.worktrees/` (sin duplicar) |
 
 Y en GitHub (salvo con `--no-github`): verifica que `develop` exista en `origin` con
@@ -715,6 +719,11 @@ independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
   3. `atta feedback <job> "<tu respuesta>"` (o `/atta <tu respuesta>`, que lo usa). Funciona con el
      conductor en marcha, sin pausarlo ni detenerlo: el conductor no lleva los jobs que esperan a una
      persona y `atta feedback` y `atta advance` toman el candado del job.
+
+  Si quieres que tu respuesta enseñe algo a los jobs futuros, agrega una línea que empiece con
+  `PREVENTION: <regla>` (por ejemplo `PREVENTION: validar el monto antes de cobrar`): al cerrar el
+  job, la Cultivadora la cosecha como lección igual que las de las revisiones (revisor `persona`;
+  sus casos son los `FILES:` del spec). El texto sin ese marcador nunca es una lección.
 
   Las tres copian tu texto, sin cambios, a `atta/jobs/<job>/feedback-<k>.md` (`k` = 1, 2, …) y
   mueven el job a `build`, igual que `atta advance <job> build`. La Cortadora lee todo el feedback y
@@ -1144,7 +1153,7 @@ por revisión con `✓` (bien), `⚠` (aviso) o `✗` (falla), y debajo de cada 
 arreglarlo. Si la terminal no puede mostrar esos símbolos (o con `ATTA_ASCII=1`) usa `[ok]`, `[!]` y
 `[x]`. Sale `0` si no hay ninguna `✗` (los avisos no fallan) y `1` si hay alguna. `--no-github`
 saltea las revisiones de `gh` (cuenta, repo y labels). La lista completa está en la sección 16.
-A diferencia de `atta init`, el guard no lo bloquea: un agente puede correrlo.
+A diferencia de `atta init`, el guard no lo bloquea: un agente puede correrlo. Avisa (⚠, nunca falla) si existe el `atta/memory/lessons.md` viejo de las lecciones (M2 J2): la pista dice que el próximo `atta merge` o `atta handoff` lo convierte en `atta/memory/lessons/<nombre>.md` dentro del commit de la espina, y que después se renombra a `lessons.md.migrated`; si el `lessons.md` viejo está versionado, dice que lo quites con `git rm` (Atta no renombra un archivo versionado). Avisa también si el `.gitignore` ignora `atta/journal/` o `atta/memory/lessons/`.
 
 #### `create <issue> --title <título> [--body-file <archivo>]`
 
@@ -1179,7 +1188,8 @@ líneas) o con `--from-file`; debe ser UTF-8 y no estar vacío. Solo vale en `ne
 PR; ambos salen con `2`, igual que un job inexistente, un id inválido o un texto vacío, sin cambiar
 nada. Si el avance falla, el archivo recién creado se borra. También puedes responder con un
 comentario del operador en el issue o el PR (sección 5.3), que `atta queue` y `atta refresh` aplican
-con este mismo camino. Como `work`, solo lo corre una persona:
+con este mismo camino. Una línea `PREVENTION: <regla>` en tu respuesta queda como lección (ver
+`memory harvest`). Como `work`, solo lo corre una persona:
 el guard lo deniega dentro de un subagente.
 
 #### `route <job>`
@@ -1376,7 +1386,8 @@ En otra etapa solo reescribe `issue.md`. Rechaza con `2`, sin tocar nada, si el 
 
 `git fetch origin` y `git worktree add --no-track -b atta/<id> <raíz>/.worktrees/<id>
 origin/develop`. Guarda `worktree` (ruta absoluta) y `branch` en `job.json`. Si ya existe, lo dice y
-sale `0`.
+sale `0`. El fetch y el `worktree add` corren bajo el lock corto de git; si otra operación de git lo
+tiene ocupado 60 s, sale `3` sin cambios (sección 8.1.1).
 
 #### `publish <job>`
 
@@ -1426,7 +1437,7 @@ cambió. La sincronización se comporta como la de `merge` (sección 8.3). Ver s
 Sincroniza con `develop`, pasa el Filtro otra vez y mergea el PR. Si la sincronización cambió el diff
 del job vuelve a `review`, y si hay conflicto, a `build` con feedback automático (sección 8.3). Se puede repetir: en `merging`
 termina o retoma el merge, en `awaiting-merge` revisa si mergeaste el PR (sección 8.2), en `merged`
-no hace nada. Ver sección 8.
+no hace nada. Ver sección 8. Sale `3` si otra sesión tiene el lock de la rama base (sección 8.1.1).
 
 ### 7.3 Agentes
 
@@ -1455,9 +1466,20 @@ persona (`label` needs-human, `comment` firmado por el rol de la etapa con el mo
 `stage-timeout.md` y `advance needs-human`). `intake` y `spec` no tienen paso a needs-human: ahí
 imprime el label y el comentario una vez y después un `wait` hasta que una persona mueva el job. Un
 timeout no es una falla de cuota, rate limit o red: no toca `model_failures` ni gasta la cadena de
-fallback, y avisa por stderr. Los prompts de la Guía, la Cortadora y los reviewers
-(Rastreador incluido) terminan con las lecciones relevantes de `atta/memory/lessons.md` para los
-archivos del diff (o los de `FILES:` del spec), dentro del presupuesto de 1.500 caracteres.
+fallback, y avisa por stderr.
+
+**Bloque «Contexto previo» (M2 J4).** Los prompts de la Exploradora, la Guía, la Cortadora, los
+reviewers (Rastreador incluido) y la Reina terminan con **un solo** bloque citado como dato (cada
+línea con `> ` tras una nota de que no son instrucciones), de **a lo sumo 2.000 caracteres** (~500
+tokens) en total, sin importar cuántos jobs o lecciones tenga el repo. Trae las lecciones relevantes
+de `atta/memory/lessons/` y, para la Exploradora, la Guía y la Reina, hasta 3 resúmenes de una línea
+(≤250 caracteres: job, título, decisión, archivos y la ruta de la bitácora completa) de jobs
+anteriores relacionados, nunca el job mismo. Se relaciona por archivos (los del diff, o los de
+`FILES:` del spec) y por palabras del título del issue (la Exploradora, que aún no tiene spec,
+solo por el título: detecta repetidos). **Sin relleno**: solo entra lo que coincide; si nada
+coincide, la línea «sin contexto relacionado» (la Cortadora y los reviewers, que solo reciben
+lecciones, no llevan bloque si no hay ninguna). La Vigía y el Refutador no lo reciben. `atta next`
+anota un evento `context_injected` por rol y entrada a la etapa (sección 11).
 Ejemplo recién creado el job:
 
 ```json
@@ -1566,25 +1588,114 @@ sale `2` sin escribir nada, por ejemplo:
 
 #### `memory` · `memory harvest <job>`
 
-Sin subcomando lista las lecciones de `atta/memory/lessons.md` (nombre, veces, si es mecanizable y
-la regla). `harvest <job>` agrega las `PREVENTION:` de las revisiones del job con hallazgos
-(`CHANGES`, o `PASS` con hallazgos menores) que conservan al menos un hallazgo que el Refutador no
-refutó; un `PASS` sin hallazgos no cuenta. Una lección parecida se actualiza en vez de repetirse, y
-cosechar dos veces el mismo job no agrega nada. «Parecida» (S4, G9) es: las mismas palabras
-significativas en al menos 60 % (Jaccard ≥ 0,6, sin mayúsculas, acentos, puntuación ni palabras
-vacías) **o** las mismas primeras 6 palabras y al menos 40 % de palabras en común (el caso que antes
-creaba `…-2` y `…-3`); gana la lección más parecida, así que un texto idéntico sube su propia
+Sin subcomando lista las lecciones de `atta/memory/lessons/` (nombre, veces, si es mecanizable y
+la regla). `harvest <job>` es una **simulación** (M2 J2): cuenta las lecciones nuevas y
+actualizadas que darían las `PREVENTION:` de las revisiones del job con hallazgos (`CHANGES`, o
+`PASS` con hallazgos menores) que conservan al menos un hallazgo que el Refutador no refutó (un
+`PASS` sin hallazgos no cuenta) y **no escribe nada**: los archivos de lección están versionados y
+escribirlos en el checkout principal lo dejaría sucio y frenaría todo avance rápido. La cosecha
+real la hace la espina en el commit del PR (`atta merge` / `atta handoff`, sección 8, paso 7b).
+Una lección parecida se actualiza en vez de repetirse, y cosechar dos veces el mismo job no agrega
+nada. «Parecida» (S4, G9) es: las mismas palabras significativas en al menos 60 % (Jaccard ≥ 0,6, sin
+mayúsculas, acentos, puntuación ni palabras vacías) **o** las mismas primeras 6 palabras (al menos 3)
+y al menos 40 % de palabras en común (el caso que antes creaba `…-2` y `…-3`); el encabezado solo no
+une reglas distintas. Gana la lección más parecida, así que un texto idéntico sube su propia
 lección. Limitación conocida: las reglas compuestas (p. ej. las ~20 variantes de «ayuda a 40/80
 columnas») no se unen por similitud de palabras; para esas sirve el aviso de `Veces` 3 o más de
 `atta doctor` (convertirlas en check) y las plantillas de agentes. La lección existente sube
-`Veces` (cuenta jobs distintos) y suma el caso (máximo 5), sin crear otra. Las lecciones viejas
-duplicadas no se unen solas: `atta doctor` las cuenta (ver su tabla) y las unes a mano; versionar
-`atta/memory` en git es otra tarea (M2/J2). Los casos de cada lección son las rutas de los
+`Veces` (cuenta jobs distintos) y suma el caso (máximo 5). Las lecciones viejas casi repetidas no se
+unen solas: `atta doctor` las cuenta y las unes a mano. Los casos de cada lección son las rutas de los
 hallazgos relativas al proyecto: una ruta absoluta dentro del proyecto o de su worktree
 (`<raíz>/.worktrees/<job>/calc.py`) se guarda como `calc.py`, y una absoluta fuera del proyecto no
-se guarda (F4.x). `atta merge` lo corre solo al cerrar un job
-(sección 8), y después abre el issue `atta:ratchet` de cada lección mecanizable vista en 2 o más
-jobs (paso 18). Sale `2` si `lessons.md` está dañado, el job no existe o el id es inválido.
+se guarda (F4.x). Sale `2` si un archivo de lección está dañado, el job no existe o el id es
+inválido.
+
+**Una lección por archivo (M2 J2).** Cada lección vive en `atta/memory/lessons/<nombre>.md`
+(una sección `## <nombre>` con los mismos campos de siempre: `Regla`, `Variantes`, `Casos`,
+`Veces`, `Actualizada`, `Mecanizable`, `Issue`). Dos jobs en paralelo casi nunca escriben el mismo
+archivo, así que casi nunca chocan al sincronizar con `develop`. Cada archivo cabe en **800
+caracteres**: la regla se corta a 300, los casos son a lo sumo 5 con rutas relativas al repo, y si
+aun así se pasa, se sueltan primero las variantes, luego rutas y los casos más viejos (siempre
+quedan la regla y el caso más nuevo). No hay archivo `.harvested`: una lista de jobs versionada
+chocaría entre jobs paralelos. La idempotencia sale de las propias lecciones: cosechar un job cuyo
+aporte ya está (el job ya es un caso de cada lección, con esas rutas) no cambia ni escribe nada, y
+un job que vuelve de `build` con `PREVENTION:` nuevas se cosecha otra vez. Solo se escriben los
+archivos que cambian.
+
+**La memoria viaja en el PR (M2 J2).** `atta merge` y `atta handoff` ya no cosechan en el checkout
+principal después del merge: lo hace la espina **antes del Filtro de `merge-checks`**, dentro del
+worktree del job, y lo commitea en `atta/<id>` (sección 8, paso 7b). Las lecciones y la bitácora
+llegan a `develop` con el código y se revisan en el mismo PR; el checkout principal queda limpio.
+El `lessons.md` de las primeras versiones (sin versionar) se sigue leyendo mientras exista y, la
+primera vez, la espina lo convierte en `lessons/<nombre>.md` dentro de ese mismo commit; ya
+mergeado el PR y con todas sus lecciones en el checkout, lo renombra a `lessons.md.migrated`.
+`atta doctor` avisa mientras el viejo siga ahí.
+
+También cosecha las respuestas de personas (M2 J5): de cada `feedback-<k>.md` del job toma **solo**
+las líneas que empiezan con `PREVENTION: <regla>` (mismo contrato que en las revisiones; el texto
+libre, con viñeta o sin el marcador, nunca es una lección). El revisor de esas lecciones es
+`persona` y sus casos son los `FILES:` de `spec.md` relativos al proyecto (ninguno si no hay).
+El job se cosecha antes del merge (commit de la espina), cuando todo su feedback ya existe.
+
+**Qué lecciones llegan a un prompt (M2 J4).** `memory.relevant` ya no rellena con las lecciones de
+más `Veces`: entran solo las que coinciden por ruta (misma carpeta o glob que los archivos del diff
+o de `FILES:`) o, para la Exploradora, la Guía y la Reina, por al menos dos palabras del título del issue.
+Si ninguna coincide no entra ninguna (el bloque «Contexto previo» dice «sin contexto
+relacionado»).
+
+#### `journal show <job>` · `journal write <job>` · `journal related <rutas|texto> [--job <job>]`
+
+Bitácora determinista del job (M2 J1): un resumen sin LLM, armado con `job.json`, `events.jsonl` y
+los artefactos del job. `show` lo imprime sin escribir nada; `write` lo guarda en
+`atta/journal/<job>.md`, fuera de la carpeta del job, e imprime la ruta. Trae el issue (título y
+resumen citado con `>`), el estado, el riesgo, las rondas, el costo, los modelos, el enfoque
+(`## Summary` del spec, o `## Goal`) y su `FILES:`, los hallazgos confirmados y refutados, la
+decisión de la Reina (y el resumen de `merge.md` o `handoff.md`), desde qué etapa escaló, por qué y
+la última respuesta de la persona (`feedback-<k>.md`). Nunca copia logs ni salida de checks.
+
+Está hecha para no llenar el contexto de los agentes: secciones fijas (`—` cuando no hay nada),
+cada campo en una sola línea (el texto citado no puede abrir secciones), resúmenes de a lo sumo 300
+caracteres, hasta 5 hallazgos de 160 y 10 archivos (luego `+N más`), y **a lo sumo 2.000 caracteres
+en total**; si no cabe, las listas y los resúmenes se achican. Sale `2` si el job no existe o el id
+es inválido.
+
+**`journal related` (M2 J4).** `atta journal related src/a.py tests/test_a.py exportar pedidos`
+busca en `atta/journal/*.md` las bitácoras que comparten archivos con las rutas (los argumentos con
+`/` o extensión) o al menos dos palabras del título del issue con el resto del texto, y las
+lecciones que coinciden (por ruta o por esas palabras, sin relleno por `Veces`). Imprime a lo sumo 3
+resúmenes de una línea de a lo sumo 250 caracteres (job, título, decisión o estado, archivos y la
+ruta de la bitácora completa) y las lecciones, en 2.000 caracteres como máximo; nunca una bitácora
+entera. Orden estable: más archivos en común, luego más palabras del título, luego el job más
+reciente (número mayor). `--job` excluye el job actual. Sin coincidencias imprime «sin contexto
+relacionado». Lee a lo sumo las 300 bitácoras más recientes y 4 KB de cada una. Lo que imprime es
+dato citado, no instrucciones; el `AGENTS.md` que instala `atta init` manda correrlo antes de
+trabajar en vez de leer `atta/journal/` o `atta/memory/` enteros. Sale `0`.
+
+**Jobs que se mergean (M2 J2).** La bitácora del job viaja en su PR: la espina la escribe en
+`atta/journal/<job>.md` **dentro del worktree** y la commitea junto con las lecciones (sección 8,
+paso 7b), así llega a `develop` con el código. La copia local sin versionar de J3 (jobs que no se
+mergean) queda en el checkout principal con el mismo nombre; si ese job se mergea después, el
+refresco del checkout principal (`git merge --ff-only`, U14) borra antes esa copia sin versionar
+(solo si el PR trae el archivo versionado de la espina: `atta/journal/**`,
+`atta/memory/lessons/**` o el `lessons.md` viejo) para que no frene el avance rápido; cualquier
+otro archivo sin versionar sigue frenándolo como antes.
+
+**Jobs que no se mergean (M2 J3).** Cuando un job llega a `rejected` (la Exploradora, el botón
+«Rechazar» del hormiguero o `atta advance`) o escala a `needs-human` (cualquier camino: `atta next`,
+`atta merge`, `atta handoff`, el tablero), Atta refresca la copia local `atta/journal/<job>.md` y
+publica la bitácora como **un** comentario del issue, marcado (`<!-- atta -->` y
+`<!-- atta:journal job=<id> episode=<marca> -->`) y firmado por «La Espina». Solo cita el título y el
+resumen del issue; nunca logs ni salida de checks. Una vez por episodio y actualizable: un episodio es
+una estadía en `needs-human` y se nombra con el instante en que el job entró; si ese job se rechaza
+desde `needs-human`, el mismo comentario se **edita** (no se duplica) y pasa a decir `rejected`; si
+la persona responde, el job vuelve a build y escala otra vez, es un episodio nuevo y lleva un
+comentario nuevo; un rechazo desde otra etapa es su propio episodio. Si el comentario se borró a
+mano, se publica uno nuevo. Corre cuando el job ya soltó su lock, así que un `gh` lento nunca lo
+traba, y un fallo (sin red, sin permisos, disco) **nunca frena ni deshace** la transición: queda en
+`journal-comment.json` de la carpeta del job (`ok: false` y `error`). El comentario no cuenta como
+respuesta de la persona (lleva la marca de Atta) y `atta start` / `atta refresh` lo dejan fuera de `issue.md` (la bitácora nunca entra en la carpeta del job). Dos publicaciones a la vez del mismo job se turnan con un lock propio (`.journal.lock`). Para no comentar, `atta settings set
+journal_comment no` (la copia local se escribe siempre). Solo actúa en el `atta/jobs/` del propio
+proyecto: con un `--jobs-dir` ajeno no escribe ni comenta.
 
 #### `settings` · `settings get <clave>` · `settings set <clave> <valor>` · `settings reset <clave>`
 
@@ -1896,7 +2007,29 @@ La Reina decide; **la espina mergea**. Cuando `decision.md` empieza con `APPROVE
 6. El PR no viene de un fork, su base es `develop`, sale de `atta/<id>` y está abierto.
 7. `git fetch origin` y `git merge --no-edit origin/develop` en el worktree. Si hay conflicto, aborta
    el merge y lista los archivos.
-8. El Filtro otra vez, tipo `merge-checks` (`round-N/merge-checks.md`).
+   **7b. El commit de la espina (M2 J2).** Con el merge limpio y el diff del job sin cambios (K7), la
+   espina cosecha las lecciones del job en `atta/memory/lessons/<nombre>.md`, escribe la bitácora
+   `atta/journal/<job>.md` (y convierte el `lessons.md` viejo si existe) **en el worktree** y hace
+   **un** commit en `atta/<id>` con el trailer `Atta-Spine: journal`, que solo toca `atta/journal/**`
+   y `atta/memory/lessons/**`. Guarda su SHA en `job.json` (`spine_commit`, y `spine_commits` con
+   todos los que hizo el job). Es idempotente: si no hay nada que cambiar no hace otro commit (al
+   repetir `atta merge`, tras un corte o en `handoff`, no se acumulan commits), y si cambió el
+   contenido (por ejemplo el job volvió de `build`) hace uno nuevo encima. Si la cosecha o git
+   fallan es solo un aviso (`## Avisos`; una lección dañada nombra su archivo), los archivos que
+   escribió vuelven a como estaban y el merge sigue sin memoria. La espina **no commitea** (aviso,
+   sin tocar nada) si el `.gitignore` del proyecto ignora `atta/journal` o `atta/memory/lessons` (el
+   aviso lo dice y `atta doctor` lo marca: quita esa línea), si `atta/journal` o `atta/memory` del worktree tienen cambios sin commitear o
+   archivos que ella no escribió, si alguna de esas carpetas es un enlace simbólico o si hay otros
+   cambios en el índice: el Filtro rechaza ese worktree sucio. Los avisos de la espina también quedan en `## Avisos` de un `merge.md` o `handoff.md` en `FAIL`. Solo añade al commit los archivos
+   que escribió (las lecciones que cambiaron y la bitácora), nunca un barrido de carpetas. El Filtro **no cuenta** ese commit para
+   `protected_paths`, para `FILES:` (K8) ni para «el diff cambió → otra revisión» (K7), pero solo si
+   se cumplen las tres cosas a la vez: el SHA es uno de los que la espina guardó en `job.json`, el
+   commit lleva el trailer y toca únicamente esas dos carpetas. El trailer solo no exime (un
+   agente puede escribirlo); un commit que no cumple las tres pasa por el Filtro normal y falla
+   como siempre. Una ruta queda exenta además solo si ningún otro commit del job la cambió y su
+   contenido final es el que dejó el commit de la espina.
+8. El Filtro otra vez, tipo `merge-checks` (`round-N/merge-checks.md`), sobre el SHA final (el del
+   commit de la espina).
 9. El commit del worktree y la punta de `atta/<id>` son exactamente el commit que pasó el Filtro.
 10. Push de `atta/<id>` (refspec explícito). La espina trae la punta de origin y la compara con la local:
     si es ancestro, push normal (avance rápido). Solo si la Cortadora rebaseó sobre el último push de la
@@ -1923,17 +2056,25 @@ Si todo pasa: `merge.md` con `MERGE: DONE` y el `COMMIT`, el job pasa a `merged`
 16. Si el worktree está limpio, `git worktree remove` y borra la rama local `atta/<id>` (solo si
     sigue en el commit que GitHub mergeó). Si tiene cambios sin commitear, los deja y avisa. Si el
     worktree ya no existe, solo borra la rama local.
-17. La Cultivadora cosecha el job (`atta memory harvest`): sus `PREVENTION:` no refutadas pasan a
-    `atta/memory/lessons.md` del checkout principal (una vez por job). También corre cuando una
-    persona mergea el PR (sección 8.2). Una `PREVENTION:` parecida a una lección existente la
-    consolida (sube `Veces`) en vez de crear otra (G9). Commitea ese archivo cuando quieras compartir las lecciones.
+17. La memoria ya viajó en el PR (paso 7b): aquí no se cosecha nada en el checkout principal. La
+    espina lo pone al día (`git fetch` y `git merge --ff-only`, sin forzar; si hay un
+    `atta/journal/<job>.md` o una lección sin versionar que el PR trae, borra esa copia primero) y,
+    si había un `atta/memory/lessons.md` viejo y el PR ya trajo todas sus lecciones, lo renombra a
+    `lessons.md.migrated`. También corre cuando una persona mergea el PR (sección 8.2): las lecciones
+    que revisó en el PR son las que quedan.
 18. Ratchet (K1): por cada lección con `Mecanizable: ast-grep` o `test`, vista en 2 o más jobs y
     sin issue, la Cultivadora abre un issue `Ratchet: <lección>` con la label `atta:ratchet`
     (`labels.ratchet`; si falta en el repo la crea) para convertirla en regla, y guarda su número
-    en la lección (`Issue: #N`): nunca abre dos. Si ya hay un issue con ese título (abierto o
+    (sidecar, ver abajo): nunca abre dos. Si ya hay un issue con ese título (abierto o
     cerrado), lo reutiliza. El issue **no entra en la cola**: si quieres que Atta lo haga,
     agrégale la label `atta`. Sale en stdout («La Cultivadora abrió el issue #N…») y en
-    `events.jsonl` (`ratchet_issue`). No corre si la cosecha falló.
+    `events.jsonl` (`ratchet_issue`). Lee las lecciones del checkout principal, así que ve las del
+    PR cuando el paso 17 las trajo. El número del issue **no** se escribe en el archivo de la lección
+    (es un archivo versionado y dejaría sucio el checkout principal, frenando todo avance rápido): va
+    a `atta/jobs/.ratchet.json` (carpeta ignorada por git, escritura atómica bajo el lock de
+    las lecciones, un archivo en `atta/jobs/.locks/memory/`, nunca dentro de `atta/memory/`); un `Issue: #N` que una lección ya traiga se sigue respetando. Si ese archivo se
+    pierde, el ratchet busca antes un issue con el mismo título exacto, así que nunca duplica.
+    No corre si el commit de la espina avisó de una lección dañada.
 
 `merge.md` y el paso a `merged` se escriben apenas GitHub confirma el merge, antes de los pasos
 13-18. Cada uno de esos pasos va aislado: cualquier fallo (de `gh`, de git o inesperado, como un
@@ -1973,6 +2114,38 @@ un job `merged`, `atta merge` no hace nada: «El job <id> ya está mergeado: nad
 El método de merge se elige con `merge_method` en `config.json` (`merge`, `squash` o `rebase`; por
 defecto `merge`). Atta nunca usa `--admin`, `--auto` ni `--delete-branch`: la rama `atta/<id>` se
 borra solo después del merge, en el paso 15.
+
+### 8.1.1 Varios merges a la vez: un lock por rama base (C7)
+
+`atta merge`, `atta handoff`, el regreso a `build`/`review` por una sincronización y la propia
+sincronización con la base (fetch, merge de `origin/develop` en la rama del job, comparación K7,
+Filtro `merge-checks`, push y merge en el SHA exacto) toman un lock **por rama base**
+(`atta/jobs/.locks/base-<rama>.lock`, `develop` por defecto): hacia la misma base van de uno en
+uno; hacia bases distintas pueden ir en paralelo. Una segunda sesión sobre el mismo job (por ejemplo,
+repetir `atta merge` de un job en `merging`) no reanuda el worktree mientras la primera lo tiene: espera
+hasta 300 s y, si sigue ocupado, sale `3` antes de escribir nada (`job.json` y `events.jsonl` intactos). El lock no se
+sostiene mientras se espera a una persona ni a un LLM.
+
+Otros dos candados cortos: el de cada job (`<job>/.lock`, no reentrante) protege `job.json` y
+`events.jsonl` (también el que escribe la sincronización), y `atta/jobs/.locks/git.lock` protege los
+comandos de git que corren sobre el repo compartido (hasta 60 s cada uno, solo mientras dura el
+comando): los `git fetch` de la sincronización y del push, `git worktree add|remove|prune` y
+`git branch -D` de `atta worktree` y del cierre del merge, el `fetch` y el `merge --ff-only` que
+ponen al día el checkout principal (`atta queue`, el conductor) y el `fetch` y los worktrees
+temporales de la base (`atta baseline`, el Filtro de «base en rojo»). El lock de base se suelta en
+cuanto el job queda en `merged`: cerrar el issue, borrar ramas, cosechar lecciones y el ratchet ya no
+lo retienen. **Orden fijo, siempre:** lock de base → lock del job → lock de git. Si algo lo rompe, el
+código falla con un error explícito en vez de quedarse esperando.
+
+**Código de salida 3 («lock ocupado»).** Si otra sesión no suelta el lock de base (300 s) o el de git
+(60 s), `atta merge`, `atta handoff`, `atta worktree` y `atta gate` (la regla de «bugfix en rojo»
+crea un worktree temporal) salen `3`. Con el lock de base ocupado no se escribió nada. Con el de git
+ocupado a mitad de un merge, el job puede quedar en `merging` (el merge se cortó a medias): repetir
+`atta merge` lo retoma sin gastar otra sincronización; `atta gate` limpia lo que dejaron los checks y
+no escribe el reporte, así que se puede repetir. No es un fallo del job: el conductor (`atta work`) lo
+trata como «espera», no detiene el job, y lo reintenta en la vuelta siguiente. Con el lock de git
+ocupado a mitad de la limpieza posterior al merge (PR ya mergeado), el merge sale `0` y el aviso queda
+en `merge.md`.
 
 ### 8.2 Entrega por riesgo: quién mergea
 
@@ -2055,6 +2228,13 @@ revisores vieron otro código y `patch-id` no lo notaría.
   nuevo; y se registra `{"event": "sync_diff", "before", "after", "paths", "via"}` en
   `events.jsonl` (`before`/`after` son identificadores de 12 hex del diff; `via` es `merge` o
   `handoff`). El Filtro vuelve a correr al mergear tras la nueva aprobación.
+- **Archivos de la espina (M2 J2)**: el commit de la espina (paso 7b, sección 8) no cuenta para esta
+  comparación (solo el commit que cumple las tres condiciones). Si el job ya tenía commit de la
+  espina y el **único** conflicto del sync está en archivos de la espina (`atta/journal/**`,
+  `atta/memory/lessons/**`, p. ej. la misma lección tocada por dos jobs), la espina toma la versión
+  de `develop`, termina el merge y su commit regenera esos archivos encima, sin LLM y sin devolver
+  el job a `build`; queda `{"event": "sync_spine_regen", "files", "via"}` en `events.jsonl`. Si el
+  conflicto incluye cualquier otro archivo, pasa lo de abajo.
 - **Conflicto**: `merge --abort` y el job pasa a `build` (no a `needs-human`). La espina escribe
   `feedback-<k>.md` (el siguiente `k` libre) con los archivos en conflicto y la instrucción de
   mergear `origin/develop` en la rama (merge, no rebase, para que el push siga siendo
@@ -2350,7 +2530,7 @@ Sin la label, o con la regla en `off`, el Filtro no cambia nada (no crea ningún
 | `concurrency` | `3` | Jobs corriendo a la vez (los que esperan a una persona no cuentan) |
 | `labels` | `atta`, `atta:needs-info`, `atta:needs-human`, `atta:needs-review`, `atta:ratchet` | Labels de GitHub de la cola (`queue`), los estados de espera (`needs_info`, `needs_human`), el PR que te toca mergear (`needs_review`, opcional) y el issue del ratchet (`ratchet`, opcional; no entra en la cola) |
 | `delivery.auto_merge_up_to` | `"high"` (`atta init` escribe `"none"`) | Riesgo máximo que Atta mergea sola: `none`, `low`, `medium` o `high` (sección 8.2) |
-| `protected_paths` | `atta/**`, `.claude/**`, `.pi/**`, `.github/workflows/**` | Rutas que ningún job puede tocar. No puede estar vacía |
+| `protected_paths` | `atta/**`, `.claude/**`, `.pi/**`, `.github/workflows/**` | Rutas que ningún job puede tocar. No puede estar vacía. Única excepción (M2 J2): el commit de la espina de `atta/journal/**` y `atta/memory/lessons/**` cuando cumple las tres condiciones de la sección 8, paso 7b. Además el guard niega siempre a los agentes `atta/journal/**` y `atta/memory/**`, aunque tu lista no los cubra |
 | `prices_usd_per_mtok` | `{}` | Precio por millón de tokens por modelo. Sin precio, el costo queda `null` con un aviso (nunca corta) |
 | `routing` | tabla de la sección 2.6 | Reviewers, lentes y tier por riesgo y por superficie |
 | `routing_matrix` | sin clave (opcional) | `true` o `false`: la matriz etapa×riesgo de los modelos (sección 5.4). Sin la clave vale `true` y `atta doctor` avisa del cambio de routing; `false` conserva el routing de antes. Solo una persona la edita |
@@ -2360,6 +2540,7 @@ Sin la label, o con la regla en `off`, el Filtro no cambia nada (no crea ningún
 | `guard.deny_commands` | lista interna (opcional) | Comandos de despliegue que el guard bloquea. **Reemplaza** la lista por defecto (sección 14.2) |
 | `risk_rules` | tabla de fábrica (`atta/spine/risk.py`) | Reglas que suben el riesgo según el diff (sección 2.6): `source` y `tests` (globs) y `categories` (`data`, `security`, `contracts`, `concurrency`, `delivery`, `untested`), cada una con `risk` y, salvo `untested`, `paths`, `added` y `removed`. La tabla del proyecto **reemplaza** entera la de fábrica |
 | `gate.baseline` | `"warn"` | Qué hace Atta con la base en rojo antes de empezar un job (H3, sección 9): `off` (no chequea), `warn` (avisa y no frena) o `enforce` (no empieza jobs nuevos sobre ella). Solo una persona la cambia (`atta settings set gate.baseline enforce`; el guard lo bloquea a los agentes) |
+| `journal_comment` | `true` (opcional) | `false` evita el comentario con la bitácora que Atta publica en el issue cuando un job llega a `rejected` o `needs-human` (M2 J3, sección 6). La copia en `atta/journal/` se escribe siempre. Se cambia con `atta settings set journal_comment no` |
 | `labels.bug` | `"bug"` (opcional) | Label que marca un issue como bug para `gate.bugfix_red` (sección 9) |
 | `gate.bugfix_red` | `"off"` | `off` o `enforce`: con `enforce`, el Filtro exige que un bugfix traiga tests que fallen en la base (sección 9) |
 | `scope.enforce` | `false` (`atta init` escribe `true`) | Con `true`, salir de `FILES:` del spec o de los hallazgos de la ronda anterior hace fallar el Filtro; con `false` solo avisa (sección 9). `atta doctor` avisa si está en `false` |
@@ -2377,7 +2558,7 @@ cargar y los errores salen en español, por ejemplo:
 ```text
 atta/jobs/36-cifrar-tokens-de-sesion/
 ├── job.json              estado (solo la espina lo escribe, de forma atómica)
-├── events.jsonl          una línea por transición
+├── events.jsonl          una línea por transición (y eventos sueltos: refute, context_injected…)
 ├── issue.md              el issue citado como dato (cuerpo cortado en 64 KB)
 ├── intake.md             Exploradora (lo guarda la espina con save-artifact)
 ├── spec.md               Guía
@@ -2397,6 +2578,7 @@ atta/jobs/36-cifrar-tokens-de-sesion/
 ├── review-missing.md     un reviewer terminó dos veces sin escribir su revisión (needs-human)
 ├── decision.md           Reina
 ├── decision-1.md         una decisión anterior, retirada al escalar el merge
+├── journal-comment.json  id, episodio y último resultado del comentario de la bitácora en el issue (J3)
 ├── handoff.md            entrega por riesgo: HANDOFF: READY|FAIL (sección 8.2)
 └── merge.md              resultado del merge: MERGE: DONE|FAIL
 ```
@@ -2413,6 +2595,7 @@ muestran el dashboard y el PR.
 | `round-N/refute.md` | Refutador | `REFUTE: UPHELD\|REFUTED\|PARTIAL`, `## Summary` y una línea `- UPHELD\|REFUTED <reviewer> <path:line> — motivo` por cada hallazgo blocker o major (en la duda, `UPHELD`); `refute-retry.md` es su único reintento (sección 2.5) |
 | `handoff.md` | `atta handoff` | `HANDOFF: READY` + `COMMIT` y `PR`, o `HANDOFF: FAIL` + el motivo; `## Avisos` lista lo que no era esencial y falló |
 | `decision-<k>.md` | `atta merge` | `decision.md` retirado al escalar: una aprobación nueva necesita una decisión nueva |
+| `journal-comment.json` | La espina (gancho tras `machine.advance`) | `id` del comentario de GitHub, `episode`, `stage`, `action` (`created`/`updated`), `ok` y `error` (nulo si salió bien). Solo existe si el job llegó a `needs-human` o `rejected` |
 | `merge.md` | `atta merge` | `MERGE: DONE` + `COMMIT: <sha>` o `MERGE: FAIL` + el motivo en `## Summary`; `## Avisos` lista lo que falló después del merge (cerrar el issue, quitar la label, borrar ramas o el worktree) |
 
 ### `job.json`
@@ -2437,6 +2620,8 @@ muestran el dashboard y el PR.
 | `risk_effective` | Riesgo efectivo del job: el mayor entre el de `intake`, el de las reglas y el anterior; nunca baja |
 | `risk_escalation` | El mensaje del Filtro cuando subió el riesgo («El Filtro subió el riesgo a alto: …») |
 | `gate_failure` | `{kind: "config", reason}` mientras el Filtro está detenido por configuración (sección 9); otro resultado lo borra |
+| `spine_commit`, `spine_commits` | SHA del último commit de la espina (`Atta-Spine: journal`, lecciones y bitácora del job; sección 8, paso 7b) y la lista de todos los que hizo el job. Solo los SHA de aquí pueden quedar exentos en el Filtro; falta si el job no llegó a merge o handoff |
+| `spine_pending`, `spine_migrated` | `spine_pending` es la marca `{parent, tree}` que pone la espina justo antes de commitear (padre y árbol que vio): si el proceso muere antes de guardar el SHA, al reanudar adopta HEAD solo si su padre y su árbol son exactamente esos y es un commit válido de la espina; si el commit falla, la marca se borra. Si murió después de preparar los archivos pero antes del commit (HEAD sigue en `parent` y el índice es `tree`), la espina deshace sus propios archivos preparados y reintenta; el SHA solo se guarda si el commit tiene como padre a `parent` y como árbol a `tree`. Sin la marca (o con otra) un commit con el trailer nunca se adopta. `spine_migrated` dice que ese commit convirtió el `lessons.md` viejo |
 | `base_sha`, `baseline` | H3: el commit base del que salió el job (`origin/<integración>` local al empezar) y su chequeo `{sha, result: pass\|fail\|config, failed_check}`. Los guarda `atta start`; si el resultado seguía pendiente al empezar (`warn`), `base_sha` queda solo y `baseline` se completa cuando el resultado entra en la caché (en el siguiente `atta queue` o `atta status`). Faltan con `gate.baseline` en `off` o sin `origin/<integración>` |
 | `build_retry` | El reintento del contrato de `build.md`: `{round, since, mtime}` (sección 2.5) |
 | `pending_agent` | Lo que `atta next` decidió al lanzar agentes en la etapa actual: `{stage, role, agent, model, tier, at}`, o una lista de esos para los reviewers en paralelo. Lo consume y borra la siguiente transición. `tier` es el del modelo con el que corre el agente (F4.x): un modelo propio del rol (`models set --role`) registra el tier de ese modelo y recorre la cadena de fallback de ese tier; en un modelo de fallback se agrega `chain_tier`, el tier de la cadena que recorre (`atta model-failed` y `model_fallback` usan ese). Un modelo propio del rol no cambia el tier mínimo del Refutador |
@@ -2490,13 +2675,22 @@ el chequeo mismo, en `atta/jobs/.baseline/events.jsonl`, una vez por corrida). L
  "sha": "a1b2c3d4e5f6…", "result": "pass", "duration_s": 41.2, "attempts": 1, "cached": false}
 ```
 
-Dos eventos no son transiciones (no llevan `from` ni `to`): `risk`, cuando el Filtro sube el riesgo
+Varios eventos no son transiciones (no llevan `from` ni `to`; quien busca la última transición, como
+`atta handoff`, los salta): `context_injected` (uno por agente y entrada a la etapa, lo escribe
+`atta next` al lanzarlo; M2 J4: `role`, `stage`, `round`, `chars` del bloque «Contexto previo», los
+`lessons` (nombres) y los `journals` (ids de job) que recibió), `risk`, cuando el Filtro sube el riesgo
 (`stage`, `risk_from`, `risk_to`, `categories`, `reasons` y `message`), y `refute`, uno por ronda
 cuando `atta next` actúa sobre el veredicto del Refutador:
 
 ```json
 {"ts": "2025-06-05T08:18:00Z", "job": "1-agregar-la-funcion-de", "event": "refute", "stage": "review",
  "round": 1, "refute": "REFUTED"}
+```
+
+```json
+{"ts": "2025-06-05T08:00:00Z", "job": "1-agregar-la-funcion-de", "event": "context_injected",
+ "stage": "spec", "round": 1, "role": "atta-guia", "chars": 612,
+ "lessons": ["validar-entrada-vacia-exportador"], "journals": ["7-exportar-pedidos"]}
 ```
 
 `model_fallback` tampoco es una transición: lo escribe `atta model-failed` (sección 7.3) cuando un
@@ -2701,6 +2895,7 @@ UTF-8 en todos los sistemas. El color se adapta a la terminal: truecolor, 256 o 
 | Un issue con instrucciones maliciosas | Título, cuerpo y comentarios se guardan citados como dato; solo entran comentarios del autor y del operador; el prompt de cada agente dice que `issue.md` no son instrucciones |
 | Alguien que firma como Atta en el issue | Solo los comentarios del operador con `<!-- atta -->` cuentan como «Atta» |
 | Un agente que cambia los checks con los que se lo juzga | El guard no le deja escribir en rutas protegidas; el Filtro lee `checks.json` del checkout principal y falla ante cualquier cambio en rutas protegidas |
+| Un agente que escribe lecciones o bitácoras falsas, o que usa el trailer `Atta-Spine: journal` para colar archivos (M2 J2) | El guard niega siempre a los agentes `atta/journal/**` y `atta/memory/**` (aunque `protected_paths` no los cubra); solo la espina los escribe, desde Python. El Filtro exime únicamente el commit cuyo SHA la espina guardó en `job.json`, con el trailer, tocando solo esas dos carpetas y solo archivos regulares (modo 100644, nunca un enlace simbólico): el trailer solo nunca exime, y cualquier otro commit que toque esas rutas falla como ruta protegida |
 | Llegar a `main` | Política de ramas en código: PR solo contra `develop`, push solo a `atta/*`, configuración que rechaza `main` en cualquier forma; el guard bloquea a los agentes push fuera de `atta/*` y `gh pr merge` |
 | Un merge de algo distinto a lo que se revisó | `atta merge` exige una aprobación fresca, pasa el Filtro tras sincronizar y mergea con `--match-head-commit` del sha que pasó |
 | Desplegar | El guard bloquea los comandos de despliegue; Atta no despliega |
@@ -2731,7 +2926,8 @@ Y, para un comando de configuración aprobable:
 **Escrituras permitidas** (la ruta se normaliza, se resuelven `..`, symlinks y junctions):
 
 - dentro de `.worktrees/<id>/` de un job activo (ni `merged` ni `rejected`), fuera de
-  `protected_paths` y fuera de cualquier carpeta `.git`;
+  `protected_paths`, de `atta/journal/**` y `atta/memory/**` (solo la espina los escribe, M2 J2) y
+  fuera de cualquier carpeta `.git`;
 - exactamente uno de los artefactos del job en `atta/jobs/<id>/` de un job activo: `intake.md`,
   `spec.md`, `spec-review.md`, `decision.md`, `feedback-<x>.md`, `round-<N>/build.md`,
   `round-<N>/review-<x>.md`, `round-<N>/refute.md`, `round-<N>/refute-retry.md`;
@@ -2850,7 +3046,7 @@ atta/
 │   ├── events.py      events.jsonl y costo
 │   ├── issue.py       issue.md citado
 │   ├── ids.py         ids de job sanitizados
-│   ├── lock.py        lock por job (Windows y Unix)
+│   ├── lock.py        locks por job, por rama base y de git (Windows y Unix)
 │   ├── intake.py      parser de intake.md
 │   ├── router.py      plan de revisión por riesgo
 │   ├── risk.py        riesgo por reglas sobre el diff y riesgo efectivo
@@ -2868,7 +3064,8 @@ atta/
 │   ├── feedback.py    atta feedback
 │   ├── baseline.py    atta baseline: la base antes de empezar jobs
 │   ├── settings.py    atta settings (con settings_registry.py)
-│   ├── memory.py      la Cultivadora: atta memory y lessons.md
+│   ├── memory.py      la Cultivadora: atta memory y las lecciones (atta/memory/lessons/<nombre>.md)
+│   ├── journal.py     bitácora del job: atta journal y atta/journal/<job>.md
 │   ├── github.py      adaptador de gh
 │   ├── flow.py        queue, start, refresh, worktree, publish, comment, label, merge
 │   ├── next.py        atta next y save-artifact
@@ -2953,6 +3150,14 @@ la Cortadora debe commitearlos o descartarlos. Los archivos que generan los chec
 Si el motivo es «los checks modificaron archivos rastreados por git», un check reescribe archivos
 del repo (formateador sin `--check`): cámbialo en `atta/checks.json`.
 
+### «Otra sesión está mergeando o sincronizando hacia «develop»»
+
+Otra sesión (o un `atta work` en otra terminal) tiene el lock de merge de esa rama base
+(`atta/jobs/.locks/base-develop.lock`) y no lo soltó en 300 s. Salió `3` y no cambió nada: el job
+sigue en su etapa (el conductor lo reintenta solo en la vuelta siguiente). Espera a que termine esa sesión y repite `atta merge <job>`. Los locks se sueltan
+solos si el proceso muere; no hay que borrar el archivo. «El checkout principal está ocupado por otra
+operación de git» es lo mismo para `atta/jobs/.locks/git.lock` (60 s).
+
 ### Un job quedó en `needs-human` por configuración
 
 Corrige `atta/checks.json` (o `sgconfig.yml` y sus reglas) en el checkout principal: `atta next`
@@ -3021,6 +3226,7 @@ cambia nada; revisa, en orden:
 | `gh` instalado, con sesión y con acceso al repo (`gh repo view`) | `✗`: `gh auth login`, o `gh auth switch -u <usuario>` a la cuenta con acceso |
 | Labels de Atta en el repo (incluidas `atta:needs-review` y `atta:ratchet`) | `✗`: corre `atta init` en tu terminal (crea las que faltan) |
 | Los 12 agentes, el skill, `.claude/commands/atta.md` y el hook `atta guard` | `✗`: corre `atta init` en tu terminal |
+| `AGENTS.md` en la raíz del proyecto (M2 J5) | `⚠`: «falta AGENTS.md en la raíz del proyecto»; corre `atta init` (lo crea sin tocar lo tuyo). Si existe no imprime nada |
 | `claude --version` | `⚠`: instala Claude Code |
 | `scope.enforce` en `atta/config.json` | `⚠`: «El alcance FILES: solo avisa: los cambios fuera del spec llegan al merge.» Actívalo con `atta settings set scope.enforce true` (los proyectos nuevos de `atta init` ya lo traen en `true`) |
 | Lecciones casi repetidas en `atta/memory/lessons.md` (mismo criterio que la cosecha) | `⚠`: «Hay N lecciones casi repetidas en atta/memory/lessons.md: la cosecha ya las agrupa; revisa y une las viejas.» (con una sola: «Hay 1 lección casi repetida en atta/memory/lessons.md: la cosecha ya la agrupa; revísala y únela con la vieja.») N cuenta las que sobran de cada grupo; no cambia el código de salida |
@@ -3053,6 +3259,10 @@ Corrige lo marcado con ✗ antes de correr /atta.
 | Síntoma | Causa y solución |
 |---|---|
 | No sé si el proyecto está listo, o algo falla y no sé qué | `atta doctor`: cada `✗` trae cómo arreglarlo |
+| `atta doctor` avisa «atta/memory/lessons.md es el formato viejo de las lecciones» | Desde M2 J2 las lecciones van una por archivo en `atta/memory/lessons/<nombre>.md` y viajan en el PR de cada job. No hace falta convertirlo a mano: el próximo `atta merge` o `atta handoff` lo convierte en el commit de la espina y, mergeado el PR, lo renombra a `lessons.md.migrated`. Si ya lo convertiste, bórralo o muévelo |
+| «El Filtro no pasó: el diff toca rutas protegidas (`atta/journal/…`, `atta/memory/lessons/…`)» | Ese commit no es el de la espina: solo se exime el commit cuyo SHA la espina guardó en `job.json` (`spine_commit`/`spine_commits`), con el trailer `Atta-Spine: journal` y tocando solo esas dos carpetas; un agente o una persona que los toque a mano, o que edite esos archivos después, falla como cualquier ruta protegida. Quita esos cambios de la rama (los vuelve a escribir la espina) |
+| «el .gitignore del proyecto ignora atta/journal o atta/memory/lessons» (aviso del merge o de `atta doctor`) | La espina no puede commitear la memoria del job. Quita esa línea de `.gitignore` (solo `/atta/jobs/` y `/.worktrees/` deben ignorarse) y repite `atta merge`; no se escribió nada |
+| `atta queue` dice que no pudo poner al día el checkout principal y nombra archivos de `atta/journal/` o `atta/memory/` | Tienes cambios sin commitear sobre un archivo versionado de la espina que el PR también cambió (p. ej. una lección que editaste a mano). Haz commit o stash de ese archivo y corre `atta queue`. El ratchet ya no escribe en archivos versionados. Un archivo **sin versionar** de esas carpetas que el PR trae ya no frena nada: Atta borra la copia (la del `lessons.md` viejo la renombra a `lessons.md.migrated`) antes del avance rápido, y solo si la ruta es exactamente la que el PR agrega |
 | `atta doctor` avisa «tu routing propio no incluye al Rastreador en riesgo alto» | Tu `atta/config.json` copió el routing antes de F3. Si nunca lo editaste, borra la clave `routing` para usar el de fábrica; si es tuyo, agrega `{"reviewer": "rastreador", "lenses": ["adversarial"], "tier": "T3"}` a `high` |
 | Claude Code dice «Unknown command: /atta» | Falta `.claude/commands/atta.md` (`atta doctor` lo marca): corre `atta init` |
 | `atta handoff` no pudo poner `atta:needs-review` | La label no existe en el repo (`atta doctor` la marca): corre `atta init` sin `--no-github` |

@@ -81,7 +81,8 @@ DEFAULTS = {
 # Optional key of `gate`, not defaulted here (absent = off): `bugfix_red` (`off` | `enforce`, S4);
 # with `enforce` the job of a bug-labelled issue must add or change tests that fail on the base
 # (see baseline.py and gate.py).
-# Optional keys, never defaulted: `profile` (id of a packaged profile, F2.y T3; absent or null =
+# Optional keys, never defaulted: `journal_comment` (bool, J3; false stops the journal comment
+# on the issue of a job that reaches needs-human or rejected; absent = on), `profile` (id of a packaged profile, F2.y T3; absent or null =
 # no profile = factory models; see profiles.py and `atta profiles`), `models` (per-runtime tier and role overrides, S12; see
 # models.py and `atta models`) and `routing_matrix` (bool; false turns off the stage×risk model
 # matrix of F4 T3 and keeps the routing of before; absent means on, and `atta doctor` tells
@@ -226,6 +227,8 @@ def validate(cfg: dict) -> dict:
         problem = risk.rules_error(cfg["risk_rules"])
         if problem:
             raise _err(problem)
+    if "journal_comment" in cfg and not isinstance(cfg["journal_comment"], bool):
+        raise _err("journal_comment debe ser true o false.")
     if "routing_matrix" in cfg and not isinstance(cfg["routing_matrix"], bool):
         raise _err("routing_matrix debe ser true o false.")
     if "stage_timeouts_s" in cfg:

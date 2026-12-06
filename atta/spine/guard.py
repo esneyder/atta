@@ -218,6 +218,10 @@ from . import branches, config, machine, project, store
 from .gate import matches_protected
 from .ids import InvalidId, sanitize_id
 
+# M2 J2: only the spine writes these (from Python, never through a hook): denied to agents even
+# when a project narrowed `protected_paths` and no longer covers them.
+SPINE_PATHS = ("atta/journal", "atta/journal/**", "atta/memory", "atta/memory/**")
+
 WRITE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
                "NotebookEdit": "notebook_path"}
 SHELL_TOOLS = ("Bash", "PowerShell")
@@ -705,7 +709,7 @@ def _check_worktree_rel(rel, root: Path, cfg: dict) -> None:
     if any(_key(p) == _key(".git") for p in inner):
         raise Deny(f"Atta no deja escribir dentro de .git ({'/'.join(inner)}).")
     inner_s = "/".join(inner)
-    if matches_protected(inner_s, cfg["protected_paths"]):
+    if matches_protected(inner_s, cfg["protected_paths"]) or matches_protected(inner_s, SPINE_PATHS):
         raise Deny(f"«{inner_s}» es una ruta protegida (protected_paths); los agentes no la "
                    "tocan.")
 
@@ -1630,7 +1634,8 @@ def _check_shell_target(raw: str, ctx: _Ctx) -> None:
         raise Deny(f"Atta no deja escribir dentro de .git desde la terminal («{raw}»).")
     in_worktree = len(rel) >= 3 and _key(rel[0]) == _key(WORKTREES_DIR)
     inner = rel[2:] if in_worktree else rel
-    if inner and matches_protected("/".join(inner), ctx.cfg["protected_paths"]):
+    if inner and (matches_protected("/".join(inner), ctx.cfg["protected_paths"])
+                  or matches_protected("/".join(inner), SPINE_PATHS)):
         raise Deny(f"Atta no deja escribir en la ruta protegida «{raw}» desde la terminal.")
     if not in_worktree:
         raise Deny(f"Atta solo deja escribir desde la terminal dentro del worktree de un job "

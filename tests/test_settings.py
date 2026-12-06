@@ -18,7 +18,7 @@ KEYS = ("integration_branch", "forbidden_branches", "branch_prefix", "max_rounds
         "max_total_rounds", "concurrency", "merge_method", "labels.queue", "labels.needs_info",
         "labels.needs_human", "labels.needs_review", "labels.ratchet", "labels.bug", "protected_paths",
         "delivery.auto_merge_up_to", "scope.enforce", "scope.max_files",
-        "gate.baseline", "gate.bugfix_red", "guard.deny_commands", "prices_usd_per_mtok", "routing", "risk_rules", "models",
+        "gate.baseline", "gate.bugfix_red", "journal_comment", "guard.deny_commands", "prices_usd_per_mtok", "routing", "risk_rules", "models",
         "profile")
 NOT_KEY = "La clave «foo» no existe; mira las claves con `atta settings`."
 FLAG = Setting("experimental.flag", "bool", False, "Bandera de prueba.")
@@ -182,6 +182,17 @@ class SetTest(SettingsBase):
         self.ok("settings", "reset", "labels.bug")
         self.assertEqual(self.ok("settings", "get", "gate.bugfix_red"), "off\n")
         self.assertEqual(self.ok("settings", "get", "labels.bug"), "bug\n")
+
+    def test_journal_comment_default_get_set_and_reset(self):
+        by = {s.key: s for s in settings_registry.SETTINGS}
+        self.assertEqual((by["journal_comment"].default, by["journal_comment"].type),
+                         (True, "bool"))
+        self.assertIn("journal_comment", self.ok("settings"))
+        self.assertEqual(self.ok("settings", "get", "journal_comment"), "true\n")
+        self.ok("settings", "set", "journal_comment", "no")
+        self.assertIs(self.stored()["journal_comment"], False)
+        self.ok("settings", "reset", "journal_comment")
+        self.assertEqual(self.ok("settings", "get", "journal_comment"), "true\n")
 
     def test_needs_review_label_get_and_set(self):
         self.assertEqual(self.ok("settings", "get", "labels.needs_review"),

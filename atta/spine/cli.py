@@ -15,7 +15,7 @@ from pathlib import Path
 from . import (baseline, branches, config, events, gate, intake, issue, machine, project, router, stall,
                store, term, voice)
 from .ids import InvalidId, sanitize_id
-from .lock import LockTimeout, job_lock
+from .lock import BUSY_EXIT, LockBusy, LockTimeout, job_lock
 from .timeutil import from_iso, utcnow
 
 INTAKE_FILE = "intake.md"
@@ -260,7 +260,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="atta",
         description="Atta, tu colonia de agentes: espina determinista y flujo con GitHub (init, "
                     "doctor, baseline, queue, start, refresh, worktree, next, model-failed, publish, comment, "
-                    "label, guard, models, profiles, settings, memory y merge seguro a develop).",
+                    "label, guard, models, profiles, settings, memory, journal y merge seguro a develop).",
         epilog="Códigos de salida: 0 ok, 1 veredicto negativo, 2 rechazado o error de uso.",
     )
     p.add_argument("--project", metavar="<carpeta>",
@@ -350,8 +350,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     # F2 commands live in their own modules; imported here to keep startup cheap
     # for the F1 commands and to avoid import cycles.
-    from . import (baseline, doctor, fallback, feedback, flow, guard, initcmd, memory, models, next as next_cmd,
-                   profiles, settings, watch, work)
+    from . import (baseline, doctor, fallback, feedback, flow, guard, initcmd, journal, memory, models,
+                   next as next_cmd, profiles, settings, watch, work)
     initcmd.register(sub)
     baseline.register(sub)
     doctor.register(sub)
@@ -364,6 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
     profiles.register(sub)
     settings.register(sub)
     memory.register(sub)
+    journal.register(sub)
     work.register(sub)
     watch.register(sub)
     return p
@@ -397,7 +398,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise
             cfg = None
         jobs_dir = args.jobs_dir or project.jobs_dir(args.root)
-        jobs = store.JobStore(jobs_dir)
+        # J3: the journal hook acts only on the project's own job folder, never on a `--jobs-dir`
+        # that points elsewhere (it would write atta/journal/ and comment for foreign jobs).
+        own = store.same_dir(jobs_dir, project.jobs_dir(args.root))
+        jobs = store.JobStore(jobs_dir, project_root=args.root if own else None)
         if _mutates_jobs(args) and not _own_error_applies(args, jobs):
             from . import flow
             try:
@@ -406,6 +410,9 @@ def main(argv: list[str] | None = None) -> int:
             except flow.FlowError as exc:
                 raise Refusal(str(exc)) from exc
         return args.func(args, cfg, jobs)
+    except LockBusy as exc:
+        _err(str(exc))
+        return BUSY_EXIT
     except (Refusal, project.ProjectError, config.ConfigError, store.StoreError, InvalidId, machine.Refused,
             intake.IntakeError, router.RoutingError, branches.BranchRefused, LockTimeout) as exc:
         _err(str(exc))

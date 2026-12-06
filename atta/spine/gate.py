@@ -113,6 +113,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import label as config_label
+from .lock import LockBusy
 from . import ids, risk as risk_rules, scope as scope_rules, voice
 
 CHECKS_RELPATH = Path("atta") / "checks.json"
@@ -442,14 +443,112 @@ def resolve_base(worktree: Path, base_ref, head: str) -> str:
     return base
 
 
-def protected_violations(worktree: Path, base: str, globs,
-                         head: str = "HEAD") -> list[tuple[str, tuple[str, ...]]]:
+SPINE_TRAILER = "Atta-Spine: journal"
+# What the spine's own commit may touch (M2 J2): the job's journal and the lesson files.
+SPINE_GLOBS = ("atta/journal/**", "atta/memory/lessons/**")
+# Paths that count as the spine's own (also the bare folders: a symlink or file AT the folder).
+_SPINE_VALID = SPINE_GLOBS + ("atta/journal", "atta/memory", "atta/memory/lessons")
+# Always protected from agents and people, whatever `protected_paths` says (the exemption of the
+# spine's own commit is the only way in).
+PROTECTED_SPINE = ("atta/journal", "atta/journal/**", "atta/memory", "atta/memory/**")
+_SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def is_spine_path(path: str) -> bool:
+    """True for a path only the spine writes: `atta/journal/**` and `atta/memory/lessons/**`."""
+    return matches_protected(path, _SPINE_VALID)
+
+
+def _blob(worktree: Path, rev: str, path: str) -> str:
+    proc = _git_run(worktree, "--literal-pathspecs", "rev-parse", "--verify", "-q",
+                    f"{rev}:{path}")
+    return _sha(proc.stdout) if proc.returncode == 0 else ""
+
+
+def _valid_spine_commit(worktree: Path, sha: str, head: str, merge_base: str) -> set[str] | None:
+    """The paths of `sha` when it is a spine commit that counts for the exemption, else None.
+
+    It must be a single-parent commit that is part of the job's diff (ancestor of `head`, not of
+    the merge base), carry the trailer as a line of its message AND touch only SPINE_GLOBS. The
+    caller has already checked that the spine itself recorded `sha` in job.json."""
+    if _git_run(worktree, "merge-base", "--is-ancestor", sha, head).returncode != 0:
+        return None
+    if _git_run(worktree, "merge-base", "--is-ancestor", sha, merge_base).returncode == 0:
+        return None
+    parents = _git_run(worktree, "rev-list", "--parents", "-n", "1", sha)
+    if parents.returncode != 0 or len(parents.stdout.split()) != 2:
+        return None
+    message = _git_run(worktree, "show", "-s", "--format=%B", sha)
+    if message.returncode != 0 or SPINE_TRAILER not in [
+            line.strip() for line in message.stdout.decode("utf-8", "replace").splitlines()]:
+        return None
+    listing = _git_run(worktree, "diff-tree", "--raw", "--no-commit-id", "-r", "--no-renames",
+                       "-z", sha)
+    if listing.returncode != 0:
+        return None
+    fields = listing.stdout.decode("utf-8", "replace").split("\0")
+    paths: set[str] = set()
+    for meta, path in zip(fields[0::2], fields[1::2]):
+        parts = meta.lstrip(":").split()
+        # only added or modified REGULAR files (100644): never a symlink, executable or submodule
+        if len(parts) < 5 or parts[1] != "100644" or parts[4] not in ("A", "M"):
+            return None
+        paths.add(path)
+    return paths if paths and all(is_spine_path(p) for p in paths) else None
+
+
+def spine_exempt_paths(worktree: Path, base: str, head: str, recorded) -> set[str]:
+    """Paths of the diff `<base>...<head>` that only the spine's own commit changed (J2, S8).
+
+    A commit exempts its paths only when ALL of this holds: its sha is in `recorded` (the shas
+    the spine wrote to job.json), it carries the `Atta-Spine: journal` trailer and it touches only
+    SPINE_GLOBS. The trailer alone never exempts: an agent can write it. A path is exempt only if
+    every commit of the job that changes it is such a commit and its final content is the one
+    the last of them wrote (so a later agent edit, or an agent edit before the spine's, keeps
+    the path in the diff). Anything else goes through the gate as always."""
+    shas = [s for s in (recorded or []) if isinstance(s, str) and _SHA_RE.fullmatch(s)]
+    if not shas:
+        return set()
+    worktree = Path(worktree)
+    mb = _git_run(worktree, "merge-base", "--end-of-options", base, head)
+    merge_base = _sha(mb.stdout)
+    if mb.returncode != 0 or not merge_base:
+        return set()
+    valid: dict[str, set[str]] = {}
+    for sha in shas:
+        paths = _valid_spine_commit(worktree, sha, head, merge_base)
+        if paths is not None:
+            valid[sha] = paths
+    exempt: set[str] = set()
+    for path in sorted(set().union(*valid.values())) if valid else []:
+        log = _git_run(worktree, "--literal-pathspecs", "rev-list", f"{merge_base}..{head}",
+                       "--", path)
+        touching = log.stdout.decode("ascii", "replace").split()
+        if log.returncode != 0 or not touching or any(t not in valid for t in touching):
+            continue
+        if _blob(worktree, head, path) == _blob(worktree, touching[0], path):
+            exempt.add(path)
+    return exempt
+
+
+def without_exempt(entries, exempt) -> list[tuple[str, tuple[str, ...]]]:
+    """`entries` (status, paths) minus those whose every path is in `exempt`."""
+    if not exempt:
+        return list(entries)
+    return [(letter, paths) for letter, paths in entries
+            if not all(p in exempt for p in paths)]
+
+
+def protected_violations(worktree: Path, base: str, globs, head: str = "HEAD",
+                         exempt=()) -> list[tuple[str, tuple[str, ...]]]:
     """(status letter, paths) of every diff entry `<base>...<head>` touching a protected path.
 
     Any status counts (A, M, D, R, C, T, U, ...); renames and copies are checked on BOTH paths.
-    `base` and `head` should be resolved shas (see resolve_base).
+    `base` and `head` should be resolved shas (see resolve_base). `exempt` (spine_exempt_paths)
+    are the paths only the spine's own commit changed (J2); entries made only of them are skipped.
     """
-    return [(letter, paths) for letter, paths in changed_entries(worktree, f"{base}...{head}")
+    return [(letter, paths) for letter, paths in without_exempt(
+                changed_entries(worktree, f"{base}...{head}"), exempt)
             if any(matches_protected(p, globs) for p in paths)]
 
 
@@ -1169,6 +1268,24 @@ def _job_base_sha(job, round_dir: Path) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _job_spine_commits(job, round_dir: Path) -> list[str]:
+    """The shas of the spine's own commits as recorded in job.json (the freshest copy first,
+    then the job dict given): `spine_commits` and the latest `spine_commit`."""
+    values: list = []
+    sources = [job] if isinstance(job, dict) else []
+    try:
+        data = json.loads((round_dir.parent / "job.json").read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            sources.insert(0, data)
+    except (OSError, ValueError):
+        pass
+    for src in sources[:1]:
+        listed = src.get("spine_commits")
+        values += listed if isinstance(listed, list) else []
+        values.append(src.get("spine_commit"))
+    return [v for v in dict.fromkeys(values) if isinstance(v, str) and v]
+
+
 def _job_labels(job, round_dir: Path) -> list[str]:
     """The issue labels `atta start` stored on the job (job.json first); none for an older job."""
     value = job.get("labels") if isinstance(job, dict) else None
@@ -1190,7 +1307,8 @@ def _bugfix_red_failure(main_checkout: Path, worktree: Path, job, round_dir: Pat
     if not files:
         return BUGFIX_NO_TESTS
     base_sha = _job_base_sha(job, round_dir) or base
-    if baseline.passes_on_base(main_checkout, spec, base_sha, worktree, files):
+    if baseline.passes_on_base(main_checkout, spec, base_sha, worktree, files,
+                               jobs_dir=round_dir.parent.parent):
         return BUGFIX_GREEN_ON_BASE.format(sha7=base_sha[:7])
     return None
 
@@ -1252,19 +1370,22 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
     globs = config.get("protected_paths")
     if not isinstance(globs, list) or not all(isinstance(g, str) and g for g in globs):
         raise GateError("config.json: protected_paths debe ser una lista de textos.")
+    globs = list(globs) + [g for g in PROTECTED_SPINE if g not in globs]  # J2: never narrowed away
     commit = _sha(_git(worktree, "rev-parse", "--verify", "HEAD^{commit}"))
     base = resolve_base(worktree, base_ref, commit)
     # T9: configuration first; a config FAIL is for a person and runs nothing else.
     problems, spec = _preflight(main_checkout, config, worktree)
     spec = spec or {"checks": [], "timeout_s": DEFAULT_TIMEOUT_S}
-    violations = protected_violations(worktree, base, globs, commit)
+    exempt = spine_exempt_paths(worktree, base, commit, _job_spine_commits(job, round_dir))
+    violations = protected_violations(worktree, base, globs, commit, exempt=exempt)
     dirty = dirty_entries(worktree)
     checks = spec["checks"]
     build = kind == "checks"
     blocked = bool(problems or violations or dirty)
 
     # Everything below reads the diff; nothing is written before the report.
-    entries = changed_entries(worktree, f"{base}...{commit}") if not blocked else []
+    entries = (without_exempt(changed_entries(worktree, f"{base}...{commit}"), exempt)
+               if not blocked else [])
     assessed = None
     fresh_lines, fresh_warn = [], False
     scope = None
@@ -1273,7 +1394,8 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
         fresh_lines, fresh_warn = freshness(main_checkout, config.get("integration_branch")
                                             or "develop")
         scope = scope_rules.assess(worktree, commit, round_dir, config, entries,
-                                   risk_rules.rules_of(config).get("tests") or [])
+                                   risk_rules.rules_of(config).get("tests") or [],
+                                   exempt_paths=exempt)
 
     # Tiered checks (S2): an effective low risk skips `risk>=medium` (never in merge-checks,
     # never all of them: a gate that runs nothing never passes).
@@ -1342,11 +1464,17 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
         summary += "."
     passed = not blocked and not scope_fail and not sg_fail and failed is None
     bugfix_msg = None
+    busy = None
     gate_cfg = config.get("gate") if isinstance(config.get("gate"), dict) else {}
     if (passed and build and gate_cfg.get("bugfix_red") == "enforce"
             and config_label(config, "bug") in _job_labels(job, round_dir)):
-        bugfix_msg = _bugfix_red_failure(main_checkout, worktree, job, round_dir, config, spec,
-                                         entries, base)
+        try:
+            bugfix_msg = _bugfix_red_failure(main_checkout, worktree, job, round_dir, config,
+                                             spec, entries, base)
+        except LockBusy as exc:
+            # C7: the git lock stayed busy. Not a verdict: clean what the checks left, then
+            # raise below before any report is written, so `atta gate` can simply be re-run.
+            busy, bugfix_msg = exc, ""
         if bugfix_msg:
             passed = False
             summary = f"El Filtro no pasó: {_after_colon(bugfix_msg)}"
@@ -1367,6 +1495,8 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
             shown = ", ".join(f"`{e[3:] if e[2:3] == ' ' else e}`" for e in modified[:5])
             summary = ("El Filtro no pasó: los checks modificaron archivos rastreados por git "
                        f"({shown}); un check reescribe archivos del repo, haz que no lo haga.")
+    if busy is not None:
+        raise busy
     failure_kind = None
     if not passed:
         config_fail = bool(problems) or (sg_fail is not None and sg.get("kind") == KIND_CONFIG)
