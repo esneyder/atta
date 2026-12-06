@@ -35,7 +35,7 @@ Respondidas por el usuario (L5):
 | T2 | S3, S11 | Alcance `FILES:` que bloquea según D2. Risk: item 3 (cambia el comportamiento por defecto del Filtro) → verify | inline, test-first | hecho; verify con 1 bloqueante corregido | 387f5f2, 3d224a8 |
 | T3 | S4, S11 | Cosecha que consolida: slugs `-N` y reglas parecidas suben `Veces` en vez de crear otra lección; aviso de lecciones repetidas candidatas a check; versionado según D3. Risk: item 1 (reescribe `atta/memory`) → verify | inline, test-first | hecho; verify con 2 bloqueantes corregidos | 324afef, 529ddc8 |
 | T4 | S5, S11 | `atta doctor` avisa `checks.json`/`config.json` sin commitear y Filtro sin lint ni ast-grep; `atta init` propone checks por lenguaje | inline, test-first | hecho | 204e965 |
-| T5 | S8, S11 | CI generado por `atta init` (según D4) que corre `checks.json`; `atta doctor` marca commits en la rama de integración sin job ni PR de Atta. Risk: item 5 (CI) → verify | inline, test-first | hecho; falta verify | COMMIT |
+| T5 | S8, S11 | CI generado por `atta init` (según D4) que corre `checks.json`; `atta doctor` marca commits en la rama de integración sin job ni PR de Atta. Risk: item 5 (CI) → verify | inline, test-first | hecho; falta verify | 049b83e |
 | T6 | S2, S11 | Reglas de riesgo: algoritmos numéricos o de tiempos y archivos con rondas previas suben a `medium` | inline, test-first | pendiente | — |
 | T7 | S6, S7, S9 | Plantillas de agentes: Jardinera code (dependencia opcional = `skipUnless`, helper compartido en módulo común), Guía y Cortadora (subcomando nuevo en el README) | inline | pendiente | — |
 | T8 | S10, S11 | `cost_usd` del runner en el evento de cada etapa | inline, test-first | pendiente | — |
