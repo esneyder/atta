@@ -86,9 +86,8 @@ funciona igual: los issues son las hojas, el repositorio es el hormiguero y el c
 ## 1. Estado actual
 
 Atta se construye por fases (ver [`docs/PLAN.md`](docs/PLAN.md)). **F1**, **F2**, **F2.x**, **F2.y**,
-**F3**, **F3.x** y **F4** están terminadas: la colonia corrió de punta a punta en el repo de prueba
-(`esneyder/atta-sandbox`). **F4.x** (pendientes de las corridas F4 y F3.x) está en curso: el código
-está hecho y falta validarlo en el sandbox. Sobre eso ya están el conductor `atta work`, el
+**F3**, **F3.x**, **F4** y **F4.x** están terminadas: la colonia corrió de punta a punta en el repo de prueba
+(`esneyder/atta-sandbox`). Sobre eso ya están el conductor `atta work`, el
 hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (U5-U8, U12, sección
 17), y la máquina lista con dos comandos: el servicio `atta watch` y el hormiguero unificado (U1 y U2). Sigue F5 (Pi como segundo runtime) y el resto del backlog de uso (U3 y U11, a revisar en
 [`docs/PLAN.md`](docs/PLAN.md) §6.8).
@@ -120,7 +119,7 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | Contratos: `build.md` con secciones fijas, PR con plantilla, tope de `REVISE` de la Vigía | ✅ F3 |
 | Diff antes y después del sync; issue `atta:ratchet` para las lecciones | ✅ F3.x |
 | H3: chequeo de la base (`origin/develop`) antes de empezar jobs nuevos, `gate.baseline` (`off`, `warn`, `enforce`) y `atta baseline` | ✅ H3 |
-| Pendientes de F4: `untested` sin falsos positivos por comentarios, espera por `BLOCKED-BY` aparte, criterios del spec tal cual, comando faltante como falla de configuración | ⏳ F4.x (falta el sandbox) |
+| Pendientes de F4: `untested` sin falsos positivos por comentarios, espera por `BLOCKED-BY` aparte, criterios del spec tal cual, comando faltante como falla de configuración | ✅ F4.x |
 | Configuración interactiva (menús `/atta:*` en Claude Code) | ⏳ F2.y |
 | Ruteo de modelos por etapa e intento, Reina determinista en riesgo bajo | ⏳ F4 |
 | Conductor `atta work` (la fábrica corre sola, sin sesión de `/atta run`) y aviso «sin avance» | ✅ A1, A3 (sin correr aún en Windows ni con errores reales de cuota o red de `claude`) |
@@ -3331,7 +3330,7 @@ Corrige lo marcado con ✗ antes de correr /atta.
 | **F3** ✅ | Calidad determinista: riesgo por reglas, Refutador, corrección acotada, Rastreador, memoria con la Cultivadora, ast-grep, alcance del diff y frescura en el Filtro, contrato de `build.md`, plantilla de PR y tope de la Vigía |
 | **F3.x** ✅ | Issue `atta:ratchet` por lección mecanizable vista en 2 o más jobs (K1, sección 8 paso 18); diff antes y después del sync (K7), conflictos de sync y `CONFLICTING` en `awaiting-merge` resueltos por la Cortadora (sección 8.3) |
 | **F4** | Ruteo de modelos por etapa, riesgo e intento; revisor con modelo distinto al de la Cortadora; Reina determinista en riesgo bajo |
-| **F4.x** ⏳ | Pendientes de las corridas F4 y F3.x: `untested` ignora cambios de solo comentarios o docstrings, rutas absolutas de hallazgos relativas al proyecto, espera por `BLOCKED-BY` aparte (`blocked_s`), criterios de `spec.md` tal cual en `build.md`, tier del modelo usado en los eventos, comando faltante de un check como falla de configuración (y aviso en `atta doctor`), archivo de respuesta en la carpeta temporal del sistema. Falta la corrida en el sandbox |
+| **F4.x** ✅ | Pendientes de las corridas F4 y F3.x: `untested` ignora cambios de solo comentarios o docstrings, rutas absolutas de hallazgos relativas al proyecto, espera por `BLOCKED-BY` aparte (`blocked_s`), criterios de `spec.md` tal cual en `build.md`, tier del modelo usado en los eventos, comando faltante de un check como falla de configuración (y aviso en `atta doctor`), archivo de respuesta en la carpeta temporal del sistema. Falta la corrida en el sandbox |
 | **F5** | Pi como segundo runtime para etapas baratas |
 | **A1, A3** ✅ | Conductor autónomo `atta work` (sin orquestador LLM sobre Claude Code) y marca «sin avance» en `status`, `queue`, `doctor` y el hormiguero (`odd/tasks/a3-conductor.md`) |
 | **U4-U10, U12, U13** ✅ | Backlog de uso ([`docs/PLAN.md`](docs/PLAN.md) §6.8): hormiguero de dos vistas Mesa y Camino con lector de altura completa y pruebas de navegador (U5); costo de cada corrida del conductor (U6); un deny del guard es un aviso y los jobs detenidos se ven en el hormiguero (U7); base en rojo distinta de las fallas del job, `KIND: base` (U8); contrato de `## Acceptance` que tolera líneas que no son criterios (U12); dependencias «Depende de #n» del cuerpo del issue, `atta queue --plan` y la skill `atta-ticket` en modo plan, repo esneyder/atta-skills (U4); un solo conductor por checkout que bloquea los comandos que crean o modifican jobs (U9); Ctrl+C que deja terminar lo que corre (U10); `python -m tests.run_parallel` (U13; también lo usa el CI, con `test_flow` partido en módulos por tema). También: la regla opcional `gate.bugfix_red`, `atta feedback`, «Responder» en el hormiguero, reintento cuando un reviewer o la Cortadora no escriben su artefacto, y la skill `atta-ticket` (§5.6) |
