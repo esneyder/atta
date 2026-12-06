@@ -50,7 +50,7 @@ or `atta/memory/` folders.
 - The guard denies a command that names Atta's or the guard's configuration:
   never name `.claude/`, `atta/config.json` or `atta/checks.json` in a shell command. If you need them, read them with the Read tool; changing them is for a person.
 - The guard denies code fed to an interpreter by heredoc: never pass code to `python` or `python3` through a heredoc
-  (`python3 - <<EOF`). Write the script to a file with the Write tool in the system temp folder, outside the worktree so it leaves nothing uncommitted, and run that file (`python3 /tmp/check.py`).
+  (`python3 - <<EOF`). Write the script to a file with the Write tool in the system temp folder, `$TMPDIR` (`%TEMP%` on Windows), never `/tmp` (on macOS it is not the temp folder and the guard denies it), outside the worktree so it leaves nothing uncommitted, and run that file (`python3 "$TMPDIR/check.py"`).
 
 ## How to work
 
