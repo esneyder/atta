@@ -22,7 +22,8 @@ from atta.spine.timeutil import from_iso, to_iso
 HAS_GIT = shutil.which("git") is not None
 FAKEGH = Path(__file__).resolve().parent / "fakegh" / "fakegh.py"
 LABELS = ["atta", "atta:needs-info", "atta:needs-human", "atta:needs-review", "atta:ratchet"]
-CHECKS = {"checks": [{"name": "tests", "run": "python -m unittest"}], "timeout_s": 900}
+CHECKS = {"checks": [{"name": "lint", "run": "ruff check ."},
+                     {"name": "tests", "run": "python -m unittest"}], "timeout_s": 900}
 PIP = "24.0"
 CLAUDE = "2.1.0 (Claude Code)"
 
@@ -68,7 +69,7 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
         self.set_gh({"user": "operador", "repo": {"name": "proj"}, "repo_labels": list(LABELS)})
         self.which = {"atta": str(self.bin / "atta"), "atta-board": str(self.bin / "atta-board")}
         # What the Filtro's preflight finds on the PATH for the first command of a check (T6).
-        self.commands = {"python": str(self.bin / "python")}
+        self.commands = {"python": str(self.bin / "python"), "ruff": str(self.bin / "ruff")}
         self.claude = CLAUDE
 
     def set_matrix(self, value):
@@ -125,7 +126,7 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
             f"✓ Python {py}",
             f"✓ proyecto: {self.root} (repo git)",
             "✓ atta/config.json es válido",
-            "✓ atta/checks.json tiene 1 check",
+            "✓ atta/checks.json tiene 2 checks",
             f"✓ remoto origin: {self.origin}",
             "✓ origin/develop existe: ahí integra Atta",
             "✓ el checkout principal (develop) está al día con origin/develop",
@@ -184,6 +185,134 @@ class HealthyTest(DoctorBase):
         self.assertEqual(self.gh_calls(), [])
         self.assertEqual(lines[-3:], ["Resumen: 16 bien, 1 aviso, 0 fallas.",
                                       "Listo para correr /atta; revisa los avisos.", "— Atta"])
+
+
+class FiltroConfigTest(DoctorBase):
+    """S5: uncommitted checks.json / config.json, and a Filtro without lint or ast-grep rules."""
+
+    CHECKS_WARNING = ("⚠ atta/checks.json tiene cambios sin commitear: los jobs corren los "
+                      "checks de origin/develop, no los tuyos.")
+    CONFIG_WARNING = ("⚠ atta/config.json tiene cambios sin commitear: los jobs corren la "
+                      "configuración de origin/develop, no la tuya.")
+    COMMIT_HINT = ("Commitéalo en develop (o descarta el cambio) para que todos los jobs usen "
+                   "los mismos checks.")
+    LINT_WARNING = "⚠ El Filtro solo corre tests: no hay lint ni reglas ast-grep."
+    LINT_HINT = ("Agrega un check de lint en atta/checks.json (por ejemplo, ruff check .) o "
+                 "reglas ast-grep en sgconfig.yml (ruleDirs).")
+
+    def assert_line(self, out, line, hint=None):
+        lines = out.splitlines()
+        self.assertIn(line, lines, out)
+        if hint is not None:
+            self.assertEqual(lines[lines.index(line) + 1], f"    → {hint}", out)
+
+    def edit_checks(self, extra=None):
+        data = json.loads(json.dumps(CHECKS))
+        data["timeout_s"] = 901
+        if extra:
+            data["checks"].append(extra)
+        self.write_checks(data)
+
+    def test_modified_checks_json_warns_and_exit_stays_0(self):
+        self.edit_checks()
+        before = tree(self.root)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assert_line(out, self.CHECKS_WARNING, self.COMMIT_HINT)
+        self.assertNotIn("atta/config.json tiene cambios", out)
+        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out.splitlines())
+        self.assertEqual(tree(self.root), before)
+
+    def test_modified_config_json_warns_with_the_configured_branch(self):
+        path = self.root / "atta" / "config.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["integration_branch"] = "trunk"
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        _, out = self.run_doctor()
+        self.assert_line(out, "⚠ atta/config.json tiene cambios sin commitear: los jobs corren "
+                              "la configuración de origin/trunk, no la tuya.",
+                         "Commitéalo en trunk (o descarta el cambio) para que todos los jobs "
+                         "usen los mismos checks.")
+
+    def test_untracked_checks_json_warns(self):
+        git("rm", "-q", "--cached", "atta/checks.json", cwd=self.root)
+        git("commit", "-q", "-m", "untrack", cwd=self.root)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assert_line(out, self.CHECKS_WARNING, self.COMMIT_HINT)
+
+    def test_both_files_warn_checks_first(self):
+        self.edit_checks()
+        path = self.root / "atta" / "config.json"
+        path.write_text(path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        _, out = self.run_doctor()
+        lines = out.splitlines()
+        self.assertLess(lines.index(self.CHECKS_WARNING), lines.index(self.CONFIG_WARNING))
+
+    def test_committed_files_and_other_dirty_files_are_silent(self):
+        (self.root / "notas.txt").write_text("x\n", encoding="utf-8")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("sin commitear", out)
+
+    def test_no_lint_check_and_no_rules_warns(self):
+        self.write_checks({"checks": [{"name": "tests", "run": "python -m unittest"}],
+                           "timeout_s": 900})
+        git("commit", "-q", "-am", "sin lint", cwd=self.root)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assert_line(out, self.LINT_WARNING, self.LINT_HINT)
+        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out.splitlines())
+
+    def test_lint_by_name_or_by_command_is_silent(self):
+        for check in ({"name": "lint", "run": "python -m unittest"},
+                      {"name": "style", "run": "python -m flake8 ."},
+                      {"name": "tests", "run": "python -m pylint src"},
+                      {"name": "Ruff", "run": "python x.py"}):
+            with self.subTest(check=check):
+                self.write_checks({"checks": [check], "timeout_s": 900})
+                _, out = self.run_doctor()
+                self.assertNotIn("El Filtro solo corre tests", out)
+
+    def test_ast_grep_rules_are_silent(self):
+        self.write_checks({"checks": [{"name": "tests", "run": "python -m unittest"}],
+                           "timeout_s": 900})
+        (self.root / "sgconfig.yml").write_text("ruleDirs:\n  - rules\n", encoding="utf-8")
+        (self.root / "rules").mkdir()
+        (self.root / "rules" / "no-print.yml").write_text("id: no-print\n", encoding="utf-8")
+        self.which["ast-grep"] = str(self.bin / "ast-grep")
+        _, out = self.run_doctor()
+        self.assertNotIn("El Filtro solo corre tests", out)
+
+    def test_sgconfig_without_rule_files_still_warns(self):
+        self.write_checks({"checks": [{"name": "tests", "run": "python -m unittest"}],
+                           "timeout_s": 900})
+        (self.root / "sgconfig.yml").write_text("ruleDirs:\n  - rules\n", encoding="utf-8")
+        self.which["ast-grep"] = str(self.bin / "ast-grep")
+        _, out = self.run_doctor()
+        self.assertIn(self.LINT_WARNING, out.splitlines())
+
+    def test_no_checks_adds_only_the_existing_failure(self):
+        self.write_checks({"checks": [], "timeout_s": 900})
+        code, out = self.run_doctor()
+        self.assertEqual(code, 1, out)
+        self.assertIn("✗ atta/checks.json no tiene checks: el Filtro siempre falla", out)
+        self.assertNotIn("El Filtro solo corre tests", out)
+
+    def test_missing_command_check_still_behaves_the_same(self):
+        self.commands.pop("ruff")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertIn("⚠ No se encontró el comando «ruff» en el PATH de este equipo "
+                      "(check «lint»): el Filtro no va a correr (needs-human)", out)
+
+    def test_not_a_git_repo_skips_the_uncommitted_check(self):
+        shutil.rmtree(self.root / ".git")
+        self.edit_checks()
+        code, out = self.run_doctor()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"✗ {self.root} no es un repo git", out)
+        self.assertNotIn("sin commitear", out)
 
 
 class StalledJobsTest(DoctorBase):
@@ -461,6 +590,7 @@ class FailureTest(DoctorBase):
 
     def test_config_without_routing_matrix_warns_and_writes_nothing(self):
         self.set_matrix(None)
+        git("commit", "-q", "-am", "matrix", cwd=self.root)
         before = tree(self.root)
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
@@ -480,6 +610,7 @@ class FailureTest(DoctorBase):
 
     def test_scope_enforce_false_is_a_warning_with_the_settings_command(self):
         self.set_scope_enforce(False)
+        git("commit", "-q", "-am", "scope", cwd=self.root)
         before = tree(self.root)
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
@@ -629,8 +760,10 @@ class FailureTest(DoctorBase):
 
     # F4.x T6 (S8): the Filtro now stops as a config failure when a check's command is missing.
     def test_check_command_missing_from_path_is_a_warning(self):
-        self.write_checks({"checks": [{"name": "tests", "run": "pytest -q"}],
+        self.write_checks({"checks": [{"name": "lint", "run": "ruff check ."},
+                                      {"name": "tests", "run": "pytest -q"}],
                            "timeout_s": 900})
+        git("commit", "-q", "-am", "checks", cwd=self.root)
         before = tree(self.root)
         code, out = self.run_doctor(no_github=True)
         self.assertEqual(code, 0, out)

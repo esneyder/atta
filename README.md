@@ -525,7 +525,7 @@ Qué crea:
 | `.claude/commands/atta/config.md`, `.claude/commands/atta/models.md`, `.claude/commands/atta/profiles.md`, `delivery.md`, `rounds.md`, `risk.md`, `labels.md` | Los menús `/atta:config`, `/atta:models`, `/atta:profiles`, `/atta:delivery`, `/atta:rounds`, `/atta:risk` y `/atta:labels` (ver «Menús» en la referencia de comandos); corren en T0 como `/atta` y `atta models set T0` mantiene su línea `model:` |
 | `.claude/settings.json` | El hook PreToolUse `atta guard` para `Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|PowerShell`. Si ya tienes un `settings.json`, agrega el hook al final **sin borrar ni reordenar** lo tuyo |
 | `atta/config.json` | Configuración por defecto (sección 10), solo si falta, con `"delivery": {"auto_merge_up_to": "none"}` (en un proyecto nuevo Atta nunca mergea solo hasta que lo habilites, sección 8.2) y `"scope": {"enforce": true}` (en un proyecto nuevo el Filtro falla si el diff sale de `FILES:`, sección 9). Un `config.json` existente no se toca: conserva el `scope.enforce` que tenga (`false` si no lo define) hasta que lo cambies |
-| `atta/checks.json` | Vacío a propósito, solo si falta: el Filtro falla hasta que pongas checks reales |
+| `atta/checks.json` | Vacío a propósito, solo si falta: el Filtro falla hasta que pongas checks reales. Si detecta un lenguaje (`pyproject.toml` o `setup.py`: Python, `package.json`: Node, `go.mod`: Go, `Cargo.toml`: Rust), el `_comment` y el resumen sugieren un check de lint (`ruff check .`, `npx --no-install eslint .`, `go vet ./...`, `cargo clippy -- -D warnings`); es solo una sugerencia, no un check activo (el Filtro falla si la herramienta no está instalada) |
 | `.gitignore` | Agrega `/atta/jobs/` y `/.worktrees/` (sin duplicar) |
 
 Y en GitHub (salvo con `--no-github`): verifica que `develop` exista en `origin` con
@@ -568,7 +568,7 @@ Después de preparar el proyecto, corre `atta doctor` (sección 16) antes de la 
 ### 4.2 Llenar `atta/checks.json`
 
 Es lo único que tienes que escribir tú. Pon los checks reales del proyecto, de rápido a lento
-(formato → lint → tipos → tests → build). Por ejemplo, para un proyecto Python con `unittest`:
+(formato → lint → tipos → tests → build). `atta init` sugiere el lint de tu lenguaje en el `_comment` del archivo nuevo, y `atta doctor` avisa si el Filtro solo corre tests. Por ejemplo, para un proyecto Python con `unittest`:
 
 ```json
 {
@@ -2997,6 +2997,8 @@ cambia nada; revisa, en orden:
 | `scope.enforce` en `atta/config.json` | `⚠`: «El alcance FILES: solo avisa: los cambios fuera del spec llegan al merge.» Actívalo con `atta settings set scope.enforce true` (los proyectos nuevos de `atta init` ya lo traen en `true`) |
 | Lecciones casi repetidas en `atta/memory/lessons.md` (mismo criterio que la cosecha) | `⚠`: «Hay N lecciones casi repetidas en atta/memory/lessons.md: la cosecha ya las agrupa; revisa y une las viejas.» (con una sola: «Hay 1 lección casi repetida en atta/memory/lessons.md: la cosecha ya la agrupa; revísala y únela con la vieja.») N cuenta las que sobran de cada grupo; no cambia el código de salida |
 | Lecciones con `Veces` 3 o más | `⚠`: «N lecciones se repitieron 3 veces o más: conviértelas en un check o una regla ast-grep (atta/checks.json).» (con una sola: «1 lección se repitió 3 veces o más: conviértela en un check o una regla ast-grep (atta/checks.json).») (una lección repetida debe volverse check) |
+| `atta/checks.json` o `atta/config.json` con cambios sin commitear o sin seguimiento en el checkout principal (`git status --porcelain`; sin aviso fuera de un repo git) | `⚠`: «atta/checks.json tiene cambios sin commitear: los jobs corren los checks de origin/develop, no los tuyos.» (para `config.json`: «…corren la configuración de origin/develop, no la tuya.»; usa tu rama de integración). Commitéalo en `develop` o descarta el cambio; no cambia el código de salida |
+| Ningún check de `atta/checks.json` parece de lint (nombre o comando con `ruff`, `flake8`, `pylint`, `eslint`, `biome`, `golangci`, `clippy`, `rubocop` o `lint`) y `sgconfig.yml` no tiene archivos de reglas | `⚠`: «El Filtro solo corre tests: no hay lint ni reglas ast-grep.» Agrega un check de lint (por ejemplo, `ruff check .`) o reglas ast-grep en `sgconfig.yml` (`ruleDirs`) |
 | Archivos al día con la versión instalada (como `atta init --check`) | `⚠`: `atta init --force` |
 
 ```text

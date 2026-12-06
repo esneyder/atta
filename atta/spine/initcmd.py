@@ -16,6 +16,8 @@ What it does, on the project root:
   config.json also gets `"delivery": {"auto_merge_up_to": "none"}` (S13: «pr, más seguro», Atta
   never merges by itself until you enable it) and `"scope": {"enforce": true}` (S3/D2: a diff
   outside FILES: fails the Filtro); an existing one is never modified.
+  A fresh checks.json also gets, in its `_comment`, a suggested lint check for the detected
+  language (S5: pyproject.toml/setup.py, package.json, go.mod, Cargo.toml), never an active one.
 - `/atta/jobs/` and `/.worktrees/` in `.gitignore` (appended, no duplicates).
 - Unless `--no-github`: checks `origin/<integration_branch>` with `git ls-remote` and creates the
   config labels with `gh label create ... --force` (`gh` is `github.command()`, like every other
@@ -149,6 +151,44 @@ def _gitignore(path: Path) -> tuple[bytes | None, bool]:
     return (text + nl.join(missing) + nl).encode("utf-8"), False
 
 
+# S5: language marker files → (language, lint command). Suggested in a fresh checks.json, never
+# written as a check: the Filtro fails as a config problem when the tool is not installed.
+LINT_SUGGESTIONS = (
+    (("pyproject.toml", "setup.py"), "Python", "ruff check ."),
+    (("package.json",), "Node", "npx --no-install eslint ."),
+    (("go.mod",), "Go", "go vet ./..."),
+    (("Cargo.toml",), "Rust", "cargo clippy -- -D warnings"),
+)
+
+
+def lint_suggestion(root: Path) -> tuple[str, str, str] | None:
+    """(marker file, language, command) of the first language detected in `root`, or None."""
+    for markers, language, command in LINT_SUGGESTIONS:
+        for marker in markers:
+            if (root / marker).is_file():
+                return marker, language, command
+    return None
+
+
+def new_checks_bytes(root: Path) -> bytes:
+    """The packaged checks.json; with a detected language its `_comment` also carries a suggested
+    lint check (still no active check). No language: the packaged bytes, untouched."""
+    data = project.CHECKS_TEMPLATE.read_bytes()
+    found = lint_suggestion(root)
+    if found is None:
+        return data
+    marker, language, command = found
+    try:
+        obj = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return data
+    entry = json.dumps({"name": "lint", "run": command}, ensure_ascii=False)
+    obj["_comment"] = (f"{obj.get('_comment', '')} Sugerencia para {language} ({marker}): "
+                       f"{entry} (instala la herramienta antes de agregarlo: el Filtro falla si "
+                       "el comando no existe).").strip()
+    return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
 MISSING, DIFFERS = "falta", "distinto"
 
 
@@ -158,6 +198,7 @@ class _Plan:
         self.writes: list[tuple[Path, bytes]] = []
         self.lines: list[str] = []
         self.unchanged = 0
+        self.suggestion: str | None = None  # S5: lint suggestion for a fresh checks.json
         # `--check`: (rel path, None | MISSING | DIFFERS) of every Claude Code file init owns
         # (agents, skill, command and the settings hook), in plan order.
         self.owned: list[tuple[str, str | None]] = []
@@ -232,7 +273,9 @@ def _plan(root: Path, templates: Path, runtime: str, force: bool,
             plan.update(dst, data if changed else None, False, owned=True)
 
     plan.file(project.config_path(root), new_config_bytes(), replaceable=False)
-    plan.file(project.checks_path(root), project.CHECKS_TEMPLATE.read_bytes(), replaceable=False)
+    plan.file(project.checks_path(root), new_checks_bytes(root), replaceable=False)
+    found = None if project.checks_path(root).exists() else lint_suggestion(root)
+    plan.suggestion = None if found is None else f"Sugerencia de lint para {found[1]}: {found[2]}"
     gi = root / ".gitignore"
     plan.update(gi, *_gitignore(gi))
     return plan
@@ -361,7 +404,8 @@ def run(root: str | Path, *, force: bool = False, no_github: bool = False,
     out += [
         "Siguientes pasos:",
         "  1. Llena atta/checks.json con los checks reales del proyecto "
-        "(sin checks el Filtro siempre falla).",
+        "(sin checks el Filtro siempre falla)."
+        + (f" {plan.suggestion}" if plan.suggestion else ""),
         f"  2. Ponle la label «{queue}» a un issue.",
         "  3. En Claude Code, corre /atta run.",
         "— Atta",

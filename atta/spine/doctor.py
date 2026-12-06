@@ -15,6 +15,10 @@ Checks, in order (each one catches a stumble of the real runs, odd/tasks/f2-colo
   the shell and first command of every check exist (⚠, F4.x T6: the Filtro stops as a
   configuration failure, needs-human without a round; same lookup as the Filtro's preflight);
 - with a `sgconfig.yml`, the `ast-grep` (or `sg`) binary on the PATH (⚠: the Filtro fails);
+- the Filtro without lint (S5): ⚠ when no check name or command looks like a linter (ruff, flake8,
+  pylint, eslint, biome, golangci, clippy, rubocop, lint) and the sgconfig.yml has no rule files;
+- ⚠ when `atta/checks.json` or `atta/config.json` is modified or untracked in the main checkout
+  (`git status --porcelain`): jobs run the files of `origin/<integration_branch>`, not these;
 - remote `origin`, `origin/<integration_branch>` (`git ls-remote --heads`), the main checkout is
   on that branch (✗ otherwise, T9: on `main` the Filtro reads an empty checks.json; same hint as
   the Filtro: «Atta lee checks.json y las reglas desde develop. Corre: git switch develop») and
@@ -41,6 +45,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -56,6 +61,9 @@ SIGN = "— Atta"
 UNICODE = {"ok": "✓", "warn": "⚠", "fail": "✗", "arrow": "→", "sign": SIGN}
 ASCII = {"ok": "[ok]", "warn": "[!]", "fail": "[x]", "arrow": "->", "sign": "-- Atta"}
 RUN_INIT = "Corre atta init en tu terminal."
+# S5: a check counts as lint when its name or command mentions one of these tools.
+LINT_LIKE = re.compile(r"ruff|flake8|pylint|eslint|biome|golangci|clippy|rubocop|lint", re.I)
+LOCAL_FILES = ("atta/checks.json", "atta/config.json")
 PATH_HINT = ("Agrega al PATH la carpeta Scripts del Python donde instalaste Atta "
              "(p. ej. …\\Python311\\Scripts) o corre pipx ensurepath, y abre una terminal nueva.")
 
@@ -214,6 +222,7 @@ def _project(r: Report, root: Path) -> tuple[bool, dict]:
         if checks:
             r.ok(f"atta/checks.json tiene {_plural(len(checks), 'check')}")
             _commands(r, root, cfg)
+            _lint(r, root, checks)
         else:
             r.fail("atta/checks.json no tiene checks: el Filtro siempre falla",
                    "Agrega los checks reales del proyecto (README, sección 4.2).")
@@ -277,6 +286,43 @@ def _ast_grep(r: Report, root: Path) -> None:
     else:
         r.warn("hay sgconfig.yml y no encontré ast-grep (ni sg) en el PATH: el Filtro va a "
                "fallar", gate.AST_GREP_HINT)
+
+
+def _lint(r: Report, root: Path, checks: list) -> None:
+    """S5: a Filtro that only runs tests (no lint-like check, no ast-grep rules) misses what a
+    linter or a rule would catch. Rules count like the Filtro sees them (`ast_grep_rules`)."""
+    for check in checks:
+        if isinstance(check, dict) and LINT_LIKE.search(
+                f"{check.get('name', '')} {check.get('run', '')}"):
+            return
+    try:
+        if gate.ast_grep_rules(root)["has_rules"]:
+            return
+    except gate.GateError:
+        pass
+    r.warn("El Filtro solo corre tests: no hay lint ni reglas ast-grep.",
+           "Agrega un check de lint en atta/checks.json (por ejemplo, ruff check .) o reglas "
+           "ast-grep en sgconfig.yml (ruleDirs).")
+
+
+def _uncommitted(r: Report, root: Path, is_repo: bool, branch: str) -> None:
+    """S5: jobs run the checks and config of origin/<integration_branch>; local edits of
+    atta/checks.json or atta/config.json (modified or untracked) never reach them."""
+    if not is_repo:
+        return
+    proc = _proc(["git", "status", "--porcelain", "--", *LOCAL_FILES], root)
+    if proc is None or proc.returncode != 0:
+        return
+    dirty = {line[3:].strip().strip('"') for line in proc.stdout.splitlines() if line.strip()}
+    for rel in LOCAL_FILES:
+        if rel not in dirty:
+            continue
+        what = "los checks" if rel.endswith("checks.json") else "la configuración"
+        mine = "los tuyos" if rel.endswith("checks.json") else "la tuya"
+        r.warn(f"{rel} tiene cambios sin commitear: los jobs corren {what} de origin/{branch}, "
+               f"no {mine}.",
+               f"Commitéalo en {branch} (o descarta el cambio) para que todos los jobs usen "
+               "los mismos checks.")
 
 
 def _git(r: Report, root: Path, is_repo: bool, branch: str) -> None:
@@ -513,6 +559,7 @@ def collect(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> Repo
     _tools(r)
     is_repo, cfg = _project(r, root)
     _git(r, root, is_repo, cfg["integration_branch"])
+    _uncommitted(r, root, is_repo, cfg["integration_branch"])
     _baseline(r, root, cfg, is_repo, jobs_dir)
     _stalled(r, root, cfg, jobs_dir)
     _lessons(r, root)

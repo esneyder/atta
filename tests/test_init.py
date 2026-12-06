@@ -208,6 +208,59 @@ class FreshInitTest(InitBase):
         self.assertNotIn("ya existe", out)
 
 
+class SuggestedChecksTest(InitBase):
+    """S5: a fresh checks.json carries a suggested lint check for the detected language in its
+    `_comment` (never an active check: the Filtro fails when the tool is missing)."""
+
+    def checks(self):
+        return json.loads((self.root / "atta" / "checks.json").read_text(encoding="utf-8"))
+
+    def test_each_language_gets_its_lint_suggestion_and_no_active_check(self):
+        cases = (("pyproject.toml", "Python", "ruff check ."),
+                 ("setup.py", "Python", "ruff check ."),
+                 ("package.json", "Node", "npx --no-install eslint ."),
+                 ("go.mod", "Go", "go vet ./..."),
+                 ("Cargo.toml", "Rust", "cargo clippy -- -D warnings"))
+        for marker, language, command in cases:
+            with self.subTest(marker=marker):
+                shutil.rmtree(self.root, ignore_errors=True)
+                self.root.mkdir()
+                (self.root / marker).write_text("x\n", encoding="utf-8")
+                code, out, err = self.run_init()
+                self.assertEqual(code, 0, err)
+                data = self.checks()
+                self.assertEqual(data["checks"], [])
+                self.assertEqual(data["timeout_s"], 900)
+                template = json.loads(project.CHECKS_TEMPLATE.read_text(encoding="utf-8"))
+                self.assertTrue(data["_comment"].startswith(template["_comment"]))
+                self.assertIn(f"Sugerencia para {language} ({marker}): "
+                              f"{{\"name\": \"lint\", \"run\": \"{command}\"}}",
+                              data["_comment"])
+                self.assertIn("el Filtro falla si el comando no existe", data["_comment"])
+                self.assertIn(f"  1. Llena atta/checks.json con los checks reales del "
+                              f"proyecto (sin checks el Filtro siempre falla). Sugerencia "
+                              f"de lint para {language}: {command}", out)
+
+    def test_no_detected_language_keeps_the_packaged_file_byte_for_byte(self):
+        code, out, err = self.run_init()
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.root / "atta" / "checks.json").read_bytes(),
+                         project.CHECKS_TEMPLATE.read_bytes())
+        self.assertNotIn("Sugerencia", out)
+
+    def test_existing_checks_json_is_never_rewritten(self):
+        (self.root / "pyproject.toml").write_text("x\n", encoding="utf-8")
+        checks = self.root / "atta" / "checks.json"
+        checks.parent.mkdir(parents=True)
+        mine = '{"checks": [{"name": "t", "run": "x"}]}\n'
+        checks.write_text(mine, encoding="utf-8")
+        code, out, err = self.run_init()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(checks.read_text(encoding="utf-8"), mine)
+        self.assertIn("ya existe, la dejé igual: atta/checks.json", out)
+        self.assertNotIn("Sugerencia", out)
+
+
 class ExistingFilesTest(InitBase):
     def test_existing_agent_kept_without_force(self):
         target = self.root / ".claude" / "agents" / "atta-uno.md"
