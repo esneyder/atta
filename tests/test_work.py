@@ -1532,6 +1532,35 @@ class OverlapConductorTests(WorkBase):
         self.assertNotIn("build_claimed_at", json.loads(after_first))
 
 
+    def test_worktrees_created_at_spec_do_not_start_the_higher_issue(self):  # T4 (L10)
+        # The real flow: Atta creates both worktrees when spec ends, so both jobs reach build
+        # with a worktree. The higher issue still waits; no Cortadora runs for it.
+        self.write_config(concurrency=1)
+        low = self.make_job(stage="build")
+        high = self.make_job(13, "Otra tarea", stage="build")
+        for jid in (low, high):
+            self.spec(jid, "calc.py, tests/test_calc.py")
+            (self.root / ".worktrees" / jid).mkdir(parents=True)
+            job = self.store.load(jid)
+            job["worktree"] = str(self.root / ".worktrees" / jid)
+            self.store.save(job)
+        rows = [{"action": "resume", "issue": n, "job": jid, "stage": "build", "reason": "x"}
+                for n, jid in ((12, low), (13, high))]
+        real = work.run_spine
+
+        def next_cmd(rest):
+            if rest[1] == low:
+                return nxt(WAIT)
+            return real(self.root, self.jobs_dir, rest)
+
+        script = Script(queue=[work.Proc(0, json.dumps(rows), "")], next=[next_cmd])
+        line = f"{high} wait espera a #12: comparte calc.py, tests/test_calc.py."
+        first = self.once(script)
+        self.assertEqual(first.count(line), 1, first)
+        self.assertEqual(self.claude_calls(), [])
+        self.assertNotIn("build_claimed_at", json.loads(self.job_bytes(high)))
+
+
 class SpineChildIsolationTests(WorkBase):  # U10 S3: Ctrl+C no mata el paso de la espina
     def run_with_popen(self, windows):
         with mock.patch.object(runner, "_is_windows", return_value=windows), \
