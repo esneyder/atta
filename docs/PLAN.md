@@ -374,7 +374,7 @@ ese `atta next`. Si la sesión termina con agentes en curso, nada avisa.
 
 **Estado:** A1 y A3 están hechas (A1 con `stall.py`). A2 ya no hace falta si el conductor es el camino principal; `/atta run` sigue disponible a mano. Pendiente de validar: una corrida real en el sandbox (Windows, cuota o red reales de `claude`). Lo que sigue de la fábrica automática (disparador por tablero, servicio por sistema operativo, varios checkouts) está en [`docs/design/fabrica-automatica.md`](design/fabrica-automatica.md).
 
-### 6.8 Experiencia de uso con varias máquinas y proyectos (backlog U1-U19; pendientes: U3 y el seguimiento de U13)
+### 6.8 Experiencia de uso con varias máquinas y proyectos (backlog U1-U19; pendiente: U3; tiempos del CI de U13 por medir)
 
 Hallazgos del usuario al usar la versión con `atta work`, el hormiguero interactivo y la skill
 `atta-ticket` desde Pi (2026-12-03). Las citas son textuales.

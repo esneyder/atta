@@ -3132,7 +3132,7 @@ o un módulo se cae, sale con 1 y la salida muestra el nombre del test y su trac
 todos los módulos en un solo proceso, como la corrida secuencial. `--list` imprime los ids
 descubiertos sin correrlos.
 
-Más de 1900 tests, sin red, con estado en carpetas temporales; GitHub se simula con
+Más de 2700 tests, sin red, con estado en carpetas temporales; GitHub se simula con
 `tests/fakegh/fakegh.py` vía `ATTA_GH`. El CI (`.github/workflows/ci.yml`) corre la suite en Ubuntu
 y Windows con Python 3.10 y 3.12 en cada PR contra `develop` (una vez por commit) y en cada push a
 `develop` y `atta/**`. macOS va aparte (`.github/workflows/ci-macos.yml`, Python 3.12): corre tras
@@ -3335,7 +3335,7 @@ Corrige lo marcado con ✗ antes de correr /atta.
 | **F5** | Pi como segundo runtime para etapas baratas |
 | **A1, A3** ✅ | Conductor autónomo `atta work` (sin orquestador LLM sobre Claude Code) y marca «sin avance» en `status`, `queue`, `doctor` y el hormiguero (`odd/tasks/a3-conductor.md`) |
 | **U4-U10, U12, U13** ✅ | Backlog de uso ([`docs/PLAN.md`](docs/PLAN.md) §6.8): hormiguero de dos vistas Mesa y Camino con lector de altura completa y pruebas de navegador (U5); costo de cada corrida del conductor (U6); un deny del guard es un aviso y los jobs detenidos se ven en el hormiguero (U7); base en rojo distinta de las fallas del job, `KIND: base` (U8); contrato de `## Acceptance` que tolera líneas que no son criterios (U12); dependencias «Depende de #n» del cuerpo del issue, `atta queue --plan` y la skill `atta-ticket` en modo plan, repo esneyder/atta-skills (U4); un solo conductor por checkout que bloquea los comandos que crean o modifican jobs (U9); Ctrl+C que deja terminar lo que corre (U10); `python -m tests.run_parallel` (U13; también lo usa el CI, con `test_flow` partido en módulos por tema). También: la regla opcional `gate.bugfix_red`, `atta feedback`, «Responder» en el hormiguero, reintento cuando un reviewer o la Cortadora no escriben su artefacto, y la skill `atta-ticket` (§5.6) |
-| **U3** ⏳ y **U1, U2, U11** ✅ | Pendiente, a revisar: hormiguero en la nube (U3). Hechos: un comando que deja todo corriendo como servicio (U1), un hormiguero para varios proyectos (U2) y el aviso cuando un job espera a una persona (U11). Queda también de U13: partir `test_flow` y usar el runner paralelo en el CI |
+| **U3** ⏳ y **U1, U2, U11** ✅ | Pendiente, a revisar: hormiguero en la nube (U3). Hechos: un comando que deja todo corriendo como servicio (U1), un hormiguero para varios proyectos (U2) y el aviso cuando un job espera a una persona (U11) |
 | **F6-F7** | Benchmark y conductor sin orquestador LLM sobre Pi |
 
 - Plan de construcción: [`docs/PLAN.md`](docs/PLAN.md)
