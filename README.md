@@ -2431,6 +2431,7 @@ muestran el dashboard y el PR.
 | `agents` | Plan del router: reviewers, lentes, tier, Vigía |
 | `started`, `ended` | Inicio y fin (UTC) |
 | `cost_usd` | Suma de costos conocidos; `null` si ninguno tiene precio |
+| `stage_cost_usd` | Costo de las corridas de agentes en la etapa actual (S10); la siguiente transición lo pasa al evento y lo borra; falta en jobs viejos |
 | `spec_reviews` | Veces que la Vigía pidió `REVISE` (tope 3, sección 2.5); falta en jobs viejos |
 | `risk_rules` | Lo que las reglas encontraron en el diff de la última ronda que pasó el Filtro: `{risk, categories, reasons}` (sección 2.6) |
 | `risk_effective` | Riesgo efectivo del job: el mayor entre el de `intake`, el de las reglas y el anterior; nunca baja |
@@ -2475,8 +2476,10 @@ Cuando la etapa que se deja la hizo un agente lanzado por `atta next`, el evento
  "cost_usd": null}
 ```
 
-`cost_usd` queda en `null` en los eventos de Claude Code: hoy no le pasa tokens a la espina. F4 los
-leerá de las transcripciones de la sesión.
+`cost_usd` (S10) es lo que costaron las corridas de agentes de la etapa que se deja: el conductor
+suma el `total_cost_usd` de cada corrida de `claude -p` y el evento que cierra la etapa lo lleva.
+El total del job no cambia. Queda en `null` si ninguna corrida reportó costo (por ejemplo, con una
+suscripción que no lo informa).
 
 `baseline` (H3) tampoco es una transición: lo escribe `atta start` en el `events.jsonl` del job (y
 el chequeo mismo, en `atta/jobs/.baseline/events.jsonl`, una vez por corrida). Lleva `sha`, `result`

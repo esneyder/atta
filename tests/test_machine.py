@@ -117,6 +117,42 @@ class AdvanceTests(MachineTestBase):
         self.assertIsNone(job["cost_usd"])
         self.assertIsNone(events.read_events(self.dir)[0]["cost_usd"])
 
+    def test_stage_agent_costs_go_to_the_closing_event(self):
+        self.walk("spec", "build")
+        machine.add_cost(self.store, self.jid, 0.25)
+        machine.add_cost(self.store, self.jid, 0.5)
+        job = self.go("gate")
+        evs = events.read_events(self.dir)
+        self.assertEqual(evs[-1]["cost_usd"], 0.75)
+        self.assertEqual(job["cost_usd"], 0.75)
+        self.assertNotIn("stage_cost_usd", job)
+        self.go("review")
+        self.assertNotIn("cost_usd", events.read_events(self.dir)[-1])
+        self.assertEqual(self.store.load(self.jid)["cost_usd"], 0.75)
+
+    def test_explicit_cost_wins_and_is_not_double_counted(self):
+        self.walk("spec", "build")
+        machine.add_cost(self.store, self.jid, 0.25)
+        job = self.go("gate", cost_usd=0.5)
+        self.assertEqual(events.read_events(self.dir)[-1]["cost_usd"], 0.5)
+        self.assertEqual(job["cost_usd"], 0.75)
+
+    def test_invalid_stage_cost_stays_null(self):
+        self.walk("spec", "build")
+        for bad in (None, 0, -1, float("nan"), True, "1"):
+            machine.add_cost(self.store, self.jid, bad)
+        self.go("gate")
+        self.assertNotIn("cost_usd", events.read_events(self.dir)[-1])
+        self.assertIsNone(self.store.load(self.jid)["cost_usd"])
+
+    def test_job_without_stage_cost_field_still_advances(self):
+        self.walk("spec", "build")
+        job = self.store.load(self.jid)
+        job.pop("stage_cost_usd", None)
+        self.store.save(job)
+        self.go("gate")
+        self.assertNotIn("cost_usd", events.read_events(self.dir)[-1])
+
     def test_illegal_transition_refused_without_changes(self):
         self.go("spec")
         self.assertRefused(

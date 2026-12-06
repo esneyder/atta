@@ -224,6 +224,7 @@ def apply(job: dict, to: str, now: datetime) -> dict:
         new["ended"] = to_iso(now)
     new.pop(BLOCKED_SINCE, None)
     new.pop(BLOCKED_S, None)
+    new.pop(STAGE_COST, None)
     return new
 
 
@@ -239,6 +240,16 @@ def _from_pending(pending, stage: str) -> tuple:
     return None, None, None, None
 
 
+STAGE_COST = "stage_cost_usd"  # S10: agent runs' cost in the current stage; apply() resets it
+
+
+def _stage_cost(job: dict) -> float | None:
+    value = job.get(STAGE_COST)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
 def add_cost(store: JobStore, jid: str, cost_usd) -> float | None:
     """Add one agent run's cost (USD, as `claude -p` reports it) to the job's `cost_usd`, under
     its lock, without touching the stage; return the new total. A missing, non-finite, negative
@@ -250,6 +261,9 @@ def add_cost(store: JobStore, jid: str, cost_usd) -> float | None:
     with job_lock(store.job_dir(jid)):
         job = store.load(jid)
         job["cost_usd"] = round((job.get("cost_usd") or 0) + cost_usd, 6)
+        prior = job.get(STAGE_COST)
+        prior = prior if isinstance(prior, (int, float)) and not isinstance(prior, bool) else 0
+        job[STAGE_COST] = round(prior + cost_usd, 6)
         store.save(job)
         return job["cost_usd"]
 
@@ -282,6 +296,10 @@ def advance(store: JobStore, jid: str, to: str, *, now: datetime | None = None,
             model, tier, agent, models = _from_pending(pending, job["stage"])
         if cost_usd is not None:
             new["cost_usd"] = round((job.get("cost_usd") or 0) + cost_usd, 6)
+            event_cost = cost_usd
+        else:
+            # S10: the runs of the stage being left are already in the job total (add_cost).
+            event_cost = _stage_cost(job)
         duration = seconds_between(job["stage_since"], now)
         blocked = blocked_seconds(job, now)
         if blocked is not None:
@@ -289,7 +307,7 @@ def advance(store: JobStore, jid: str, to: str, *, now: datetime | None = None,
         event = make_event(
             job["id"], job["stage"], to, duration, now,
             model=model, tier=tier, tokens_in=tokens_in, tokens_out=tokens_out,
-            cost_usd=cost_usd, agent=agent, models=models, blocked_s=blocked,
+            cost_usd=event_cost, agent=agent, models=models, blocked_s=blocked,
         )
         append_event(job_dir, event)
         store.save(new)
