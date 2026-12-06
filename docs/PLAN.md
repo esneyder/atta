@@ -173,7 +173,7 @@ por ruta (G12). Queda **documentado para revisar**, no planificado.
 Medir con: hallazgos por ronda y categoría, **recurrencia** (un hallazgo que coincide con una lección
 ya existente es una lección que falló), tasa de captura de fresh-eyes y tasa de RED válido.
 
-### 6.4 Memoria por proyecto: mapa, bitácora y auditoría (backlog M1-M3; M2 diseñada, ver §6.4.1)
+### 6.4 Memoria por proyecto: mapa, bitácora y auditoría (backlog M1-M3; M2 diseñada y en curso: J1 hecha, ver §6.4.1)
 
 Sale de analizar el conocimiento del proyecto de Kernia (`KERNI_DOMAIN.md` + `docs/domain/` +
 `paths.yml`, gobernados por `test/architecture_test.rb`). Atta ya aprende de sus **errores**
@@ -221,7 +221,7 @@ del merge y nadie lo commitea (la espina no hace `git commit` en ningún lado).
 
 | # | Capacidad | Cómo | Tipo |
 |---|---|---|---|
-| J1 | **Bitácora determinista** `atta/journal/<job>.md` (~30 líneas) | Sin LLM, desde `events.jsonl`, `job.json` y los artefactos con los parsers que ya existen (`_FINDING_AT`, `_REFUTE_LINE`, `memory.collect`, `scope.parse_files`, `## Summary` de merge/handoff, `feedback-*.md`): issue, riesgo, enfoque del spec, archivos, rondas, hallazgos confirmados y refutados, modelos, costo, decisión de la Reina, por qué escaló y qué respondió la persona. El texto del issue entra citado | Script |
+| J1 | **Bitácora determinista** `atta/journal/<job>.md` (~30 líneas). **Hecha:** `atta/spine/journal.py`, `atta journal show\|write <job>` | Sin LLM, desde `events.jsonl`, `job.json` y los artefactos con los parsers que ya existen (`_FINDING_AT`, `_REFUTE_LINE`, `memory.collect`, `scope.parse_files`, `## Summary` de merge/handoff, `feedback-*.md`): issue, riesgo, enfoque del spec, archivos, rondas, hallazgos confirmados y refutados, modelos, costo, decisión de la Reina, por qué escaló y qué respondió la persona. El texto del issue entra citado | Script |
 | J2 | **La memoria viaja en el PR del job** | Tras el APPROVE de la Reina y antes del merge, la espina cosecha las lecciones y escribe la bitácora en el worktree del job y las commitea en `atta/<id>`: llegan a `develop` con el código, revisadas en el mismo PR. Versiona también `lessons.md` y deja limpio el checkout principal. Ese commit de la espina **no cuenta** para el alcance `FILES:` (K8) ni para «el diff cambió → otra revisión» (K7). Decisiones en «Decisiones de J2 y C7» abajo | Script |
 | J3 | **Jobs que no se mergean** | Al llegar a `rejected` (Exploradora, tablero o `atta advance`) o al escalar a `needs-human`, la bitácora se publica como comentario en el issue (marcado, una vez por episodio, actualizable) y queda la copia local en `atta/journal/` (fuera de la carpeta del job, ver presupuesto de contexto). Un único gancho en `machine.advance` al entrar a un estado terminal o a `needs-human`, para no depender de cada llamador | Script |
 | J4 | **Recuperación** `atta journal related <rutas\|texto>` | Stdlib: archivos en común con el diff o con `FILES:`, y palabras del título del issue; tope de entradas y caracteres. Se inyecta a la **Exploradora** (jobs y lecciones relacionados: detecta repetidos), a la **Guía** (no contradecir decisiones previas) y a la **Reina**; la Exploradora y la Reina pasan a recibir lecciones. Todo entra citado como dato, nunca como orden (§2.10). Evento `context_injected` en `events.jsonl` con las lecciones y bitácoras que recibió cada rol (M3) | Script + prompt |

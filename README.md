@@ -1545,6 +1545,22 @@ se guarda (F4.x). `atta merge` lo corre solo al cerrar un job
 (sección 8), y después abre el issue `atta:ratchet` de cada lección mecanizable vista en 2 o más
 jobs (paso 18). Sale `2` si `lessons.md` está dañado, el job no existe o el id es inválido.
 
+#### `journal show <job>` · `journal write <job>`
+
+Bitácora determinista del job (M2 J1): un resumen sin LLM, armado con `job.json`, `events.jsonl` y
+los artefactos del job. `show` lo imprime sin escribir nada; `write` lo guarda en
+`atta/journal/<job>.md`, fuera de la carpeta del job, e imprime la ruta. Trae el issue (título y
+resumen citado con `>`), el estado, el riesgo, las rondas, el costo, los modelos, el enfoque
+(`## Summary` del spec, o `## Goal`) y su `FILES:`, los hallazgos confirmados y refutados, la
+decisión de la Reina (y el resumen de `merge.md` o `handoff.md`), desde qué etapa escaló, por qué y
+la última respuesta de la persona (`feedback-<k>.md`). Nunca copia logs ni salida de checks.
+
+Está hecha para no llenar el contexto de los agentes: secciones fijas (`—` cuando no hay nada),
+cada campo en una sola línea (el texto citado no puede abrir secciones), resúmenes de a lo sumo 300
+caracteres, hasta 5 hallazgos de 160 y 10 archivos (luego `+N más`), y **a lo sumo 2.000 caracteres
+en total**; si no cabe, las listas y los resúmenes se achican. Sale `2` si el job no existe o el id
+es inválido.
+
 #### `settings` · `settings get <clave>` · `settings set <clave> <valor>` · `settings reset <clave>`
 
 Muestra o cambia la configuración del proyecto (`atta/config.json`, sección 10). Sin acción
@@ -2819,6 +2835,7 @@ atta/
 │   ├── baseline.py    atta baseline: la base antes de empezar jobs
 │   ├── settings.py    atta settings (con settings_registry.py)
 │   ├── memory.py      la Cultivadora: atta memory y lessons.md
+│   ├── journal.py     bitácora del job: atta journal y atta/journal/<job>.md
 │   ├── github.py      adaptador de gh
 │   ├── flow.py        queue, start, refresh, worktree, publish, comment, label, merge
 │   ├── next.py        atta next y save-artifact
