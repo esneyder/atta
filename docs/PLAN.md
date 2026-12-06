@@ -374,7 +374,7 @@ ese `atta next`. Si la sesión termina con agentes en curso, nada avisa.
 
 **Estado:** A1 y A3 están hechas (A1 con `stall.py`). A2 ya no hace falta si el conductor es el camino principal; `/atta run` sigue disponible a mano. Pendiente de validar: una corrida real en el sandbox (Windows, cuota o red reales de `claude`). Lo que sigue de la fábrica automática (disparador por tablero, servicio por sistema operativo, varios checkouts) está en [`docs/design/fabrica-automatica.md`](design/fabrica-automatica.md).
 
-### 6.8 Experiencia de uso con varias máquinas y proyectos (backlog U1-U19; pendiente: U3; tiempos del CI de U13 por medir)
+### 6.8 Experiencia de uso con varias máquinas y proyectos (backlog U1-U19; pendiente: U3)
 
 Hallazgos del usuario al usar la versión con `atta work`, el hormiguero interactivo y la skill
 `atta-ticket` desde Pi (2026-12-03). Las citas son textuales.
@@ -409,7 +409,7 @@ Hallazgos del usuario al usar la versión con `atta work`, el hormiguero interac
 
 **U12 (PR #63):** `## Acceptance` de `build.md` tolera líneas en blanco, subtítulos `###` y líneas sin ✓/✗ que no traen un criterio de `spec.md` (#634 escaló por un subtítulo «Tabla «Caso | Esperado»…»); el reintento cita la línea y la regla rota. Hecho en `fix/build-acceptance-contract`.
 
-**Orden sugerido (solo lo pendiente):** U3 (diseño de producto cloud). Seguimiento de U13 hecho (`test_flow` partido en `tests/test_flow_*.py` y `tests.run_parallel` en el CI; tiempos reales del CI pendientes, T3). U1, U2 y U11 están hechas (PR #88 y #91). Validación pendiente de U1/U2: el servicio en un Linux y un Windows reales.
+**Orden sugerido (solo lo pendiente):** U3 (diseño de producto cloud). Seguimiento de U13 hecho (`test_flow` partido en `tests/test_flow_*.py` y `tests.run_parallel` en el CI). Medido en el CI del PR #109: Windows de ~30 a 14 min y ubuntu de ~6,5 a 1-2 min; el tope del job vuelve a 30 min. U1, U2 y U11 están hechas (PR #88 y #91). Validación pendiente de U1/U2: el servicio en un Linux y un Windows reales.
 
 ### 6.9 Ajustes tras la auditoría de atta-video (backlog V1-V10, hechos)
 
