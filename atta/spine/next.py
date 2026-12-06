@@ -1712,7 +1712,8 @@ def _overlap(jobs, job: dict, root, cfg: dict) -> dict | None:
     """C3: the `wait` action of a job in build that has not started and shares FILES: with a job
     that has open work (`scope.overlap` wait), else None. With `warn` it never waits: the first
     time it prints one warning on stderr and remembers it in job.json (`overlap_warned`). Nothing
-    else is written on a wait; the worktree and the Cortadora come only after this passes.
+    else is written on a wait; the Cortadora (and the base sync, `_fresh_base`) come only after
+    this passes, even when the worktree already exists (it is created at spec->spec-review).
 
     In `wait` mode the approval is atomic across jobs (M1): the job locks of every job in build are
     taken in id order (one rank, one order: no deadlock), the verdict is recomputed from fresh

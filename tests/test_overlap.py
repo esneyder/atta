@@ -140,9 +140,6 @@ class ModeTest(unittest.TestCase):
         self.assertEqual(overlap.mode_of({"scope": {"overlap": "off"}}), "off")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 HIGH = "13-agregar-es-par"
 LOW = "12-agregar-exportacion-a-csv"
@@ -259,3 +256,7 @@ class RealFlowTest(FlowBase):
         write(self.wt_of(jid) / "src" / "mio.py", "z = 3\n")
         git(self.wt_of(jid), "add", "-A")
         git(self.wt_of(jid), "commit", "-q", "-m", "mio")
+
+
+if __name__ == "__main__":
+    unittest.main()
