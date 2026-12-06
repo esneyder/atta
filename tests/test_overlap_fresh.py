@@ -193,6 +193,31 @@ class FreshBaseTest(RealFlowTest):
         self.assertEqual(git(self.wt_of(LOW), "rev-parse", "HEAD"), head)
         self.assertNotIn("base_synced_at", self.job(LOW))
 
+    def test_stale_note_with_pending_build_agent_never_syncs(self):
+        self.stale_then_back_to_build()
+        self.set_job(LOW, pending_agent={"stage": "build", "agent": "atta-cortadora", "model": "sonnet", "at": "2020-01-01T00:00:00Z"})
+        head = git(self.wt_of(LOW), "rev-parse", "HEAD")
+        self.git_calls.clear()
+        self.next(LOW)
+        self.assertNotIn(["fetch", "origin"], self.git_calls)
+        self.assertEqual(git(self.wt_of(LOW), "rev-parse", "HEAD"), head)
+
+    def test_still_stale_is_idempotent_and_needs_human_is_inert_and_partner_held(self):
+        self.stale_then_back_to_build()
+        first = self.next(LOW)[1]
+        note = self.store.job_dir(LOW) / "base-stale.md"
+        h = sha(note)
+        self.assertEqual(self.next(LOW)[1], first)
+        self.assertEqual(sha(note), h)
+        self.assertEqual(self.next(HIGH)[1]["action"], "wait")
+        machine.advance(self.store, LOW, "needs-human")
+        self.git_calls.clear()
+        self.assertEqual(self.next(LOW)[1]["action"], "wait")
+        self.assertNotIn(["fetch", "origin"], self.git_calls)
+        self.assertEqual(self.next(HIGH)[1]["action"], "wait")
+        j = self.job(LOW)
+        self.assertEqual(j["total_rounds"], j["human_rounds"])
+
 del RealFlowTest
 if __name__ == "__main__":
     unittest.main()
