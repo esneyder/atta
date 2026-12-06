@@ -2241,8 +2241,11 @@ revisores vieron otro código y `patch-id` no lo notaría.
   fast-forward) y resolver conservando los dos cambios; la Cortadora lo lee como cualquier
   feedback. Se registra `{"event": "sync_conflict", "files", "via"}`.
 - **`awaiting-merge`**: `atta merge` lee también `mergeable` del PR; si GitHub dice `CONFLICTING`,
-  trata el caso como un conflicto de sync (vuelve a `build` con feedback automático, sin lista de
-  archivos, y quita `atta:needs-review`). `UNKNOWN` (GitHub todavía calcula) y `MERGEABLE` siguen
+  trata el caso como un conflicto de sync (vuelve a `build` con feedback automático y quita
+  `atta:needs-review`). Para nombrar los archivos en conflicto hace un merge de prueba con
+  `git merge-tree --write-tree` (git ≥ 2.38) contra `origin/develop` recién traído: no toca el
+  worktree, la rama ni el remoto. Si no encuentra conflicto local o git no puede correrlo, el
+  feedback dice solo lo que reporta GitHub (`files: []`). `UNKNOWN` (GitHub todavía calcula) y `MERGEABLE` siguen
   esperando.
 
 Estos regresos no gastan rondas (`total_rounds`, `gate_rounds`, `review_rounds`): los acota
