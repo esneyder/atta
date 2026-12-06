@@ -2026,6 +2026,24 @@ def _escalate_review(jobs: JobStore, job: dict, reason: str, code: int, cfg: dic
     return result
 
 
+def _github_conflict_files(job: dict, integration: str, jobs: JobStore) -> list[str]:
+    """The files behind GitHub's CONFLICTING, from a trial merge that writes no ref, index or
+    working file (`git merge-tree --write-tree`, git ≥ 2.38). Best effort: any failure (no
+    worktree, failed fetch, old git) gives [] and the feedback falls back to GitHub's report."""
+    try:
+        wt = _worktree(job)
+        with _git_lock(jobs):  # refs/remotes/origin/* are shared with the main checkout
+            git(wt, "fetch", "origin", check=False)
+        trial = git(wt, "merge-tree", "--write-tree", "--name-only", "--no-messages",
+                    f"origin/{integration}", "HEAD", check=False)
+    except (FlowError, LockTimeout, OSError):
+        return []
+    if trial.returncode != 1:  # 0: merges clean here; >1: git could not run the trial
+        return []
+    # Output: the tree id, then one line per conflicted path (repeated per stage).
+    return list(dict.fromkeys(line for line in trial.stdout.splitlines()[1:] if line.strip()))
+
+
 def _await_merge(args, cfg, jobs: JobStore, job: dict) -> int:
     """S13: the PR waits for a person. OPEN → keep waiting; MERGED into the integration branch →
     finish like a merge of Atta's own, at the head GitHub merged; anything else → needs-human. A
@@ -2048,10 +2066,11 @@ def _await_merge(args, cfg, jobs: JobStore, job: dict) -> int:
                     jobs, job, f"El PR #{number} está en conflicto con origin/{integration} en "
                     f"GitHub y ya no quedan sincronizaciones: sync_attempts llegó a "
                     f"{job['sync_attempts'] + 1} de {cfg['max_rounds']}.", NEGATIVE, cfg)
+            files = _github_conflict_files(job, integration, jobs)
             return _apply_rework(jobs, job, cfg, _SyncRework(
-                "build", {"event": "sync_conflict", "files": [], "via": "awaiting-merge"},
-                voice.github_conflict_build(number, integration),
-                voice.sync_conflict_feedback(job["branch"], integration, [], number)))
+                "build", {"event": "sync_conflict", "files": files, "via": "awaiting-merge"},
+                voice.github_conflict_build(number, integration, files),
+                voice.sync_conflict_feedback(job["branch"], integration, files, number)))
         print(voice.waiting_review(number))
         return OK
     if status == "MERGED":

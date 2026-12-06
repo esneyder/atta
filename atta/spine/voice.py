@@ -219,9 +219,12 @@ def sync_conflict_build(pr: int, branch: str, files: list[str]) -> str:
             "la Cortadora lo resuelve.")
 
 
-def github_conflict_build(pr: int, branch: str) -> str:
-    """S2: GitHub reports the waiting PR CONFLICTING; the Cortadora resolves it."""
-    return f"El PR #{pr} está en conflicto con {branch} en GitHub; la Cortadora lo resuelve."
+def github_conflict_build(pr: int, branch: str, files: list[str] = ()) -> str:
+    """S2: GitHub reports the waiting PR CONFLICTING; the Cortadora resolves it. `files` are
+    the conflicting paths a trial merge found, when it found any."""
+    where = f", en {', '.join(files)}" if files else ""
+    return (f"El PR #{pr} está en conflicto con {branch} en GitHub{where}; la Cortadora lo "
+            "resuelve.")
 
 
 def sync_conflict_feedback(branch: str, integration: str, files: list[str], pr: int) -> str:

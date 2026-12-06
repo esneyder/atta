@@ -2691,7 +2691,44 @@ class AwaitingMergeTests(HandoffBase):
 
     # ---- F3.x (S2): GitHub reports the PR in conflict with the integration branch
 
+    def test_conflicting_pr_names_the_conflicting_files_without_touching_the_worktree(self):
+        # The awaiting-merge path names the files behind GitHub's CONFLICTING with a trial
+        # merge that leaves the worktree, the branch and origin as they were.
+        self.push_to_develop("src/feature.py", "x = 'develop'\n")
+        head = git(self.wt(), "rev-parse", "HEAD")
+        pushes_before = len(self.pushes())
+        self.set_pr(mergeable="CONFLICTING")
+        code, out, err = self.merge()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(out, "El PR #101 está en conflicto con develop en GitHub, en "
+                              "src/feature.py; la Cortadora lo resuelve.\n")
+        job = self.job()
+        self.assertEqual((job["stage"], job["sync_attempts"], job["total_rounds"]),
+                         ("build", 1, 0))
+        job_dir = self.store.job_dir(JID)
+        self.assertEqual((job_dir / "feedback-1.md").read_text(encoding="utf-8"), (
+            "# Conflicto al sincronizar con origin/develop\n\n"
+            f"Atta no pudo integrar origin/develop en {BRANCH}: hay conflicto en\n\n"
+            "- src/feature.py\n\n"
+            "Qué hacer: en el worktree de la rama, corre `git fetch origin` y "
+            "`git merge origin/develop` (merge, no rebase: la rama se empuja sin forzar), "
+            "resuelve cada conflicto conservando los dos cambios (el de este job y el que ya "
+            "está en develop), corre los tests, haz commit del merge y escribe build.md como "
+            "siempre.\n"))
+        events = [e for e in read_events(job_dir) if e.get("event") == "sync_conflict"]
+        self.assertEqual([(e["files"], e["via"]) for e in events],
+                         [(["src/feature.py"], "awaiting-merge")])
+        self.assertEqual(git(self.wt(), "rev-parse", "HEAD"), head)
+        self.assertEqual(git(self.wt(), "status", "--porcelain"), "")
+        self.assertFalse((Path(git(self.wt(), "rev-parse", "--absolute-git-dir"))
+                          / "MERGE_HEAD").exists())
+        self.assertEqual(len(self.pushes()), pushes_before)
+        self.assertEqual(self.gh_by("pr", "merge"), [])
+        self.assert_never_forced()
+
     def test_conflicting_pr_goes_back_to_build_with_automatic_feedback(self):
+        # No local conflict to name (origin/develop did not move): GitHub's report is the lead.
+        head = git(self.wt(), "rev-parse", "HEAD")
         self.set_pr(mergeable="CONFLICTING")
         code, out, err = self.merge()
         self.assertEqual((code, err), (0, ""), out)
@@ -2715,7 +2752,9 @@ class AwaitingMergeTests(HandoffBase):
         self.assertEqual([(e["files"], e["via"]) for e in events], [([], "awaiting-merge")])
         self.assertNotIn(NEEDS_REVIEW, self.labels())
         self.assertNotIn("atta:needs-human", self.labels())
-        self.assertEqual(self.git_calls[self.git_n:], [])
+        self.assertEqual(git(self.wt(), "rev-parse", "HEAD"), head)
+        self.assertEqual(git(self.wt(), "status", "--porcelain"), "")
+        self.assertEqual([c[0] for c in self.git_calls[self.git_n:]], ["fetch", "merge-tree"])
         self.assertEqual(self.gh_by("pr", "merge"), [])
         self.assert_never_forced()
 
