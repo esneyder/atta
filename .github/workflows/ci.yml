@@ -97,7 +97,7 @@ jobs:
           run_allowing_1 atta --project "$proj" init --check
           out="$(atta --project "$proj" memory 2>&1 | tr -d '\r')"
           echo "$out"
-          test "$out" = "Todavía no hay lecciones en atta/memory/lessons.md."
+          test "$out" = "Todavía no hay lecciones en atta/memory/lessons/."
 
   ast-grep:
     name: Filtro with real ast-grep (ubuntu-latest)
