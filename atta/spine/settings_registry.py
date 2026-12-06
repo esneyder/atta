@@ -84,6 +84,11 @@ SETTINGS = (
     _entry("scope.max_files", "int",
            "Archivos cambiados a partir de los cuales el Filtro avisa que el diff es grande "
            "(nunca falla por esto)."),
+    _entry("scope.overlap", "enum",
+           "Qué hace un job que va a construir si su FILES: comparte archivos con otro job que ya "
+           "tiene trabajo abierto (de build a awaiting-merge): wait espera a que se mergee (como "
+           "BLOCKED-BY, sin ocupar cupo; el de número de issue más bajo va primero), warn solo "
+           "avisa una vez y sigue, off no lo comprueba.", choices=config.OVERLAP_MODES),
     _entry("gate.baseline", "enum",
            "Qué hace Atta si los checks ya fallan en la base (origin/develop) antes de empezar un "
            "job: off no chequea, warn avisa en atta queue, atta start y el job pero no frena, "
