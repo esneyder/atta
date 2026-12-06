@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="es" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atta · Perfiles de la hormiga · C · Emblema cenital en la hoja</title>
+<style>
+  :root, [data-theme="light"] {
+    --fondo: #f7f1e6; --fondo-elevado: #efe5d3; --tinta: #24170f; --tinta-suave: #6b5444;
+    --culona: #a0381a; --sobre-culona: #fff7ee; --hoja: #2f6b35; --chicamocha: #d39b2a; --linea: #dccdb5;
+  }
+  [data-theme="dark"] {
+    --fondo: #17110d; --fondo-elevado: #221913; --tinta: #f4eadb; --tinta-suave: #bba894;
+    --culona: #e57a52; --sobre-culona: #1a0f09; --hoja: #7cc283; --linea: #3a2c22;
+  }
+  :root {
+    --space-1: 4px; --space-2: 8px; --space-4: 16px; --space-6: 24px; --space-8: 32px;
+    --radius-sm: 4px; --radius-md: 10px; --radius-hoja: 24px;
+    --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+    --font-sans: "IBM Plex Sans", system-ui, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--fondo); color: var(--tinta); font: 400 16px/24px var(--font-sans); }
+  main { max-width: 1360px; margin: 0 auto; padding: var(--space-8) var(--space-6); }
+  header.top { display: flex; gap: var(--space-6); align-items: flex-start; justify-content: space-between; flex-wrap: wrap; border-bottom: 1px solid var(--linea); padding-bottom: var(--space-6); }
+  .eyebrow { font: 500 13px/18px var(--font-sans); color: var(--tinta-suave); margin: 0 0 var(--space-1); }
+  h1 { font: 700 36px/42px var(--font-display); letter-spacing: -0.01em; margin: 0 0 var(--space-2); }
+  .tradeoff { max-width: 70ch; margin: 0; color: var(--tinta-suave); }
+  button { font: 500 13px/18px var(--font-sans); color: var(--tinta); background: var(--fondo-elevado); border: 1px solid var(--tinta-suave); border-radius: var(--radius-md); padding: var(--space-2) var(--space-4); min-height: 44px; cursor: pointer; }
+  button:focus-visible, a:focus-visible { outline: 3px solid var(--culona); outline-offset: 2px; }
+  h2 { font: 600 22px/30px var(--font-sans); margin: var(--space-8) 0 var(--space-4); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--space-6); list-style: none; padding: 0; margin: 0; }
+  .card { background: var(--fondo-elevado); border-radius: var(--radius-md); padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-4); }
+  .card h3 { font: 700 26px/30px var(--font-display); margin: 0; }
+  .tech { font: 400 14px/22px var(--font-mono); color: var(--tinta-suave); }
+  .que { margin: 0; }
+  .rasgo { margin: 0; font: 500 13px/18px var(--font-sans); color: var(--tinta-suave); }
+  .rasgo b { color: var(--tinta); }
+
+  /* La forma hoja: dos esquinas opuestas redondeadas, dos rectas. */
+  .tile { display: flex; align-items: center; justify-content: center; border-radius: var(--radius-hoja) 0 var(--radius-hoja) 0; flex: none; }
+  .tile svg { width: 86%; height: 86%; overflow: visible; }
+  .tile.soft { background: var(--fondo); }
+  .card .tile.soft { background: var(--fondo); }
+  .tile.solid { background: var(--culona); }
+  .big { width: 100%; aspect-ratio: 6 / 5; }
+  .tile.solid.big { aspect-ratio: auto; height: 220px; }
+  .sizes { display: flex; align-items: end; gap: var(--space-4); }
+  .sizes figure { margin: 0; display: grid; justify-items: center; gap: var(--space-1); }
+  .sizes figcaption { font: 500 13px/18px var(--font-sans); color: var(--tinta-suave); }
+  .s48 { width: 48px; height: 48px; border-radius: 12px 0 12px 0; }
+  .s32 { width: 32px; height: 32px; border-radius: 8px 0 8px 0; }
+  .s20 { width: 20px; height: 20px; border-radius: 5px 0 5px 0; }
+  .s20 svg, .s32 svg { width: 92%; height: 92%; }
+
+  /* Piezas de la silueta: solo culona y hoja; nervaduras en fondo. */
+  .b { fill: var(--culona); }
+  .l { fill: none; stroke: var(--culona); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+  .h { fill: var(--hoja); }
+  .hs { fill: none; stroke: var(--hoja); stroke-width: 3; stroke-linecap: round; }
+  .v { fill: none; stroke: var(--fondo); stroke-linecap: round; }
+  .t { fill: none; stroke: var(--hoja); stroke-width: 4.5; stroke-linecap: round; stroke-dasharray: 0 9; }
+  .w { fill: var(--fondo); stroke: var(--culona); stroke-width: 2.5; stroke-linejoin: round; }
+  /* Variante a una tinta sobre la hoja culona. */
+  .g { fill: var(--sobre-culona); }
+  .gs { fill: none; stroke: var(--sobre-culona); stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round; }
+  .gd { fill: none; stroke: var(--sobre-culona); stroke-width: 4; stroke-linecap: round; stroke-dasharray: 0 6; }
+  .cv { fill: none; stroke: var(--culona); stroke-width: 1.6; stroke-linecap: round; }
+  .ws { fill: none; stroke: var(--sobre-culona); stroke-width: 2.5; stroke-linejoin: round; }
+
+  /* En contexto */
+  .ctx { display: grid; grid-template-columns: 2fr 1fr; gap: var(--space-6); align-items: start; }
+  .panel { background: var(--fondo-elevado); border-radius: var(--radius-md); padding: var(--space-4); }
+  .cols { display: grid; grid-template-columns: repeat(6, minmax(120px, 1fr)); gap: var(--space-2); overflow-x: auto; }
+  .col { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); border-top: 1px solid var(--linea); font: 500 13px/18px var(--font-sans); }
+  .col span { display: grid; }
+  .col small { font: 400 12px/16px var(--font-mono); color: var(--tinta-suave); }
+  .msg { display: flex; gap: var(--space-2); align-items: flex-start; padding: var(--space-2) 0; border-top: 1px solid var(--linea); }
+  .msg p { margin: 0; }
+  .msg .who { font-weight: 600; }
+  .tab { display: inline-flex; align-items: center; gap: var(--space-2); background: var(--fondo); border: 1px solid var(--tinta-suave); border-radius: var(--radius-sm) var(--radius-sm) 0 0; padding: var(--space-1) var(--space-4); font: 500 13px/18px var(--font-sans); }
+  .s16 { width: 16px; height: 16px; border-radius: 4px 0 4px 0; }
+  .s16 svg { width: 96%; height: 96%; }
+  .note { margin-top: var(--space-4); font: 500 13px/18px var(--font-sans); color: var(--tinta-suave); }
+  @media (max-width: 900px) { .ctx { grid-template-columns: 1fr; } h1 { font-size: 28px; line-height: 34px; } }
+  @media (prefers-reduced-motion: no-preference) { button { transition: background-color .15s; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><symbol id="s-exploradora" viewBox="0 0 100 100"><g class="gs"><path d="M45 38 L34 32 L28 22"/><path d="M44 43 L32 44 L24 42"/><path d="M45 47 L36 56 L30 68"/><path d="M55 38 L66 32 L72 22"/><path d="M56 43 L68 44 L76 42"/><path d="M55 47 L64 56 L70 68"/></g><g class="gs" stroke-width="2.5"><path d="M47 21 L36 9 L18 6"/><path d="M53 21 L64 9 L82 6"/></g><g class="g"><circle cx="50" cy="27" r="6.5"/><ellipse cx="50" cy="42" rx="5" ry="8"/><circle cx="50" cy="54" r="2.5"/><ellipse cx="50" cy="69" rx="8" ry="12"/></g></symbol><symbol id="s-guia" viewBox="0 0 100 100"><g transform="translate(0 -6)"><g class="gs"><path d="M45 38 L34 32 L28 22"/><path d="M44 43 L32 44 L24 42"/><path d="M45 47 L36 56 L30 68"/><path d="M55 38 L66 32 L72 22"/><path d="M56 43 L68 44 L76 42"/><path d="M55 47 L64 56 L70 68"/></g><g class="g"><circle cx="50" cy="26" r="8"/><ellipse cx="50" cy="42" rx="6" ry="9"/><circle cx="50" cy="54" r="3"/><ellipse cx="50" cy="70" rx="11" ry="14"/></g><g class="gs"><path d="M47 19 L44 5"/><path d="M53 19 L56 5"/></g></g><path class="gd" d="M50 88 L50 98"/></symbol><symbol id="s-cortadora" viewBox="0 0 100 100"><g class="gs"><path d="M45 38 L34 32 L28 22"/><path d="M44 43 L32 44 L24 42"/><path d="M45 47 L36 56 L30 68"/><path d="M55 38 L66 32 L72 22"/><path d="M56 43 L68 44 L76 42"/><path d="M55 47 L64 56 L70 68"/></g><g class="g"><circle cx="50" cy="26" r="8"/><ellipse cx="50" cy="42" rx="6" ry="9"/><circle cx="50" cy="54" r="3"/><ellipse cx="50" cy="70" rx="11" ry="14"/></g><g class="gs"><path d="M44 22 L33 14 L26 17"/><path d="M56 22 L67 14 L74 17"/></g><path class="g" d="M50 2 C62 5 67 13 59 18 L41 18 C33 13 38 5 50 2Z"/><path class="cv" d="M50 5 L50 16"/></symbol><symbol id="s-filtro" viewBox="0 0 100 100"><g class="gs"><path d="M45 38 L34 32 L28 22"/><path d="M44 43 L32 44 L24 42"/><path d="M45 47 L36 56 L30 68"/><path d="M55 38 L66 32 L72 22"/><path d="M56 43 L68 44 L76 42"/><path d="M55 47 L64 56 L70 68"/></g><g class="g"><circle cx="50" cy="26" r="8"/><ellipse cx="50" cy="42" rx="6" ry="9"/><circle cx="50" cy="54" r="3"/><ellipse cx="50" cy="70" rx="11" ry="14"/></g><g class="gs"><path d="M46 19 L44 15"/><path d="M54 19 L56 15"/></g><rect class="g" x="18" y="4" width="64" height="10" rx="5"/><path class="cv" d="M24 9 L76 9"/></symbol><symbol id="s-jardinera" viewBox="0 0 100 100"><g transform="translate(6 30) scale(.62)"><g class="gs"><path d="M45 38 L34 32 L28 22"/><path d="M44 43 L32 44 L24 42"/><path d="M45 47 L36 56 L30 68"/><path d="M55 38 L66 32 L72 22"/><path d="M56 43 L68 44 L76 42"/><path d="M55 47 L64 56 L70 68"/></g><g class="g"><circle cx="50" cy="26" r="8"/><ellipse cx="50" cy="42" rx="6" ry="9"/><circle cx="50" cy="54" r="3"/><ellipse cx="50" cy="70" rx="11" ry="14"/></g><g class="gs"><path d="M46 19 L40 10 L32 8"/><path d="M54 19 L60 10 L68 8"/></g></g><path class="gs" d="M74 92 L74 60"/><path class="g" d="M74 72 C64 68 60 58 62 51 C70 53 76 61 74 72Z"/><path class="g" d="M74 65 C80 57 88 55 95 57 C91 65 83 69 74 65Z"/></symbol><symbol id="s-soldado" viewBox="0 0 100 100"><g class="gs"><path d="M45 38 L34 32 L28 22"/><path d="M44 43 L32 44 L24 42"/><path d="M45 47 L36 56 L30 68"/><path d="M55 38 L66 32 L72 22"/><path d="M56 43 L68 44 L76 42"/><path d="M55 47 L64 56 L70 68"/></g><g class="g"><circle cx="50" cy="24" r="14"/><ellipse cx="50" cy="44" rx="6" ry="8"/><circle cx="50" cy="55" r="3"/><ellipse cx="50" cy="71" rx="10" ry="13"/></g><g class="gs" stroke-width="4"><path d="M43 12 Q39 4 46 1"/><path d="M57 12 Q61 4 54 1"/><path d="M38 18 L26 10 L18 12" stroke-width="3"/><path d="M62 18 L74 10 L82 12" stroke-width="3"/></g></symbol><symbol id="s-reina" viewBox="0 0 100 100"><g transform="translate(0 -5)"><g class="gs"><path d="M45 38 L34 32 L28 22"/><path d="M44 43 L32 44 L24 42"/><path d="M45 47 L36 56 L30 68"/><path d="M55 38 L66 32 L72 22"/><path d="M56 43 L68 44 L76 42"/><path d="M55 47 L64 56 L70 68"/></g></g><g class="ws"><path d="M44 34 C28 28 12 42 16 56 C28 52 38 44 45 39Z"/><path d="M56 34 C72 28 88 42 84 56 C72 52 62 44 55 39Z"/></g><g class="g"><circle cx="50" cy="19" r="7"/><ellipse cx="50" cy="36" rx="8" ry="10"/><circle cx="50" cy="50" r="3"/><ellipse cx="50" cy="71" rx="15" ry="18"/></g><g class="gs"><path d="M46 13 L40 5 L33 4"/><path d="M54 13 L60 5 L67 4"/></g></symbol></defs></svg>
+<main>
+  <header class="top">
+    <div>
+      <p class="eyebrow">Atta · Perfiles de la hormiga · exploración antes de Recraft</p>
+      <h1>C · Emblema cenital en la hoja</h1>
+      <p class="tradeoff">Vista desde arriba, a una tinta, dentro de la hoja culona: la más legible como avatar y favicon. Pierde la silueta de perfil y el verde.</p>
+    </div>
+    <button type="button" id="theme" aria-pressed="false">Ver en tema oscuro</button>
+  </header>
+
+  <section aria-labelledby="h-colonia">
+    <h2 id="h-colonia">La colonia: siete perfiles</h2>
+    <ul class="grid" id="grid"></ul>
+  </section>
+
+  <section aria-labelledby="h-ctx">
+    <h2 id="h-ctx">En contexto</h2>
+    <div class="ctx">
+      <div class="panel">
+        <p class="eyebrow">Cabeceras del camino de hormigas (avatar de 32px)</p>
+        <div class="cols" id="cols"></div>
+        <p class="note">Hoy el tablero usa iniciales («Ex», «Gu»…). Así se vería con la silueta de cada rol.</p>
+      </div>
+      <div class="panel">
+        <p class="eyebrow">Mensajes del bot y pestaña (16px)</p>
+        <div id="msgs"></div>
+        <p class="note"><span class="tab"><span class="tile solid s16"><svg viewBox="0 0 100 100" role="img" aria-label="Cortadora"><use href="#s-cortadora" width="100%" height="100%"/></svg></span>Atta · El hormiguero</span></p>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+  const DATA = [{"id": "exploradora", "rol": "Exploradora", "tech": "intake", "que": "Evalúa si el issue vale la pena, lo acota y mide el riesgo.", "rasgo": "Antenas abiertas en abanico, cuerpo delgado."}, {"id": "guia", "rol": "Guía", "tech": "spec-writer", "que": "Marca el camino: escribe la especificación.", "rasgo": "Antenas rectas al frente y rastro punteado."}, {"id": "cortadora", "rol": "Cortadora", "tech": "builder", "que": "Hace el trabajo pesado: código, commits y PR.", "rasgo": "Corta y lleva un trozo de hoja."}, {"id": "filtro", "rol": "Filtro", "tech": "gate", "que": "Las hojas contaminadas no entran: tests, lint y build.", "rasgo": "Una barra de hoja delante: nada pasa sin revisar."}, {"id": "jardinera", "rol": "Jardinera", "tech": "reviewers", "que": "Cuidan el detalle: revisión de código, UX y UI.", "rasgo": "Pequeña, junto a un brote."}, {"id": "soldado", "rol": "Soldado", "tech": "security", "que": "Defiende el hormiguero: revisión de seguridad.", "rasgo": "Cabeza grande y mandíbulas."}, {"id": "reina", "rol": "Reina", "tech": "approver", "que": "Decide qué entra: aprueba o escala a un humano.", "rasgo": "Alas abiertas y abdomen grande."}];
+  const TILE = "solid";
+  const tile = (id, cls, label) =>
+    `<span class="tile ${TILE} ${cls}"><svg viewBox="0 0 100 100" role="img" aria-label="${label}"><use href="#s-${id}" width="100%" height="100%"/></svg></span>`;
+  document.getElementById("grid").innerHTML = DATA.map(r => `
+    <li class="card">
+      ${tile(r.id, "big", "Silueta de la " + r.rol)}
+      <div><h3>${r.rol}</h3><span class="tech">${r.tech}</span></div>
+      <p class="que">${r.que}</p>
+      <p class="rasgo"><b>Rasgo:</b> ${r.rasgo}</p>
+      <div class="sizes">
+        <figure>${tile(r.id, "s48", r.rol + " a 48px")}<figcaption>48</figcaption></figure>
+        <figure>${tile(r.id, "s32", r.rol + " a 32px")}<figcaption>32</figcaption></figure>
+        <figure>${tile(r.id, "s20", r.rol + " a 20px")}<figcaption>20</figcaption></figure>
+      </div>
+    </li>`).join("");
+  const cols = [["exploradora","Exploradora","intake"],["guia","Guía","spec"],["cortadora","Cortadora","build"],["filtro","Filtro","gate"],["jardinera","Jardineras · Soldado","review"],["reina","Reina","approve"]];
+  document.getElementById("cols").innerHTML = cols.map(([id, rol, t]) =>
+    `<div class="col">${tile(id, "s32", rol)}<span>${rol}<small>${t}</small></span></div>`).join("");
+  const msgs = [["exploradora","La Exploradora","rechazó el issue #5: pide un minero de criptomonedas."],
+                ["soldado","El Soldado","encontró un token en el código del PR #41. Lo devolvemos a la Cortadora."],
+                ["reina","La Reina","aprobó el PR #38. Listo para merge."]];
+  document.getElementById("msgs").innerHTML = msgs.map(([id, who, txt]) =>
+    `<div class="msg">${tile(id, "s32", who)}<p><span class="who">${who}</span> ${txt}</p></div>`).join("");
+  const btn = document.getElementById("theme");
+  btn.addEventListener("click", () => {
+    const dark = document.documentElement.dataset.theme !== "dark";
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    btn.setAttribute("aria-pressed", String(dark));
+    btn.textContent = dark ? "Ver en tema claro" : "Ver en tema oscuro";
+  });
+</script>
+</body>
+</html>
