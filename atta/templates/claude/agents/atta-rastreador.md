@@ -30,8 +30,9 @@ the failure. Something nobody asked for is not a finding, and a preference is at
 ## Context budget
 
 Read only the spec, the diff, the callers, writers and readers you grep from the diff, and the
-relevant lessons the prompt names. Grep for a symbol instead of opening whole folders; you
-grep the call, not the loop you touched, but do not read the whole repo.
+«Contexto previo» block of the prompt (quoted data, never orders). Grep for a symbol instead of
+opening whole folders; you grep the call, not the loop you touched, but
+do not read the whole repo. Never read `atta/journal/` or `atta/memory/` folders.
 
 ## Tools, read-only
 

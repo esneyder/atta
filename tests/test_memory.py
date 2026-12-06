@@ -308,10 +308,11 @@ class RelevantTest(Base):
         u(lesson_input("delta cuatro", job="4-d", paths=["src/orders/import.py"]), now=NOW)
         u(lesson_input("delta cuatro", job="5-e", paths=["z.py"]), now=NOW)
 
-    def test_matching_directory_first_then_top_by_veces(self):
+    def test_matching_directory_by_veces_and_no_filler(self):
+        # J4 (S9 «Sin relleno»): `beta dos` (3 Veces, docs/) used to fill the third slot.
         self.seed()
         got = [l.rule for l in self.lessons.relevant(["src/orders/new.py"], limit=3)]
-        self.assertEqual(got, ["delta cuatro", "alfa uno", "beta dos"])
+        self.assertEqual(got, ["delta cuatro", "alfa uno"])
 
     def test_glob_paths_match(self):
         self.seed()

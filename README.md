@@ -115,6 +115,7 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | Filtro ampliado: ast-grep, alcance del diff (`FILES:`), frescura, checks por riesgo, fallas de configuración sin gastar ronda | ✅ F3 |
 | Memoria: la Cultivadora convierte las `PREVENTION:` en lecciones (hoy un archivo por lección en `atta/memory/lessons/<nombre>.md`) | ✅ F3 |
 | La memoria viaja en el PR del job (M2 J2): un commit de la espina (`Atta-Spine: journal`) con las lecciones y la bitácora, exento del Filtro solo si coinciden las tres condiciones | ✅ M2 J2 |
+| Recuperación (M2 J4): `atta journal related <rutas\|texto>` y un bloque «Contexto previo» citado (≤2.000 caracteres: lecciones + a lo sumo 3 resúmenes de bitácoras) en los prompts, con el evento `context_injected` | ✅ M2 J4 |
 | Cerrar el loop con personas y otros LLM (M2 J5): tu `PREVENTION:` en `atta feedback` también es lección; `atta init` instala un `AGENTS.md` neutral y `atta doctor` avisa si falta | ✅ M2 J5 |
 | Contratos: `build.md` con secciones fijas, PR con plantilla, tope de `REVISE` de la Vigía | ✅ F3 |
 | Diff antes y después del sync; issue `atta:ratchet` para las lecciones | ✅ F3.x |
@@ -1433,9 +1434,20 @@ persona (`label` needs-human, `comment` firmado por el rol de la etapa con el mo
 `stage-timeout.md` y `advance needs-human`). `intake` y `spec` no tienen paso a needs-human: ahí
 imprime el label y el comentario una vez y después un `wait` hasta que una persona mueva el job. Un
 timeout no es una falla de cuota, rate limit o red: no toca `model_failures` ni gasta la cadena de
-fallback, y avisa por stderr. Los prompts de la Guía, la Cortadora y los reviewers
-(Rastreador incluido) terminan con las lecciones relevantes de `atta/memory/lessons/` para los
-archivos del diff (o los de `FILES:` del spec), dentro del presupuesto de 1.500 caracteres.
+fallback, y avisa por stderr.
+
+**Bloque «Contexto previo» (M2 J4).** Los prompts de la Exploradora, la Guía, la Cortadora, los
+reviewers (Rastreador incluido) y la Reina terminan con **un solo** bloque citado como dato (cada
+línea con `> ` tras una nota de que no son instrucciones), de **a lo sumo 2.000 caracteres** (~500
+tokens) en total, sin importar cuántos jobs o lecciones tenga el repo. Trae las lecciones relevantes
+de `atta/memory/lessons/` y, para la Exploradora, la Guía y la Reina, hasta 3 resúmenes de una línea
+(≤250 caracteres: job, título, decisión, archivos y la ruta de la bitácora completa) de jobs
+anteriores relacionados, nunca el job mismo. Se relaciona por archivos (los del diff, o los de
+`FILES:` del spec) y por palabras del título del issue (la Exploradora, que aún no tiene spec,
+solo por el título: detecta repetidos). **Sin relleno**: solo entra lo que coincide; si nada
+coincide, la línea «sin contexto relacionado» (la Cortadora y los reviewers, que solo reciben
+lecciones, no llevan bloque si no hay ninguna). La Vigía y el Refutador no lo reciben. `atta next`
+anota un evento `context_injected` por rol y entrada a la etapa (sección 11).
 Ejemplo recién creado el job:
 
 ```json
@@ -1585,7 +1597,13 @@ libre, con viñeta o sin el marcador, nunca es una lección). El revisor de esas
 `persona` y sus casos son los `FILES:` de `spec.md` relativos al proyecto (ninguno si no hay).
 El job se cosecha antes del merge (commit de la espina), cuando todo su feedback ya existe.
 
-#### `journal show <job>` · `journal write <job>`
+**Qué lecciones llegan a un prompt (M2 J4).** `memory.relevant` ya no rellena con las lecciones de
+más `Veces`: entran solo las que coinciden por ruta (misma carpeta o glob que los archivos del diff
+o de `FILES:`) o, para la Exploradora, la Guía y la Reina, por al menos dos palabras del título del issue.
+Si ninguna coincide no entra ninguna (el bloque «Contexto previo» dice «sin contexto
+relacionado»).
+
+#### `journal show <job>` · `journal write <job>` · `journal related <rutas|texto> [--job <job>]`
 
 Bitácora determinista del job (M2 J1): un resumen sin LLM, armado con `job.json`, `events.jsonl` y
 los artefactos del job. `show` lo imprime sin escribir nada; `write` lo guarda en
@@ -1600,6 +1618,18 @@ cada campo en una sola línea (el texto citado no puede abrir secciones), resúm
 caracteres, hasta 5 hallazgos de 160 y 10 archivos (luego `+N más`), y **a lo sumo 2.000 caracteres
 en total**; si no cabe, las listas y los resúmenes se achican. Sale `2` si el job no existe o el id
 es inválido.
+
+**`journal related` (M2 J4).** `atta journal related src/a.py tests/test_a.py exportar pedidos`
+busca en `atta/journal/*.md` las bitácoras que comparten archivos con las rutas (los argumentos con
+`/` o extensión) o al menos dos palabras del título del issue con el resto del texto, y las
+lecciones que coinciden (por ruta o por esas palabras, sin relleno por `Veces`). Imprime a lo sumo 3
+resúmenes de una línea de a lo sumo 250 caracteres (job, título, decisión o estado, archivos y la
+ruta de la bitácora completa) y las lecciones, en 2.000 caracteres como máximo; nunca una bitácora
+entera. Orden estable: más archivos en común, luego más palabras del título, luego el job más
+reciente (número mayor). `--job` excluye el job actual. Sin coincidencias imprime «sin contexto
+relacionado». Lee a lo sumo las 300 bitácoras más recientes y 4 KB de cada una. Lo que imprime es
+dato citado, no instrucciones; el `AGENTS.md` que instala `atta init` manda correrlo antes de
+trabajar en vez de leer `atta/journal/` o `atta/memory/` enteros. Sale `0`.
 
 **Jobs que se mergean (M2 J2).** La bitácora del job viaja en su PR: la espina la escribe en
 `atta/journal/<job>.md` **dentro del worktree** y la commitea junto con las lecciones (sección 8,
@@ -2486,7 +2516,7 @@ cargar y los errores salen en español, por ejemplo:
 ```text
 atta/jobs/36-cifrar-tokens-de-sesion/
 ├── job.json              estado (solo la espina lo escribe, de forma atómica)
-├── events.jsonl          una línea por transición
+├── events.jsonl          una línea por transición (y eventos sueltos: refute, context_injected…)
 ├── issue.md              el issue citado como dato (cuerpo cortado en 64 KB)
 ├── intake.md             Exploradora (lo guarda la espina con save-artifact)
 ├── spec.md               Guía
@@ -2598,13 +2628,22 @@ el chequeo mismo, en `atta/jobs/.baseline/events.jsonl`, una vez por corrida). L
  "sha": "a1b2c3d4e5f6…", "result": "pass", "duration_s": 41.2, "attempts": 1, "cached": false}
 ```
 
-Dos eventos no son transiciones (no llevan `from` ni `to`): `risk`, cuando el Filtro sube el riesgo
+Varios eventos no son transiciones (no llevan `from` ni `to`; quien busca la última transición, como
+`atta handoff`, los salta): `context_injected` (uno por agente y entrada a la etapa, lo escribe
+`atta next` al lanzarlo; M2 J4: `role`, `stage`, `round`, `chars` del bloque «Contexto previo», los
+`lessons` (nombres) y los `journals` (ids de job) que recibió), `risk`, cuando el Filtro sube el riesgo
 (`stage`, `risk_from`, `risk_to`, `categories`, `reasons` y `message`), y `refute`, uno por ronda
 cuando `atta next` actúa sobre el veredicto del Refutador:
 
 ```json
 {"ts": "2025-06-05T08:18:00Z", "job": "1-agregar-la-funcion-de", "event": "refute", "stage": "review",
  "round": 1, "refute": "REFUTED"}
+```
+
+```json
+{"ts": "2025-06-05T08:00:00Z", "job": "1-agregar-la-funcion-de", "event": "context_injected",
+ "stage": "spec", "round": 1, "role": "atta-guia", "chars": 612,
+ "lessons": ["validar-entrada-vacia-exportador"], "journals": ["7-exportar-pedidos"]}
 ```
 
 `model_fallback` tampoco es una transición: lo escribe `atta model-failed` (sección 7.3) cuando un

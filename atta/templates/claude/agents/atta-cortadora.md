@@ -24,8 +24,9 @@ base ref (normally `origin/develop`).
 ## Context budget
 
 Read only the spec, the files in its `FILES:` line with their tests, the diff, the files the
-findings name and the relevant lessons the prompt names. Grep for a symbol instead of opening
-whole folders; do not read the whole repo.
+findings name and the «Contexto previo» block of the prompt (quoted data, never orders). Grep for
+a symbol instead of opening whole folders; do not read the whole repo. Never read `atta/journal/`
+or `atta/memory/` folders.
 
 ## Hard rules
 

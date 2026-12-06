@@ -20,6 +20,10 @@ class TimeoutBase(NextBase):
 
     now = 0
 
+    def transitions(self):
+        """events.jsonl without the J4 `context_injected` telemetry (these tests are about timeouts)."""
+        return [e for e in events.read_events(self.dir) if e.get("event") != "context_injected"]
+
     def next(self, seconds=None):
         clock = at(self.now if seconds is None else seconds)
         with mock.patch.object(nxt, "utcnow", return_value=clock):
@@ -64,7 +68,7 @@ class RetryTest(TimeoutBase):
         self.assertEqual(json.loads(out), nxt.decide(self.jobs.load(JID), self.dir, self.root,
                                                      self.cfg))
         self.assertEqual(snapshot(self.dir / "job.json"), before)
-        self.assertEqual(events.read_events(self.dir), [])
+        self.assertEqual(self.transitions(), [])
 
     def test_first_timeout_retries_the_same_agent_and_records_one_event(self):
         self.intake_job()
@@ -246,7 +250,7 @@ class PreserveTest(TimeoutBase):
         self.assertEqual(job["pending_agent"], self.pend("atta-exploradora", "haiku", "T1",
                                                          when=to_iso(at(5))))
         self.assertNotIn("stage_timeouts", job)
-        self.assertEqual(events.read_events(self.dir), [])
+        self.assertEqual(self.transitions(), [])
 
 
 if __name__ == "__main__":

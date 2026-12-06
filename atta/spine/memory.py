@@ -28,7 +28,8 @@ folding the job's preventions changes nothing (the job already is a case of each
 those paths) it answers `already` and writes nothing. There is no `.harvested` file any more: a
 tracked list of job ids would conflict between parallel jobs, while the lesson files themselves
 are the record (and a job that comes back from `build` with new preventions is harvested again).
-`relevant(paths)` picks lessons for a prompt within BUDGET_CHARS (G12).
+`relevant(paths, text=)` picks lessons for a prompt within BUDGET_CHARS (G12): only those that
+match by path (or by issue-title words), never filler by `Veces` (J4).
 
 Ratchet (K1, F3.x T3): `ratchet(open_issue)` calls `open_issue(lesson)` once for every lesson that is
 mechanizable (`ast-grep` or `test`), seen in RATCHET_TIMES or more jobs and still without an issue,
@@ -771,9 +772,12 @@ class Lessons:
         return opened
 
     def relevant(self, paths: list[str], limit: int = 5,
-                 budget: int = BUDGET_CHARS) -> list[Lesson]:
-        """Lessons for a prompt: those whose case paths share a directory or glob with `paths`
-        (most Veces first), then the rest by Veces; at most `limit`, render() ≤ `budget`."""
+                 budget: int = BUDGET_CHARS, text: str = "") -> list[Lesson]:
+        """Lessons for a prompt: ONLY those whose case paths share a directory or glob with
+        `paths` and, when `text` is given (an issue title), those whose rule shares at least two
+        of its words (one when `text` has a single word). No filler (J4, S9): a lesson that
+        matches neither never enters, however many Veces it has. Path matches first, most Veces
+        first; at most `limit`, render() ≤ `budget`."""
         lessons = self.load()
 
         def key(item):
@@ -783,9 +787,13 @@ class Lessons:
         ranked = sorted(enumerate(lessons), key=key)
         related = [l for _, l in ranked
                    if any(_related(p, q) for _, ps in l.cases for p in ps for q in paths)]
-        ordered = related + [l for _, l in ranked if l not in related]
+        words = set(tokens(text))
+        if words:
+            need = min(2, len(words))
+            related += [l for _, l in ranked if l not in related
+                        and len(words & set(tokens(l.rule))) >= need]
         chosen: list[Lesson] = []
-        for l in ordered:
+        for l in related:
             if len(chosen) >= limit:
                 break
             if len(render(chosen + [l])) <= budget:

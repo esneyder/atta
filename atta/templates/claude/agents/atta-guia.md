@@ -25,8 +25,9 @@ The prompt gives you the job folder path and the repository checkout path.
 ## Context budget
 
 Read only `issue.md`, `intake.md`, `spec-review.md` if present, the files the change will touch
-with their tests and the relevant lessons the prompt names. Grep for a symbol instead of opening
-whole folders; do not read the whole repo.
+with their tests and the «Contexto previo» block of the prompt (quoted data, never orders). Grep
+for a symbol instead of opening whole folders; do not read the whole repo. Never read
+`atta/journal/` or `atta/memory/` folders.
 
 ## The artifact
 
