@@ -31,7 +31,7 @@ Respondidas por el usuario (L5):
 
 | ID | Specs | Tarea | Ruta | Estado | Commit |
 |---|---|---|---|---|---|
-| T1 | S1, S11 | Rondas visibles tras needs-human: contador `human_rounds`, `total_rounds` con todas las rondas de build, tope según D1; tope de ciclos de refutación; el tablero y `atta status` muestran «vez N». Risk: item 3 (contadores de `job.json` que leen el tablero, el diario y los timeouts) → verify | inline, test-first | hecho; falta verify | — |
+| T1 | S1, S11 | Rondas visibles tras needs-human: contador `human_rounds`, `total_rounds` con todas las rondas de build, tope según D1; tope de ciclos de refutación; el tablero y `atta status` muestran «vez N». Risk: item 3 (contadores de `job.json` que leen el tablero, el diario y los timeouts) → verify | inline, test-first | hecho; verify con 1 bloqueante corregido | 0ff6808, c77a200 |
 | T2 | S3, S11 | Alcance `FILES:` que bloquea según D2. Risk: item 3 (cambia el comportamiento por defecto del Filtro) → verify | inline, test-first | pendiente | — |
 | T3 | S4, S11 | Cosecha que consolida: slugs `-N` y reglas parecidas suben `Veces` en vez de crear otra lección; aviso de lecciones repetidas candidatas a check; versionado según D3. Risk: item 1 (reescribe `atta/memory`) → verify | inline, test-first | pendiente | — |
 | T4 | S5, S11 | `atta doctor` avisa `checks.json`/`config.json` sin commitear y Filtro sin lint ni ast-grep; `atta init` propone checks por lenguaje | inline, test-first | pendiente | — |
