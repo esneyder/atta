@@ -7,7 +7,7 @@ from unittest import mock
 import support  # noqa
 from flow_support import git, write
 from test_overlap import RealFlowTest, LOW, HIGH
-from atta.spine import next as nxt, flow, config
+from atta.spine import machine, next as nxt, flow, config
 from atta.spine.lock import git_lock
 
 
@@ -148,6 +148,50 @@ class FreshBaseTest(RealFlowTest):
                 self.set_job(LOW, stage=st, total_rounds=0)
                 self.assertEqual(self.next(HIGH)[1]["action"], "wait")
 
+
+    def stale_then_back_to_build(self):
+        """Escalate LOW for a stale base, then the human returns it to build (a human round)."""
+        self.commit_in_wt_of(LOW)
+        self.push_to_develop("otro.py", "x = 1\n")
+        self.assertIn(["atta", "advance", LOW, "needs-human"], self.next(LOW)[1]["then"])
+        machine.advance(self.store, LOW, "needs-human")
+        machine.advance(self.store, LOW, "build")
+        self.assertGreaterEqual(self.job(LOW)["total_rounds"], 1)
+
+    def test_return_to_build_with_the_branch_still_stale_escalates_again(self):
+        self.stale_then_back_to_build()
+        head = git(self.wt_of(LOW), "rev-parse", "HEAD")
+        code, action, err = self.next(LOW)
+        self.assertEqual(action["argv"][:2], ["atta", "label"])
+        self.assertIn(["atta", "advance", LOW, "needs-human"], action["then"])
+        self.assertIn("no se pudo poner al día", err)
+        self.assertEqual(git(self.wt_of(LOW), "rev-parse", "HEAD"), head)
+        self.assertNotIn("base_synced_at", self.job(LOW))
+        self.assertNotIn("pending_agent", self.job(LOW))
+
+    def test_return_to_build_after_the_human_fixed_the_branch_syncs_and_builds(self):
+        self.stale_then_back_to_build()
+        git(self.wt_of(LOW), "fetch", "-q", "origin")
+        git(self.wt_of(LOW), "merge", "-q", "--no-edit", "origin/develop")
+        code, action, err = self.next(LOW)
+        self.assertEqual((action["action"], action["agent"]), ("spawn", "atta-cortadora"))
+        self.assertTrue(self.job(LOW)["base_synced_at"])
+
+    def test_return_to_build_with_a_new_upstream_commit_fast_forwards(self):
+        self.stale_then_back_to_build()
+        git(self.wt_of(LOW), "reset", "-q", "--hard", "HEAD~1")  # the human dropped the stray commit
+        self.push_to_develop("tercero.py", "w = 4\n")
+        code, action, err = self.next(LOW)
+        self.assertEqual((action["action"], action["agent"]), ("spawn", "atta-cortadora"))
+        self.assertEqual(git(self.wt_of(LOW), "rev-parse", "HEAD"), self.origin_sha("develop"))
+
+    def test_a_later_round_without_a_stale_note_still_does_not_sync(self):
+        self.set_job(LOW, total_rounds=1)
+        self.push_to_develop("cuarto.py", "v = 5\n")
+        head = git(self.wt_of(LOW), "rev-parse", "HEAD")
+        self.next(LOW)
+        self.assertEqual(git(self.wt_of(LOW), "rev-parse", "HEAD"), head)
+        self.assertNotIn("base_synced_at", self.job(LOW))
 
 del RealFlowTest
 if __name__ == "__main__":

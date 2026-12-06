@@ -1787,9 +1787,16 @@ def _fresh_base(jobs, job: dict, root, cfg: dict) -> dict | None:
     works; it runs once per job (`base_synced_at`), only for a job that has not started building
     and has a real git worktree. None: nothing to do or done. A fetch that cannot run is a `wait`
     (retried next pass, nothing recorded); a branch that cannot fast-forward goes to needs-human
-    with a note, never a build on a stale base in silence."""
+    with a note, never a build on a stale base in silence. A job that went to needs-human for a
+    stale base (`base-stale.md`, no `base_synced_at`) is checked again when the human returns it
+    to build, even though that return counts as a round (N1): a fixed branch syncs and builds, a
+    branch still behind escalates again."""
     from . import flow  # lazy: flow imports this module
-    if job["stage"] != "build" or job.get(BASE_SYNCED) or overlap.started({**job, overlap.CLAIM: None}):
+    if job["stage"] != "build" or job.get(BASE_SYNCED):
+        return None
+    stale_before = (jobs.job_dir(job["id"]) / BASE_STALE_FILE).is_file()
+    if overlap.started({**job, overlap.CLAIM: None} if not stale_before
+                       else {"pending_agent": job.get("pending_agent")}):
         return None
     wt = _worktree(job, Path(root))
     if wt is None or not (wt / ".git").exists():
