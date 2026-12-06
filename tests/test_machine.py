@@ -63,6 +63,24 @@ class TableTests(unittest.TestCase):
 
 
 class AdvanceTests(MachineTestBase):
+    def test_handoff_retake_counts_nothing(self):
+        self.walk("spec", "build", "gate", "review", "approve", "needs-human")
+        job = self.go("awaiting-merge")
+        self.assertEqual((job["total_rounds"], job.get("human_rounds", 0)), (0, 0))
+        self.assertNotIn("escalated_from", job)
+
+    def test_human_rounds_first_leave_the_automatic_cap_whole(self):
+        self.walk("spec", "build", "needs-human", "build", "needs-human", "build", "gate")
+        job = self.walk("build", "gate", "build", "gate")
+        self.assertEqual((job["total_rounds"], job["human_rounds"], job["gate_rounds"]), (4, 2, 2))
+        self.assertRefused("build", "Tope global alcanzado en 12-exportar-csv: 2 de 2 rondas. "
+                           "Desde gate solo se puede ir a needs-human.")
+
+    def test_escalated_from_names_the_stage_and_leaves_on_reject(self):
+        job = self.walk("spec", "build", "gate", "review", "needs-human")
+        self.assertEqual(job["escalated_from"], "review")
+        self.assertNotIn("escalated_from", self.go("rejected"))
+
     def test_legal_path_to_merged(self):
         job = self.walk("spec", "spec-review", "build", "gate", "review", "approve",
                         "merging", "merged")
@@ -98,6 +116,42 @@ class AdvanceTests(MachineTestBase):
         job = self.go("spec", model="m", cost_usd=c)
         self.assertIsNone(job["cost_usd"])
         self.assertIsNone(events.read_events(self.dir)[0]["cost_usd"])
+
+    def test_stage_agent_costs_go_to_the_closing_event(self):
+        self.walk("spec", "build")
+        machine.add_cost(self.store, self.jid, 0.25)
+        machine.add_cost(self.store, self.jid, 0.5)
+        job = self.go("gate")
+        evs = events.read_events(self.dir)
+        self.assertEqual(evs[-1]["cost_usd"], 0.75)
+        self.assertEqual(job["cost_usd"], 0.75)
+        self.assertNotIn("stage_cost_usd", job)
+        self.go("review")
+        self.assertNotIn("cost_usd", events.read_events(self.dir)[-1])
+        self.assertEqual(self.store.load(self.jid)["cost_usd"], 0.75)
+
+    def test_explicit_cost_wins_and_is_not_double_counted(self):
+        self.walk("spec", "build")
+        machine.add_cost(self.store, self.jid, 0.25)
+        job = self.go("gate", cost_usd=0.5)
+        self.assertEqual(events.read_events(self.dir)[-1]["cost_usd"], 0.5)
+        self.assertEqual(job["cost_usd"], 0.75)
+
+    def test_invalid_stage_cost_stays_null(self):
+        self.walk("spec", "build")
+        for bad in (None, 0, -1, float("nan"), True, "1"):
+            machine.add_cost(self.store, self.jid, bad)
+        self.go("gate")
+        self.assertNotIn("cost_usd", events.read_events(self.dir)[-1])
+        self.assertIsNone(self.store.load(self.jid)["cost_usd"])
+
+    def test_job_without_stage_cost_field_still_advances(self):
+        self.walk("spec", "build")
+        job = self.store.load(self.jid)
+        job.pop("stage_cost_usd", None)
+        self.store.save(job)
+        self.go("gate")
+        self.assertNotIn("cost_usd", events.read_events(self.dir)[-1])
 
     def test_illegal_transition_refused_without_changes(self):
         self.go("spec")
@@ -146,14 +200,52 @@ class AdvanceTests(MachineTestBase):
 
     def test_human_feedback_never_resets_total_rounds(self):
         self.walk("spec", "build", "gate", "build", "gate", "build", "gate", "needs-human")
-        job = self.go("build")  # human feedback: back to build
-        self.assertEqual(job["total_rounds"], 2)
+        job = self.go("build")  # human feedback: back to build, a visible round (S1)
+        self.assertEqual((job["total_rounds"], job["human_rounds"]), (3, 1))
         job = self.go("gate")
         self.assertRefused(
             "build",
             "Tope global alcanzado en 12-exportar-csv: 2 de 2 rondas. "
             "Desde gate solo se puede ir a needs-human.")
-        self.assertEqual(self.store.load(self.jid)["total_rounds"], 2)
+        self.assertEqual(self.store.load(self.jid)["total_rounds"], 3)
+
+    def test_human_round_counts_but_never_hits_the_cap(self):
+        # S1/D1: every answer from needs-human opens a counted round; the person can always
+        # send another one, the cap only binds automatic rework.
+        self.walk("spec", "build", "gate", "review", "build", "gate", "review", "build",
+                  "gate", "review", "needs-human")
+        for n in (1, 2, 3):
+            job = self.walk("build", "gate", "review", "needs-human")
+            self.assertEqual((job["total_rounds"], job["human_rounds"], job["review_rounds"]),
+                             (2 + n, n, 2))
+        self.assertEqual(machine.auto_rounds(job), 2)
+
+    def test_escalation_before_any_build_opens_no_round(self):
+        self.walk("spec", "spec-review", "spec", "spec-review", "spec", "spec-review",
+                  "needs-human")
+        job = self.go("build")
+        self.assertEqual((job["total_rounds"], job.get("human_rounds", 0)), (0, 0))
+
+    def test_escalated_from_is_kept_only_while_waiting(self):
+        job = self.walk("spec", "build", "needs-human")
+        self.assertEqual(job["escalated_from"], "build")
+        job = self.go("build")
+        self.assertNotIn("escalated_from", job)
+        self.assertEqual((job["total_rounds"], job["human_rounds"]), (1, 1))
+
+    def test_config_retry_into_gate_is_not_a_human_round(self):
+        job = self.walk("spec", "build", "gate", "needs-human")
+        job["gate_failure"] = {"kind": "config"}
+        self.store.save(job)
+        job = self.go("gate")
+        self.assertEqual((job["total_rounds"], job.get("human_rounds", 0)), (0, 0))
+
+    def test_older_waiting_job_without_escalated_from_still_counts(self):
+        job = self.walk("spec", "build", "needs-human")
+        del job["escalated_from"]
+        self.store.save(job)
+        job = self.go("build")
+        self.assertEqual((job["total_rounds"], job["human_rounds"]), (1, 1))
 
     def test_cap_is_frozen_in_job_from_config(self):
         self.assertEqual(self.store.load(self.jid)["max_total_rounds"], 2)

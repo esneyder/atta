@@ -22,7 +22,8 @@ from atta.spine.timeutil import from_iso, to_iso
 HAS_GIT = shutil.which("git") is not None
 FAKEGH = Path(__file__).resolve().parent / "fakegh" / "fakegh.py"
 LABELS = ["atta", "atta:needs-info", "atta:needs-human", "atta:needs-review", "atta:ratchet"]
-CHECKS = {"checks": [{"name": "tests", "run": "python -m unittest"}], "timeout_s": 900}
+CHECKS = {"checks": [{"name": "lint", "run": "ruff check ."},
+                     {"name": "tests", "run": "python -m unittest"}], "timeout_s": 900}
 PIP = "24.0"
 CLAUDE = "2.1.0 (Claude Code)"
 
@@ -59,6 +60,9 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
             self.assertEqual(initcmd.run(self.root, no_github=True,
                                          templates_dir=project.TEMPLATES_DIR), 0)
         self.write_checks(CHECKS)
+        workflow = self.root / ".github" / "workflows" / "ci.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("name: ci\n", encoding="utf-8")  # S8: a project that has CI
         self.set_matrix(True)  # a project that already took a side on the F4 routing matrix
         git("add", "-A", cwd=self.root)
         git("commit", "-q", "-m", "atta init", cwd=self.root)
@@ -68,7 +72,7 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
         self.set_gh({"user": "operador", "repo": {"name": "proj"}, "repo_labels": list(LABELS)})
         self.which = {"atta": str(self.bin / "atta"), "atta-board": str(self.bin / "atta-board")}
         # What the Filtro's preflight finds on the PATH for the first command of a check (T6).
-        self.commands = {"python": str(self.bin / "python")}
+        self.commands = {"python": str(self.bin / "python"), "ruff": str(self.bin / "ruff")}
         self.claude = CLAUDE
 
     def set_matrix(self, value):
@@ -125,7 +129,7 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
             f"✓ Python {py}",
             f"✓ proyecto: {self.root} (repo git)",
             "✓ atta/config.json es válido",
-            "✓ atta/checks.json tiene 1 check",
+            "✓ atta/checks.json tiene 2 checks",
             f"✓ remoto origin: {self.origin}",
             "✓ origin/develop existe: ahí integra Atta",
             "✓ el checkout principal (develop) está al día con origin/develop",
@@ -184,6 +188,256 @@ class HealthyTest(DoctorBase):
         self.assertEqual(self.gh_calls(), [])
         self.assertEqual(lines[-3:], ["Resumen: 16 bien, 1 aviso, 0 fallas.",
                                       "Listo para correr /atta; revisa los avisos.", "— Atta"])
+
+
+class FiltroConfigTest(DoctorBase):
+    """S5: uncommitted checks.json / config.json, and a Filtro without lint or ast-grep rules."""
+
+    CHECKS_WARNING = ("⚠ atta/checks.json tiene cambios sin commitear: los jobs corren los "
+                      "checks de origin/develop, no los tuyos.")
+    CONFIG_WARNING = ("⚠ atta/config.json tiene cambios sin commitear: los jobs corren la "
+                      "configuración de origin/develop, no la tuya.")
+    COMMIT_HINT = ("Commitéalo en develop (o descarta el cambio) para que todos los jobs usen "
+                   "los mismos checks.")
+    LINT_WARNING = "⚠ El Filtro solo corre tests: no hay lint ni reglas ast-grep."
+    LINT_HINT = ("Agrega un check de lint en atta/checks.json (por ejemplo, ruff check .) o "
+                 "reglas ast-grep en sgconfig.yml (ruleDirs).")
+
+    def assert_line(self, out, line, hint=None):
+        lines = out.splitlines()
+        self.assertIn(line, lines, out)
+        if hint is not None:
+            self.assertEqual(lines[lines.index(line) + 1], f"    → {hint}", out)
+
+    def edit_checks(self, extra=None):
+        data = json.loads(json.dumps(CHECKS))
+        data["timeout_s"] = 901
+        if extra:
+            data["checks"].append(extra)
+        self.write_checks(data)
+
+    def test_modified_checks_json_warns_and_exit_stays_0(self):
+        self.edit_checks()
+        before = tree(self.root)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assert_line(out, self.CHECKS_WARNING, self.COMMIT_HINT)
+        self.assertNotIn("atta/config.json tiene cambios", out)
+        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out.splitlines())
+        self.assertEqual(tree(self.root), before)
+
+    def test_modified_config_json_warns_with_the_configured_branch(self):
+        path = self.root / "atta" / "config.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["integration_branch"] = "trunk"
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        _, out = self.run_doctor()
+        self.assert_line(out, "⚠ atta/config.json tiene cambios sin commitear: los jobs corren "
+                              "la configuración de origin/trunk, no la tuya.",
+                         "Commitéalo en trunk (o descarta el cambio) para que todos los jobs "
+                         "usen los mismos checks.")
+
+    def test_untracked_checks_json_warns(self):
+        git("rm", "-q", "--cached", "atta/checks.json", cwd=self.root)
+        git("commit", "-q", "-m", "untrack", cwd=self.root)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assert_line(out, self.CHECKS_WARNING, self.COMMIT_HINT)
+
+    def test_both_files_warn_checks_first(self):
+        self.edit_checks()
+        path = self.root / "atta" / "config.json"
+        path.write_text(path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        _, out = self.run_doctor()
+        lines = out.splitlines()
+        self.assertLess(lines.index(self.CHECKS_WARNING), lines.index(self.CONFIG_WARNING))
+
+    def test_committed_files_and_other_dirty_files_are_silent(self):
+        (self.root / "notas.txt").write_text("x\n", encoding="utf-8")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("sin commitear", out)
+
+    def test_no_lint_check_and_no_rules_warns(self):
+        self.write_checks({"checks": [{"name": "tests", "run": "python -m unittest"}],
+                           "timeout_s": 900})
+        git("commit", "-q", "-am", "sin lint", cwd=self.root)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assert_line(out, self.LINT_WARNING, self.LINT_HINT)
+        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out.splitlines())
+
+    def test_lint_by_name_or_by_command_is_silent(self):
+        for check in ({"name": "lint", "run": "python -m unittest"},
+                      {"name": "style", "run": "python -m flake8 ."},
+                      {"name": "tests", "run": "python -m pylint src"},
+                      {"name": "Ruff", "run": "python x.py"}):
+            with self.subTest(check=check):
+                self.write_checks({"checks": [check], "timeout_s": 900})
+                _, out = self.run_doctor()
+                self.assertNotIn("El Filtro solo corre tests", out)
+
+    def test_ast_grep_rules_are_silent(self):
+        self.write_checks({"checks": [{"name": "tests", "run": "python -m unittest"}],
+                           "timeout_s": 900})
+        (self.root / "sgconfig.yml").write_text("ruleDirs:\n  - rules\n", encoding="utf-8")
+        (self.root / "rules").mkdir()
+        (self.root / "rules" / "no-print.yml").write_text("id: no-print\n", encoding="utf-8")
+        self.which["ast-grep"] = str(self.bin / "ast-grep")
+        _, out = self.run_doctor()
+        self.assertNotIn("El Filtro solo corre tests", out)
+
+    def test_sgconfig_without_rule_files_still_warns(self):
+        self.write_checks({"checks": [{"name": "tests", "run": "python -m unittest"}],
+                           "timeout_s": 900})
+        (self.root / "sgconfig.yml").write_text("ruleDirs:\n  - rules\n", encoding="utf-8")
+        self.which["ast-grep"] = str(self.bin / "ast-grep")
+        _, out = self.run_doctor()
+        self.assertIn(self.LINT_WARNING, out.splitlines())
+
+    def test_no_checks_adds_only_the_existing_failure(self):
+        self.write_checks({"checks": [], "timeout_s": 900})
+        code, out = self.run_doctor()
+        self.assertEqual(code, 1, out)
+        self.assertIn("✗ atta/checks.json no tiene checks: el Filtro siempre falla", out)
+        self.assertNotIn("El Filtro solo corre tests", out)
+
+    def test_missing_command_check_still_behaves_the_same(self):
+        self.commands.pop("ruff")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertIn("⚠ No se encontró el comando «ruff» en el PATH de este equipo "
+                      "(check «lint»): el Filtro no va a correr (needs-human)", out)
+
+    def test_not_a_git_repo_skips_the_uncommitted_check(self):
+        shutil.rmtree(self.root / ".git")
+        self.edit_checks()
+        code, out = self.run_doctor()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"✗ {self.root} no es un repo git", out)
+        self.assertNotIn("sin commitear", out)
+
+
+class CIAuditTest(DoctorBase):
+    """S8 / D4: ⚠ when there is no CI workflow; ⚠ for commits on origin/<integration> that no Atta
+    job made. Neither changes the exit code."""
+
+    NO_CI = "⚠ No hay CI: la calidad depende solo del Filtro local."
+    NO_CI_HINT = "    → Genera uno con atta init --ci."
+    AUDIT_HINT = ("    → Pasa los cambios por un issue con la etiqueta atta para que la colonia "
+                  "los revise.")
+
+    def remove_workflow(self):
+        os.remove(self.root / ".github" / "workflows" / "ci.yml")
+
+    def commit_on_develop(self, subject, *, merge_branch=None):
+        """A first-parent commit on develop (a merge of `merge_branch` when given), then push."""
+        if merge_branch:
+            git("checkout", "-q", "-b", merge_branch, cwd=self.root)
+            (self.root / f"{merge_branch.replace('/', '_')}.txt").write_text("x", encoding="utf-8")
+            git("add", "-A", cwd=self.root)
+            git("commit", "-q", "-m", "trabajo del job", cwd=self.root)
+            git("checkout", "-q", "develop", cwd=self.root)
+            git("merge", "-q", "--no-ff", merge_branch, "-m", subject, cwd=self.root)
+        else:
+            git("commit", "-q", "--allow-empty", "-m", subject, cwd=self.root)
+        git("push", "-q", "origin", "HEAD:develop", cwd=self.root)
+
+    def sha7(self):
+        return self.base_sha()[:7]
+
+    def test_missing_workflow_is_a_warning_with_the_init_hint_and_exit_0(self):
+        self.remove_workflow()
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        lines = out.splitlines()
+        at = lines.index(self.NO_CI)
+        self.assertEqual(lines[at + 1], self.NO_CI_HINT)
+        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", lines)
+
+    def test_yaml_extension_counts_and_a_workflow_silences_the_warning(self):
+        os.rename(self.root / ".github" / "workflows" / "ci.yml",
+                  self.root / ".github" / "workflows" / "build.yaml")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn(self.NO_CI, out.splitlines())
+
+    def test_a_workflows_folder_without_yaml_still_warns(self):
+        self.remove_workflow()
+        (self.root / ".github" / "workflows" / "README.md").write_text("x", encoding="utf-8")
+        _, out = self.run_doctor()
+        self.assertIn(self.NO_CI, out.splitlines())
+
+    def test_manual_commit_on_develop_is_audited(self):
+        self.commit_on_develop("Merge pull request #1 from dueno/atta/1", merge_branch="atta/1")
+        self.commit_on_develop("arreglo a mano")
+        self.commit_on_develop("otro arreglo")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        lines = out.splitlines()
+        want = (f"⚠ 2 commits en develop no vienen de un job de Atta (el último: "
+                f"{self.sha7()} otro arreglo).")
+        self.assertIn(want, lines)
+        self.assertEqual(lines[lines.index(want) + 1], self.AUDIT_HINT)
+
+    def test_a_single_manual_commit_uses_the_singular(self):
+        self.commit_on_develop("arreglo a mano")
+        _, out = self.run_doctor()
+        self.assertIn(f"⚠ 1 commit en develop no viene de un job de Atta (el último: "
+                      f"{self.sha7()} arreglo a mano).", out.splitlines())
+
+    def test_only_atta_merges_and_the_root_commit_are_silent(self):
+        self.commit_on_develop("Merge pull request #1 from dueno/atta/1", merge_branch="atta/1")
+        self.commit_on_develop("Merge pull request #2 from dueno/atta/2", merge_branch="atta/2")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines()[:len(self.healthy_lines())][1:3],
+                         self.healthy_lines()[1:3])
+        self.assertNotIn("no vienen de un job de Atta", out)
+        self.assertNotIn("no viene de un job de Atta", out)
+        self.assertIn("Resumen: 20 bien, 0 avisos, 0 fallas.", out.splitlines())
+
+    def test_lookalike_branches_are_not_atta_jobs(self):
+        self.commit_on_develop("Merge pull request #9 from me/not-atta/x",
+                               merge_branch="not-atta/x")
+        self.commit_on_develop("Merge pull request #10 from me/regatta/x",
+                               merge_branch="regatta/x")
+        self.commit_on_develop("Merge pull request #54 from esneyder/atta/54-x",
+                               merge_branch="atta/54-x")
+        _, out = self.run_doctor()
+        self.assertIn("⚠ 2 commits en develop no vienen de un job de Atta", out)
+
+    def test_local_merge_form_is_anchored_too(self):
+        self.commit_on_develop("Merge branch 'not-atta/x'", merge_branch="not-atta/x")
+        self.commit_on_develop("Merge branch 'atta/5-x'", merge_branch="atta/5-x")
+        _, out = self.run_doctor()
+        self.assertIn("⚠ 1 commit en develop no viene de un job de Atta", out)
+
+    def test_uses_the_configured_branch_prefix(self):
+        path = self.root / "atta" / "config.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["branch_prefix"] = "fabrica/"
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        git("commit", "-q", "-am", "prefijo", cwd=self.root)
+        git("push", "-q", "origin", "HEAD:develop", cwd=self.root)
+        self.commit_on_develop("Merge pull request #1 from dueno/fabrica/1",
+                               merge_branch="fabrica/1")
+        _, out = self.run_doctor()
+        self.assertIn(f"⚠ 1 commit en develop no viene de un job de Atta (el último: "
+                      f"{git('rev-parse', '--short', 'origin/develop~1', cwd=self.root).stdout.strip()} "
+                      "prefijo).", out.splitlines())
+
+    def test_only_the_last_50_first_parent_commits_are_audited(self):
+        self.commit_on_develop("viejo a mano")
+        for i in range(50):
+            self.commit_on_develop(f"Merge pull request #{i} from dueno/atta/{i}")
+        _, out = self.run_doctor()
+        self.assertNotIn("no viene de un job de Atta", out)
+
+    def test_silent_without_origin_branch(self):
+        git("update-ref", "-d", "refs/remotes/origin/develop", cwd=self.root)
+        _, out = self.run_doctor(no_github=True)
+        self.assertNotIn("de un job de Atta", out)
 
 
 class StalledJobsTest(DoctorBase):
@@ -260,6 +514,81 @@ class StalledJobsTest(DoctorBase):
         self.assertEqual(sum("sin avance" in line for line in out.splitlines()), 1)
         self.assertIn("14-en-otro-lado", out)
         self.assertNotIn("12-agregar-csv", out)
+
+
+class LessonsHealthTest(DoctorBase):
+    """S4: doctor warns about near-duplicate lessons and lessons that should become checks."""
+
+    def put(self, lessons):
+        from atta.spine import memory
+        d = self.root / "atta" / "memory"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "lessons.md").write_text(memory.serialize(lessons), encoding="utf-8")
+
+    def lesson(self, slug, rule, times=1):
+        from atta.spine import memory
+        return memory.Lesson(slug, rule, [("1-a", [])], times, "2025-03-04")
+
+    def warnings(self, out):
+        return [l for l in out.splitlines() if l.startswith("⚠")]
+
+    def test_silent_without_lessons_or_with_distinct_ones(self):
+        code, out = self.run_doctor()
+        self.assertEqual(self.warnings(out), [])
+        self.put([self.lesson("a", "alpha beta gamma delta"),
+                  self.lesson("b", "otra regla bien distinta de la anterior", 2)])
+        code, out = self.run_doctor()
+        self.assertEqual((code, self.warnings(out)), (0, []))
+        self.assertIn("Resumen: 20 bien, 0 avisos, 0 fallas.", out)
+
+    def test_near_duplicates_are_counted_and_exit_stays_0(self):
+        self.put([self.lesson("a", "alpha beta gamma delta"),
+                  self.lesson("b", "alpha beta gamma epsilon"),
+                  self.lesson("c", "uno dos tres cuatro cinco seis siete"),
+                  self.lesson("c-2", "uno dos tres cuatro cinco seis ocho"),
+                  self.lesson("c-3", "uno dos tres cuatro cinco seis nueve"),
+                  self.lesson("z", "otra regla bien distinta de la anterior")])
+        before = tree(self.root)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.warnings(out), [
+            "⚠ Hay 3 lecciones casi repetidas en atta/memory/lessons.md: la cosecha ya las "
+            "agrupa; revisa y une las viejas."])
+        self.assertEqual(tree(self.root), before)
+
+    def test_one_near_duplicate_uses_the_singular(self):
+        self.put([self.lesson("a", "alpha beta gamma delta"),
+                  self.lesson("b", "alpha beta gamma epsilon")])
+        code, out = self.run_doctor()
+        self.assertEqual(self.warnings(out), [
+            "⚠ Hay 1 lección casi repetida en atta/memory/lessons.md: la cosecha ya la "
+            "agrupa; revísala y únela con la vieja."])
+
+    def test_lessons_seen_three_times_are_candidates_to_become_a_check(self):
+        self.put([self.lesson("a", "alpha beta gamma delta", 3),
+                  self.lesson("b", "uno dos tres cuatro cinco seis", 5),
+                  self.lesson("c", "otra regla bien distinta de la anterior", 2)])
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.warnings(out), [
+            "⚠ 2 lecciones se repitieron 3 veces o más: conviértelas en un check o una regla "
+            "ast-grep (atta/checks.json)."])
+
+    def test_a_single_repeated_lesson_uses_the_singular(self):
+        self.put([self.lesson("a", "alpha beta gamma delta", 3)])
+        code, out = self.run_doctor()
+        self.assertEqual(self.warnings(out), [
+            "⚠ 1 lección se repitió 3 veces o más: conviértela en un check o una regla "
+            "ast-grep (atta/checks.json)."])
+
+    def test_damaged_lessons_md_is_a_warning_not_a_crash(self):
+        d = self.root / "atta" / "memory"
+        d.mkdir(parents=True)
+        (d / "lessons.md").write_text("## x\nbasura\n", encoding="utf-8")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        [w] = self.warnings(out)
+        self.assertIn("lessons.md está dañado", w)
 
 
 class FailureTest(DoctorBase):
@@ -386,12 +715,47 @@ class FailureTest(DoctorBase):
 
     def test_config_without_routing_matrix_warns_and_writes_nothing(self):
         self.set_matrix(None)
+        git("commit", "-q", "-am", "matrix", cwd=self.root)
         before = tree(self.root)
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         self.assert_line(out, self.MATRIX_WARNING, self.MATRIX_HINT)
         self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out)
         self.assertEqual(tree(self.root), before)
+
+    SCOPE_WARNING = ("⚠ El alcance FILES: solo avisa: los cambios fuera del spec llegan al "
+                     "merge.")
+    SCOPE_HINT = "Actívalo con atta settings set scope.enforce true."
+
+    def set_scope_enforce(self, value):
+        path = self.root / "atta" / "config.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["scope"] = {"enforce": value}
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def test_scope_enforce_false_is_a_warning_with_the_settings_command(self):
+        self.set_scope_enforce(False)
+        git("commit", "-q", "-am", "scope", cwd=self.root)
+        before = tree(self.root)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assert_line(out, self.SCOPE_WARNING, self.SCOPE_HINT)
+        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out)
+        self.assertEqual(tree(self.root), before)
+
+    def test_scope_enforce_true_adds_no_line(self):
+        self.set_scope_enforce(True)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("El alcance FILES:", out)
+
+    def test_invalid_config_emits_no_scope_warning(self):
+        (self.root / "atta" / "config.json").write_text(
+            json.dumps({"scope": {"enforce": "no"}}), encoding="utf-8")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 1, out)
+        self.assertIn("scope.enforce debe ser true o false.", out)
+        self.assertNotIn("El alcance FILES:", out)
 
     def test_routing_matrix_true_or_false_is_silent(self):
         for value in (True, False):
@@ -521,8 +885,10 @@ class FailureTest(DoctorBase):
 
     # F4.x T6 (S8): the Filtro now stops as a config failure when a check's command is missing.
     def test_check_command_missing_from_path_is_a_warning(self):
-        self.write_checks({"checks": [{"name": "tests", "run": "pytest -q"}],
+        self.write_checks({"checks": [{"name": "lint", "run": "ruff check ."},
+                                      {"name": "tests", "run": "pytest -q"}],
                            "timeout_s": 900})
+        git("commit", "-q", "-am", "checks", cwd=self.root)
         before = tree(self.root)
         code, out = self.run_doctor(no_github=True)
         self.assertEqual(code, 0, out)

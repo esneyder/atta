@@ -56,14 +56,15 @@ AGENTS = {
         "tiers": ("T1",),
         "tokens": ("DECISION: ACCEPT|REJECT|NEEDS-INFO", "RISK: low|medium|high",
                    "SURFACES: none|ui|security|ui,security", "BLOCKED-BY:", "MIGRATION:",
-                   "<<<ATTA-ARTIFACT", "ATTA-ARTIFACT>>>", "## Scope", "## Questions"),
+                   "<<<ATTA-ARTIFACT", "ATTA-ARTIFACT>>>", "## Scope", "## Questions",
+                   "Numeric or timing computations are at least `RISK: medium`"),
     },
     "atta-guia": {
         "tools": READ | {"Write"},
         "tiers": ("T2",),
         "tokens": ("STATUS: READY", "## Goal", "## Acceptance criteria", "## Files", "FILES:",
                    "## Failure paths", "## Out of scope", "verbatim",
-                   "The `FILES:` line is mandatory"),
+                   "The `FILES:` line is mandatory", "appears in the README"),
         "artifact": ("Summary", "Goal", "Acceptance criteria", "Files", "Failure paths",
                      "Out of scope"),
     },
@@ -80,13 +81,18 @@ AGENTS = {
                    "## Blocked", "build.md", "checks.md", "review-*.md", "feedback-*.md",
                    "is not evidence", "verbatim", "«ninguno»", "red → green",
                    "ONLY with the Write tool", "heredoc, `>`, `tee`, `cp`, python",
-                   "do not reply `STATUS: DONE`"),
+                   "do not reply `STATUS: DONE`",
+                   "write `STATUS: BLOCKED` naming the file and why",
+                   "README and help text in the same commit"),
         "artifact": ("Summary", "Changes", "Tests", "Acceptance", "Risks", "Blocked"),
     },
     "atta-jardinera-code": {
         "tools": READ | {"Bash", "Write"},
         "tiers": ("T1", "T2", "T3"),
-        "tokens": REVIEW_TOKENS + ("review-code.md", "reliability", "readability"),
+        "tokens": REVIEW_TOKENS + ("review-code.md", "reliability", "readability",
+                                   "skips with a clear reason when it is absent",
+                                   "private `_name` imported across modules",
+                                   "if/elif dispatch that duplicates a parser or registry"),
     },
     "atta-jardinera-resilience": {
         "tools": READ | {"Bash", "Write"},
@@ -148,6 +154,10 @@ FORBIDDEN_TOOLS = {
 for _name in AGENTS:
     if _name.startswith("atta-jardinera-"):
         FORBIDDEN_TOOLS[_name] = ("Edit",)
+
+FORBIDDEN_PHRASES = {
+    "atta-cortadora": ("touch it and explain why",),
+}
 
 URL = re.compile(r"\b(?:https?|ftp)://|\bwww\.", re.IGNORECASE)
 FOREIGN = re.compile(r"\b(?:kernia|gentle(?:-ai)?|engram|opencode|openspec|kamal|"
@@ -271,6 +281,9 @@ def check_agent(path: Path, tiers: tuple[str, ...], problems: list[str]) -> None
     for token in COMMON_TOKENS + rule["tokens"]:
         if token not in body:
             problems.append(f"{label}: el prompt no contiene «{token}».")
+    for phrase in FORBIDDEN_PHRASES.get(name, ()):
+        if phrase in body:
+            problems.append(f"{label}: el prompt no debe contener «{phrase}».")
     expected = rule.get("artifact")
     if expected:
         found_sections = _artifact_sections(body)

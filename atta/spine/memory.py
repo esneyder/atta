@@ -15,6 +15,15 @@ every phrasing already there. Otherwise it creates a lesson. `harvest(job_id)` i
 upsert for one job, idempotent through `atta/memory/.harvested` (one job id per line).
 `relevant(paths)` picks lessons for a prompt within BUDGET_CHARS (G12).
 
+Consolidation (S4, G9): the pure functions `stem`, `find_similar` and `near_duplicate_groups` decide
+what is "the same lesson" from the rule text alone (no slugs, no file format), so they keep
+working if the lessons move to `atta/memory/lessons/<slug>.md` (PLAN §6.4.1, M2). Two rules are the
+same lesson when their token Jaccard is ≥ 0.6 or when they share the same *stem* (the first
+MAX_SLUG_WORDS tokens, at least MIN_STEM_TOKENS of them) and Jaccard ≥ STEM_SIMILARITY (0.4): the
+rule that used to get a `-2` slug is the one with the same stem and a different tail, but a stem
+alone (a template head) never merges different rules. The best score wins, so an exact duplicate
+keeps its own lesson. Versioning the memory in git is J2.
+
 Ratchet (K1, F3.x T3): `ratchet(open_issue)` calls `open_issue(lesson)` once for every lesson that is
 mechanizable (`ast-grep` or `test`), seen in RATCHET_TIMES or more jobs and still without an issue,
 and keeps the returned number as `Issue: #N` right away (one atomic write per issue, under the
@@ -47,10 +56,13 @@ HARVESTED_FILE = ".harvested"
 LESSONS_LABEL = "atta/memory/lessons.md"
 
 MERGE_SIMILARITY = 0.6
+STEM_SIMILARITY = 0.4  # a shared stem merges only rules at least this similar
 SAME_SIMILARITY = 0.9
 MAX_CASES = 5
 MAX_VARIANTS = 3
 MAX_SLUG_WORDS = 6
+MIN_STEM_TOKENS = 3
+REPEATED_TIMES = 3  # a lesson seen this often should become a check (doctor)
 BUDGET_CHARS = 1500
 RULE_CHARS = 300
 MECHANIZABLE = ("ast-grep", "test", "no")
@@ -117,6 +129,59 @@ def similarity(a: str, b: str) -> float:
     if not sa or not sb:
         return 0.0
     return len(sa & sb) / len(sa | sb)
+
+
+def stem(rule: str) -> str:
+    """First MAX_SLUG_WORDS tokens of `rule` joined by `-`; '' when it has fewer than
+    MIN_STEM_TOKENS (too short to say two rules are the same by prefix alone)."""
+    words = tokens(rule)[:MAX_SLUG_WORDS]
+    return "-".join(words) if len(words) >= MIN_STEM_TOKENS else ""
+
+
+def rules_match(a: str, b: str) -> float:
+    """Jaccard similarity, raised to MERGE_SIMILARITY when the rules share a stem and are at
+    least STEM_SIMILARITY alike (a template head alone is not the same rule). Exact text keeps 1.0,
+    so it beats a stem-qualified match."""
+    score = similarity(a, b)
+    sa = stem(a)
+    if sa and sa == stem(b) and STEM_SIMILARITY <= score < MERGE_SIMILARITY:
+        return MERGE_SIMILARITY
+    return score
+
+
+def find_similar(lessons: list, rule: str):
+    """(lesson, score) of the existing lesson that `rule` restates, or (None, 0.0).
+
+    Compares the rule with the rule and the variants of every lesson; the best score wins
+    (the first one on ties) and must reach MERGE_SIMILARITY (see rules_match)."""
+    best, best_score = None, 0.0
+    for lesson in lessons:
+        score = max(rules_match(rule, text) for text in [lesson.rule, *lesson.variants])
+        if score > best_score:
+            best, best_score = lesson, score
+    if best_score < MERGE_SIMILARITY:
+        return None, 0.0
+    return best, best_score
+
+
+def near_duplicate_groups(lessons: list) -> list[list]:
+    """Groups (size ≥ 2, file order) of lessons that restate each other, by rule only."""
+    parent = list(range(len(lessons)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(lessons):
+        for j in range(i + 1, len(lessons)):
+            if rules_match(a.rule, lessons[j].rule) >= MERGE_SIMILARITY:
+                parent[root(j)] = root(i)
+    groups: dict[int, list] = {}
+    for i, lesson in enumerate(lessons):
+        groups.setdefault(root(i), []).append(lesson)
+    return [g for g in groups.values() if len(g) > 1]
 
 
 def _clean(text: str) -> str:
@@ -364,12 +429,8 @@ def _merge(lessons: list[Lesson], item: dict, today: str) -> str:
     rule = _clean(item["rule"])
     job = sanitize_id(item["job"])
     paths = [_norm_path(p) for p in item.get("paths") or [] if _norm_path(p)]
-    best, best_score = None, 0.0
-    for lesson in lessons:
-        score = max(similarity(rule, text) for text in [lesson.rule, *lesson.variants])
-        if score > best_score:
-            best, best_score = lesson, score
-    if best is None or best_score < MERGE_SIMILARITY:
+    best, _ = find_similar(lessons, rule)
+    if best is None:
         lessons.append(Lesson(slug=_slug(rule, {l.slug for l in lessons}), rule=rule,
                               cases=[(job, paths)], times=1, updated=today,
                               mechanizable=_mechanizable(rule)))

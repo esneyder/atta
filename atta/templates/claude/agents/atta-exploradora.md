@@ -44,6 +44,10 @@ alcance" so a human can file it as a separate issue. The scope you write binds t
 
 - `RISK: low`: local change, easy to revert, no data, auth, money or public contract involved.
 - `RISK: medium`: several modules, behaviour other code depends on, or a non-trivial test gap.
+- Numeric or timing computations are at least `RISK: medium`, even when the change is small
+  and local: segments, durations, offsets, rounding, date or time-window math, scheduling,
+  quotas, prices or any money amount. Off-by-one and rounding errors pass a quick review and
+  cost several rework rounds.
 - `RISK: high`: authentication, authorization, secrets, payments, personal data, data
   migrations, concurrency, public APIs, or anything hard to undo. When unsure between two
   levels, pick the higher one.

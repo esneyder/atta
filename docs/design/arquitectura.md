@@ -125,8 +125,9 @@ intake → route → worktree → spec → [spec-review] → build → gate → 
 
 - `spec-review` solo en riesgo medio y alto.
 - Hasta `max_rounds` vueltas `build → gate → review`, con un tope global `max_total_rounds` que ni el
-  feedback humano reinicia.
-- Contadores separados en `job.json`: `review_rounds`, `gate_rounds`, `sync_attempts`.
+  feedback humano reinicia. Las respuestas humanas desde `needs-human` abren rondas propias
+  (`human_rounds`, también en `total_rounds`) que no gastan ese tope.
+- Contadores separados en `job.json`: `review_rounds`, `gate_rounds`, `sync_attempts`, `human_rounds`.
 - El estado vive en archivos (`atta/jobs/<id>/`), así que cualquier job se puede reanudar.
 - El builder conserva su sesión entre rondas (una sesión persistente por job).
 
@@ -305,7 +306,7 @@ determinista de la espina cuando sea mecanizable.**
 | K10 | **Revisor del plan con contexto limpio**: verifica contra el código real, corrige errores de hecho, deja preguntas de producto | — | La Vigía, con modelo distinto de la Guía: `VERDICT: READY\|REVISE` antes de construir | Agente |
 | K11 | **Reglas de ticket**: contexto y no prescripción, 2-4 criterios de aceptación, dependencias explícitas | — | Plantilla de issue `atta` en `.github/ISSUE_TEMPLATE/`; sin criterios → `NEEDS-INFO` | Prompt + plantilla |
 | K12 | **El revisor siempre decide**; `CHANGES` sin hallazgos es un fallo | — | La espina rechaza `VERDICT: CHANGES` sin al menos un hallazgo estructurado | Script |
-| K13 | **Presupuestos separados** de rondas de fix y de sincronización | Revisión y CI comparten contador | `review_rounds`, `gate_rounds`, `sync_attempts` separados + `max_total_rounds` | Script |
+| K13 | **Presupuestos separados** de rondas de fix y de sincronización | Revisión y CI comparten contador | `review_rounds`, `gate_rounds`, `sync_attempts` separados + `max_total_rounds`; las rondas que abre una respuesta humana se cuentan en `human_rounds` (y en `total_rounds`) sin gastar el tope | Script |
 | K14 | **Preflight de frescura** | Solo aviso | Aviso, no bloqueo: el Filtro escribe `## Frescura` (con `git ls-remote`, sin fetch) si el checkout principal está atrás de `origin/develop`, y `atta doctor` lo marca con ⚠. Lo que sí bloquea es un checkout principal fuera de `develop`: falla de configuración (`KIND: config`) que va a `needs-human` sin gastar ronda | Script |
 | K15 | **Denylist de comandos** | Huecos (`bash -c`, `sed` evade hooks de edición) | Guard con denylist generalizada (sección 7); la defensa real es la postcondición de la espina | Script |
 | K16 | **Plantilla de PR**: Summary / Changes / Test plan con checkboxes | — | `atta/templates/pr-body.md`, llenada por la espina desde `build.md`; la lista de cambios se contrasta con `git diff` y una diferencia queda como advertencia en el PR | Script |
@@ -329,7 +330,7 @@ El backlog completo está en [`docs/PLAN.md`](../PLAN.md) §6.1. En F3 entraron:
 | G4 | Refutador | Un `CHANGES` con hallazgos blocker o major pasa por el Refutador antes de abrir ronda. `REFUTED` → approve; `UPHELD` o `PARTIAL` → build; un archivo mal formado se pide una vez más y después va a `needs-human` |
 | G5 | Corrección acotada | Desde la ronda 2, el Filtro compara los cambios de la ronda con los hallazgos de la anterior (`## Alcance`). Es aviso; con `scope.enforce: true` falla |
 | G6 | Rastreador | Revisor adversarial T3, solo en riesgo alto (tabla `routing` de fábrica). `atta doctor` avisa si un `routing` propio no lo incluye en `high` |
-| G9 | Memoria como tema que evoluciona | La Cultivadora actualiza la lección más parecida (similitud ≥ 0,6) o crea una; la cosecha es idempotente |
+| G9 | Memoria como tema que evoluciona | La Cultivadora actualiza la lección más parecida (Jaccard ≥ 0,6, o las mismas primeras 6 palabras y al menos 40 % de palabras en común) o crea una; la cosecha es idempotente |
 | G10 | Reporte estructurado de la Cortadora | La espina valida `build.md` (`## Summary`, `## Changes`, `## Tests`, `## Acceptance` con ✓/✗, `## Risks`); si falta algo, un reintento en la misma ronda y después `needs-human` |
 | G11 | Criterios citados textualmente | La plantilla de la Guía copia tal cual los criterios del issue y exige `FILES:` |
 | G12 | Presupuesto de contexto | Los prompts de la Guía, la Cortadora y los revisores reciben solo las lecciones relevantes para las rutas del diff (o de `FILES:`), con un tope de 1.500 caracteres |

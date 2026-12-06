@@ -163,7 +163,8 @@ class BoardApiTests(ServerMixin, unittest.TestCase):
         self.assertEqual(j["durations"]["gate"], 360)
         self.assertEqual(j["durations"]["review"], 960)
         self.assertEqual(j["counters"], {"review_rounds": 1, "gate_rounds": 1, "sync_attempts": 0,
-                                         "total_rounds": 2, "max_total_rounds": 6})
+                                         "total_rounds": 2, "max_total_rounds": 6,
+                                         "human_rounds": 0})
         self.assertEqual(j["tier"], "T3")
 
     def test_job_in_review_round_two(self):
@@ -730,7 +731,7 @@ class StalledBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
         self.assertEqual(list(j), [
             "id", "issue", "title", "pr", "pr_url", "issue_url", "branch", "stage", "stage_since",
             "from_stage", "started", "ended", "column", "state", "risk", "surfaces", "intake_decision", "decision",
-            "human_reason", "human", "gate_failure", "counters", "round", "rounds", "latest", "durations", "blocked",
+            "human_reason", "human", "gate_failure", "counters", "escalated_from", "human_round", "round", "rounds", "latest", "durations", "blocked",
             "elapsed_s", "cost_usd", "tier", "models", "warnings"])
 
     def test_board_is_read_only_when_stalled(self):

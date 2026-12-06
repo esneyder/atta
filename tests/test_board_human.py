@@ -176,6 +176,41 @@ class CauseTests(TempDirMixin, unittest.TestCase):
                    "El hallazgo se mantiene: app.py:3 sigue sin validar.", "round-2/refute.md",
                    total_rounds=6)
 
+    def test_rounds_exhausted_counts_only_automatic_rounds(self):
+        # S1: rounds a person opened do not spend the cap, so the panel counts them apart.
+        files = {"round-2/review-code.md": REVIEW_CHANGES, "round-2/refute.md": REFUTE_OK}
+        h = self.check("review", files, "rounds_exhausted", "Se acabaron las rondas",
+                       "El hallazgo se mantiene: app.py:3 sigue sin validar.", "round-2/refute.md",
+                       total_rounds=8, human_rounds=2)
+        self.assertIn("(6 de 6 rondas totales, más 2 que abrieron tus respuestas)", h["why"])
+
+    def test_reply_claims_a_human_round_only_when_the_answer_opens_one(self):
+        files = {"round-2/review-code.md": REVIEW_CHANGES, "round-2/refute.md": REFUTE_OK}
+        h = self.check("review", files, "rounds_exhausted", "Se acabaron las rondas",
+                       artifact="round-2/refute.md", total_rounds=6, escalated_from="review")
+        self.assertIn("abre una ronda propia", h["reply"]["label"])
+
+    def test_cap_of_the_vigia_does_not_claim_a_human_round(self):
+        h = self.check("spec-review", {"spec-review.md": "VERDICT: REVISE\n\n## Summary\n\nX.\n"},
+                       "spec_revise_cap", "La Vigía pidió demasiados cambios al spec",
+                       artifact="spec-review.md", spec_reviews=3, escalated_from="spec-review")
+        self.assertNotIn("abre una ronda propia", h["reply"]["label"])
+
+    def test_stage_timeout_from_the_vigia_does_not_claim_a_human_round(self):
+        jobs = make_job(self.tmp, "spec-review", {"stage-timeout.md": "Se acabó el tiempo."},
+                        escalated_from="spec-review")
+        job = human_of(jobs)
+        self.assertNotIn("abre una ronda propia", job["human"]["reply"]["label"])
+        self.assertEqual((job["escalated_from"], job["human_round"]), ("spec-review", False))
+
+    def test_gate_config_panel_does_not_claim_a_human_round(self):
+        h = self.check("gate", {"round-2/checks.md": "GATE: FAIL\nCOMMIT: abc\nKIND: config\n"},
+                       "gate_config", "El Filtro está mal configurado", reply_ok=False,
+                       artifact="round-2/checks.md",
+                       actions=["retry-gate", "reject"], escalated_from="gate",
+                       gate_failure={"kind": "config", "reason": "falta tests"})
+        self.assertNotIn("abre una ronda propia", h["reply"]["label"])
+
     def test_vigia_revise_cap(self):
         h = self.check("spec-review", {"spec-review.md": (
             "VERDICT: REVISE\n\n## Summary\n\nEl spec no dice qué pasa con archivos vacíos.\n")},

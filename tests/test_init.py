@@ -8,13 +8,14 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from support import TempDirMixin, snapshot
 
-from atta.spine import config, initcmd, project
+from atta.spine import cli, config, initcmd, project
 
 HAS_GIT = shutil.which("git") is not None
 FAKEGH = Path(__file__).resolve().parent / "fakegh" / "fakegh.py"
@@ -106,7 +107,7 @@ class InitBase(TempDirMixin, unittest.TestCase):
         self.root.mkdir()
         self.tdir = make_templates(self.tmp)
 
-    def run_init(self, *, force=False, no_github=True, templates=None, environ=None):
+    def run_init(self, *, force=False, no_github=True, templates=None, environ=None, ci=False):
         """Run init with exactly `environ`'s ATTA_GH/FAKEGH_STATE in os.environ (gh reads it)."""
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, {}), contextlib.redirect_stdout(out), \
@@ -115,7 +116,7 @@ class InitBase(TempDirMixin, unittest.TestCase):
                 os.environ.pop(key, None)
             os.environ.update(environ or {})
             code = initcmd.run(self.root, force=force, no_github=no_github,
-                               templates_dir=templates or self.tdir)
+                               templates_dir=templates or self.tdir, ci=ci)
         return code, out.getvalue(), err.getvalue()
 
     def agent(self, name):
@@ -142,7 +143,8 @@ class FreshInitTest(InitBase):
         packaged = json.loads(config.CONFIG_PATH.read_text(encoding="utf-8"))
         # F4 T3 (S8a): new projects start on the stage×risk matrix, so doctor stays quiet.
         self.assertEqual(written, {**packaged, "delivery": {"auto_merge_up_to": "none"},
-                                   "routing_matrix": True})
+                                   "routing_matrix": True,
+                                   "scope": {"enforce": True}})
         self.assertEqual(config.load_config(self.root / "atta" / "config.json")["delivery"],
                          {"auto_merge_up_to": "none"})
         self.assertEqual((self.root / "atta" / "checks.json").read_bytes(),
@@ -207,6 +209,215 @@ class FreshInitTest(InitBase):
         self.assertNotIn("ya existe", out)
 
 
+WORKFLOW = ".github/workflows/atta-checks.yml"
+
+
+class CheckWithCiTest(unittest.TestCase):
+    """B1 (S8): `--check` writes nothing, so `--ci` is rejected like `--force`, never ignored."""
+
+    def test_check_never_ignores_ci_silently(self):
+        atta = Path(__file__).resolve().parents[1] / "atta" / "bin" / "atta.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", "-b", "develop", tmp], check=True)
+            base = [sys.executable, str(atta), "init"]
+            subprocess.run(base + ["--no-github", "--no-watch"], cwd=tmp, check=True,
+                           capture_output=True)
+            proc = subprocess.run(base + ["--check", "--ci"], cwd=tmp, capture_output=True,
+                                  text=True)
+            self.assertEqual(proc.returncode, 2, proc.stdout)
+            self.assertEqual(proc.stderr.strip(),
+                             "atta init: --check no escribe nada, así que no se combina con --ci.")
+            self.assertNotIn("al día", proc.stdout)
+            self.assertFalse((Path(tmp) / ".github").exists())
+
+
+class CITest(InitBase):
+    """S8 / D4: `--ci` writes a workflow that runs atta/checks.json; without it init never
+    touches `.github/`."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(project.TEMPLATES_DIR / "ci", self.tdir / "ci")
+
+    def workflow(self):
+        return (self.root / WORKFLOW).read_text(encoding="utf-8")
+
+    def script(self):
+        """The inline Python of the workflow, dedented."""
+        if not (self.root / WORKFLOW).exists():
+            self.assertEqual(self.run_init(ci=True)[0], 0)
+        lines = self.workflow().splitlines()
+        start = next(i for i, line in enumerate(lines) if line.strip() == "python3 - <<'PY'")
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "PY")
+        body = lines[start + 1:end]
+        indent = len(body[0]) - len(body[0].lstrip())
+        return "\n".join(line[indent:] for line in body) + "\n"
+
+    def run_script(self, checks):
+        work = self.tmp / "ci-work"
+        (work / "atta").mkdir(parents=True, exist_ok=True)
+        (work / "atta" / "checks.json").write_text(json.dumps(checks), encoding="utf-8")
+        return subprocess.run([sys.executable, "-c", self.script()], cwd=str(work),
+                              capture_output=True, text=True, encoding="utf-8")
+
+    def test_script_fails_on_a_shell_map_without_linux_or_default(self):
+        proc = self.run_script({"checks": [
+            {"name": "mapa", "run": "true", "shell": {"windows": "pwsh"}}]})
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn("mapa: shell no define «linux» ni «default».", proc.stderr)
+        self.assertNotIn("==>", proc.stdout)
+
+    def test_script_fails_on_an_invalid_timeout(self):
+        for bad in (0, -5, "10", True, None):
+            with self.subTest(timeout=bad):
+                proc = self.run_script({"checks": [
+                    {"name": "lento", "run": "true", "timeout_s": bad}]})
+                self.assertEqual(proc.returncode, 1, proc.stdout)
+                self.assertIn("lento: timeout_s debe ser un número mayor que 0.", proc.stderr)
+        proc = self.run_script({"timeout_s": 0, "checks": [{"name": "g", "run": "true"}]})
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn("timeout_s debe ser un número mayor que 0.", proc.stderr)
+
+    def test_script_uses_noprofile_noninteractive_for_pwsh(self):
+        self.assertIn('"pwsh": ["pwsh", "-NoProfile", "-NonInteractive", "-Command"]',
+                      self.script())
+
+    def test_ci_creates_the_workflow_for_the_integration_branch(self):
+        code, out, err = self.run_init(ci=True)
+        self.assertEqual(code, 0, err)
+        text = self.workflow()
+        self.assertIn(f"  creé: {WORKFLOW}", out.splitlines())
+        for line in ("name: atta-checks", "  pull_request:", "  push:",
+                     '    branches: ["develop"]', "    runs-on: ubuntu-latest",
+                     "      - uses: actions/checkout@v4"):
+            self.assertIn(line, text.splitlines())
+        self.assertEqual(text.count('branches: ["develop"]'), 2)
+        self.assertIn('with open("atta/checks.json"', text)
+        self.assertNotIn("{{", text)
+
+    def test_ci_uses_the_configured_integration_branch(self):
+        (self.root / "atta").mkdir()
+        (self.root / "atta" / "config.json").write_text(
+            json.dumps({"integration_branch": "trunk"}), encoding="utf-8")
+        code, _, err = self.run_init(ci=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.workflow().count('branches: ["trunk"]'), 2)
+        self.assertNotIn("develop", self.workflow().replace("atta/checks.json", ""))
+
+    def test_without_ci_init_never_creates_github(self):
+        code, out, err = self.run_init()
+        self.assertEqual(code, 0, err)
+        self.assertFalse((self.root / ".github").exists())
+        self.assertNotIn(".github", out)
+
+    def test_existing_workflow_is_left_untouched_with_and_without_force(self):
+        wf = self.root / WORKFLOW
+        wf.parent.mkdir(parents=True)
+        wf.write_text("name: mio\n", encoding="utf-8")
+        for force in (False, True):
+            code, out, err = self.run_init(ci=True, force=force)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(wf.read_text(encoding="utf-8"), "name: mio\n")
+            self.assertIn(f"  ya existe, la dejé igual: {WORKFLOW}", out.splitlines())
+
+    def test_rerun_with_ci_changes_nothing(self):
+        self.run_init(ci=True)
+        before = tree(self.root)
+        code, out, err = self.run_init(ci=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(tree(self.root), before)
+        self.assertNotIn("creé:", out)
+
+    def test_cli_registers_the_ci_option(self):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {}), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["--project", str(self.root), "init", "--ci", "--no-github",
+                             "--no-watch"])
+        self.assertEqual(code, 0)
+        self.assertTrue((self.root / WORKFLOW).is_file())
+        self.assertIn(f"creé: {WORKFLOW}", out.getvalue())
+
+    def test_script_passes_when_every_check_passes_and_runs_in_order(self):
+        proc = self.run_script({"checks": [
+            {"name": "uno", "run": "echo uno"},
+            {"name": "dos", "run": "echo dos", "shell": {"default": "sh"}}]})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), [
+            "==> uno: echo uno", "uno", "==> dos: echo dos", "dos", "Todos los checks pasaron."])
+
+    def test_script_fails_fast_on_the_first_failing_check(self):
+        proc = self.run_script({"checks": [
+            {"name": "roto", "run": "exit 3"}, {"name": "despues", "run": "echo no"}]})
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stderr.strip(), "roto: falló (código 3).")
+        self.assertNotIn("despues", proc.stdout)
+
+    def test_script_fails_without_checks(self):
+        proc = self.run_script({"checks": []})
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stderr.strip(),
+                         "atta/checks.json no tiene checks: el CI siempre falla sin checks.")
+
+    def test_script_reads_checks_json_when_it_runs_not_when_generated(self):
+        self.run_init(ci=True)
+        self.assertEqual(self.run_script({"checks": [{"name": "a", "run": "true"}]}).returncode, 0)
+        self.assertEqual(self.run_script({"checks": [{"name": "a", "run": "false"}]}).returncode, 1)
+
+
+class SuggestedChecksTest(InitBase):
+    """S5: a fresh checks.json carries a suggested lint check for the detected language in its
+    `_comment` (never an active check: the Filtro fails when the tool is missing)."""
+
+    def checks(self):
+        return json.loads((self.root / "atta" / "checks.json").read_text(encoding="utf-8"))
+
+    def test_each_language_gets_its_lint_suggestion_and_no_active_check(self):
+        cases = (("pyproject.toml", "Python", "ruff check ."),
+                 ("setup.py", "Python", "ruff check ."),
+                 ("package.json", "Node", "npx --no-install eslint ."),
+                 ("go.mod", "Go", "go vet ./..."),
+                 ("Cargo.toml", "Rust", "cargo clippy -- -D warnings"))
+        for marker, language, command in cases:
+            with self.subTest(marker=marker):
+                shutil.rmtree(self.root, ignore_errors=True)
+                self.root.mkdir()
+                (self.root / marker).write_text("x\n", encoding="utf-8")
+                code, out, err = self.run_init()
+                self.assertEqual(code, 0, err)
+                data = self.checks()
+                self.assertEqual(data["checks"], [])
+                self.assertEqual(data["timeout_s"], 900)
+                template = json.loads(project.CHECKS_TEMPLATE.read_text(encoding="utf-8"))
+                self.assertTrue(data["_comment"].startswith(template["_comment"]))
+                self.assertIn(f"Sugerencia para {language} ({marker}): "
+                              f"{{\"name\": \"lint\", \"run\": \"{command}\"}}",
+                              data["_comment"])
+                self.assertIn("el Filtro falla si el comando no existe", data["_comment"])
+                self.assertIn(f"  1. Llena atta/checks.json con los checks reales del "
+                              f"proyecto (sin checks el Filtro siempre falla). Sugerencia "
+                              f"de lint para {language}: {command}", out)
+
+    def test_no_detected_language_keeps_the_packaged_file_byte_for_byte(self):
+        code, out, err = self.run_init()
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.root / "atta" / "checks.json").read_bytes(),
+                         project.CHECKS_TEMPLATE.read_bytes())
+        self.assertNotIn("Sugerencia", out)
+
+    def test_existing_checks_json_is_never_rewritten(self):
+        (self.root / "pyproject.toml").write_text("x\n", encoding="utf-8")
+        checks = self.root / "atta" / "checks.json"
+        checks.parent.mkdir(parents=True)
+        mine = '{"checks": [{"name": "t", "run": "x"}]}\n'
+        checks.write_text(mine, encoding="utf-8")
+        code, out, err = self.run_init()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(checks.read_text(encoding="utf-8"), mine)
+        self.assertIn("ya existe, la dejé igual: atta/checks.json", out)
+        self.assertNotIn("Sugerencia", out)
+
+
 class ExistingFilesTest(InitBase):
     def test_existing_agent_kept_without_force(self):
         target = self.root / ".claude" / "agents" / "atta-uno.md"
@@ -251,6 +462,27 @@ class ExistingFilesTest(InitBase):
         self.assertEqual(snapshot(cfg), before)
         self.assertIn("ya existe, la dejé igual: atta/config.json", out)
         self.assertEqual(config.load_config(cfg)["delivery"], {"auto_merge_up_to": "high"})
+
+
+    def test_fresh_config_turns_scope_enforce_on_and_keeps_max_files(self):
+        # S3 / D2: a new project blocks changes outside FILES:.
+        code, _, err = self.run_init()
+        self.assertEqual(code, 0, err)
+        loaded = config.load_config(self.root / "atta" / "config.json")
+        self.assertIs(loaded["scope"]["enforce"], True)
+        self.assertEqual(loaded["scope"]["max_files"], config.with_defaults({})["scope"]["max_files"])
+
+    def test_reinit_keeps_an_existing_scope_enforce_false(self):
+        # S3 / D2: existing projects keep the global default; init never rewrites config.json.
+        cfg = self.root / "atta" / "config.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('{"scope": {"enforce": false}}\n', encoding="utf-8")
+        before = snapshot(cfg)
+        for extra in ({}, {"force": True}):
+            code, _, err = self.run_init(**extra)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(snapshot(cfg), before)
+        self.assertIs(config.load_config(cfg)["scope"]["enforce"], False)
 
 
 class ProjectModelsTest(InitBase):

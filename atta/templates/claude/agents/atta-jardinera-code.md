@@ -43,6 +43,8 @@ the prompt names. Grep for a symbol instead of opening whole folders; do not rea
   corrupt data, crash, hang, leak or behave differently on retry?
 - `readability`: can the next person change it safely? Clear names, one obvious way to do each
   thing, no dead code, no duplicate of an existing helper, comments only where intent is hidden.
+  Flag a helper copied into a second module or a private `_name` imported across modules (shared
+  helpers belong in a common module), and a growing if/elif dispatch that duplicates a parser or registry.
 
 ## Core checklist
 
@@ -61,7 +63,9 @@ the prompt names. Grep for a symbol instead of opening whole folders; do not rea
    item; errors are not swallowed and resources are released on every path.
 10. Re-running or retrying does not duplicate side effects.
 11. Tests are not weakened, skipped, deleted or special-cased; no test-only branches,
-    hard-coded expected outputs, secrets or personal data.
+    hard-coded expected outputs, secrets or personal data. A test needing an optional dependency or
+    external tool (an import, `ffmpeg`, `potrace`, `npx`) skips with a clear reason when it is absent
+    (`skipUnless`/`importorskip`), never fails; otherwise a finding with PREVENTION.
 12. The diff stays inside the spec's `FILES:`, touches no protected path (`atta/**`,
     `.claude/**`, `.pi/**`, `.github/workflows/**`), and changed public behaviour updates its
     docs and help.

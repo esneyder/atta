@@ -447,6 +447,136 @@ class EffectiveTest(unittest.TestCase):
                          ("high", False, None, None))
 
 
+class ReworkHistoryTest(unittest.TestCase):
+    """Un archivo con rondas previas sube el riesgo a medio (S2)."""
+
+    def hist(self, rounds, files=("src/subs.py",), jid="7-subs"):
+        return [{"id": jid, "rounds": rounds, "files": list(files)}]
+
+    def test_pure_rule_needs_two_rounds_and_a_matching_file(self):
+        paths = ["src/subs.py", "src/other.py"]
+        hits = risk.rework_history_hits(paths, self.hist(3))
+        self.assertEqual(hits, [("src/subs.py", "7-subs", 3)])
+        self.assertEqual(risk.rework_history_hits(paths, self.hist(2)),
+                         [("src/subs.py", "7-subs", 2)])
+        self.assertEqual(risk.rework_history_hits(paths, self.hist(1)), [])
+        self.assertEqual(risk.rework_history_hits(paths, []), [])
+        self.assertEqual(risk.rework_history_hits(paths, self.hist(5, ["src/zzz.py"])), [])
+        # N2: only literal file paths count; folders and globs are as vague as `.`.
+        for vague in (["src/"], ["**/*.py"], ["src/*.py"], ["src/s?bs.py"], ["*", "."]):
+            with self.subTest(vague=vague):
+                self.assertEqual(risk.rework_history_hits(paths, self.hist(5, vague)), [])
+
+    def evaluate(self, intake, history, routed=None, paths=("src/subs.py",)):
+        job = {"id": "12-x", "stage": "gate",
+               "intake": {"risk": intake, "surfaces": [], "decision": "ACCEPT"},
+               "agents": {"risk": routed or intake, "surfaces": [], "spec_review": False,
+                          "reviewers": []}}
+        cfg = config.with_defaults({})
+        found = {"risk": "low", "categories": [], "reasons": []}
+        return risk.evaluate(job, found, [], cfg, paths=list(paths), history=history)
+
+    def test_two_rounds_raise_low_to_medium_with_reason(self):
+        out = self.evaluate("low", self.hist(3))
+        self.assertEqual((out["effective"], out["escalated"]), ("medium", True))
+        self.assertEqual(out["message"],
+                         "El Filtro subió el riesgo a medio: src/subs.py (ya tuvo 3 rondas "
+                         "en el job 7-subs).")
+        self.assertEqual([a["reviewer"] for a in out["agents"]["reviewers"]],
+                         ["code"])
+        self.assertEqual(out["agents"]["risk"], "medium")
+        self.assertEqual(out["history"], ["src/subs.py: historial — ya tuvo 3 rondas en el "
+                                          "job 7-subs"])
+
+    def test_one_round_none_and_high_stay_unchanged(self):
+        for intake, history, expected in [("low", self.hist(1), "low"), ("low", [], "low"),
+                                          ("low", None, "low"), ("high", self.hist(4), "high"),
+                                          ("medium", self.hist(4), "medium")]:
+            with self.subTest(intake=intake, history=history):
+                out = self.evaluate(intake, history)
+                self.assertEqual(out["effective"], expected)
+                self.assertFalse(out["escalated"])
+                self.assertIsNone(out["message"])
+
+    def test_hub_files_named_by_most_jobs_do_not_raise(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(9):
+                files = f"src/cli.py, README.md, src/m{i}.py" if i < 6 else f"src/o{i}.py"
+                d = root / f"{i}-job"
+                d.mkdir()
+                (d / "job.json").write_text(json.dumps(
+                    {"id": d.name, "total_rounds": 3 if i == 3 else 0}), encoding="utf-8")
+                (d / "spec.md").write_text(f"FILES: {files}\n", encoding="utf-8")
+            job = {"id": "99-me", "intake": {"risk": "low", "surfaces": []},
+                   "agents": {"risk": "low", "surfaces": [], "spec_review": False,
+                              "reviewers": []}}
+            cfg = config.with_defaults({})
+            found = {"risk": "low", "categories": [], "reasons": []}
+            hub = risk.evaluate(job, found, [], cfg, jobs_dir=root,
+                                paths=["src/cli.py", "README.md"])
+            self.assertEqual((hub["effective"], hub["history"]), ("low", []))
+            own = risk.evaluate(job, found, [], cfg, jobs_dir=root, paths=["src/m3.py"])
+            self.assertEqual(own["effective"], "medium")
+            self.assertEqual(own["history"],
+                             ["src/m3.py: historial — ya tuvo 3 rondas en el job 3-job"])
+
+    def test_few_jobs_have_no_hub_files(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(3):
+                d = root / f"{i}-job"
+                d.mkdir()
+                (d / "job.json").write_text(json.dumps(
+                    {"id": d.name, "total_rounds": 2}), encoding="utf-8")
+                (d / "spec.md").write_text("FILES: src/cli.py\n", encoding="utf-8")
+            hits = risk.rework_history_hits(["src/cli.py"], risk.load_history(root, "9-me"))
+            self.assertEqual([h[0] for h in hits], ["src/cli.py"])
+
+    def test_hub_needs_more_than_a_third_of_the_jobs_with_files(self):
+        # 5 of 15 is exactly a third: not a hub; 5 of 14 is.
+        def history(total):
+            named = [{"id": f"{i}-a", "rounds": 2 if i == 0 else 0, "files": ["src/cli.py"]}
+                     for i in range(5)]
+            return named + [{"id": f"{i}-b", "rounds": 0, "files": [f"src/o{i}.py"]}
+                            for i in range(total - 5)]
+        self.assertEqual([h[0] for h in risk.rework_history_hits(["src/cli.py"], history(15))],
+                         ["src/cli.py"])
+        self.assertEqual(risk.rework_history_hits(["src/cli.py"], history(14)), [])
+
+    def test_load_history_reads_sibling_jobs_and_fails_open(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, rounds, spec in [("7-subs", 3, "FILES: src/subs.py, src/a.py\n"),
+                                       ("8-one", 1, "FILES: src/one.py\n"),
+                                       ("9-me", 4, "FILES: src/me.py\n"),
+                                       ("10-nospec", 5, None), ("11-bad", "x", "FILES: x\n")]:
+                (root / name).mkdir()
+                (root / name / "job.json").write_text(
+                    json.dumps({"id": name, "total_rounds": rounds}), encoding="utf-8")
+                if spec:
+                    (root / name / "spec.md").write_text(spec, encoding="utf-8")
+            (root / "12-broken").mkdir()
+            (root / "12-broken" / "job.json").write_text("{", encoding="utf-8")
+            got = risk.load_history(root, "9-me")
+            # every sibling with a FILES: is read (hub counts); `rounds` tells the rework ones
+            self.assertEqual(got, [
+                {"id": "11-bad", "rounds": 0, "files": ["x"]},
+                {"id": "7-subs", "rounds": 3, "files": ["src/subs.py", "src/a.py"]},
+                {"id": "8-one", "rounds": 1, "files": ["src/one.py"]}])
+            (root / ".archive").mkdir()
+            (root / ".archive" / "spec.md").write_text("FILES: src/z.py\n", encoding="utf-8")
+            self.assertEqual(len(risk.load_history(root, "9-me")), 3)
+            self.assertEqual(risk.load_history(root / "missing", "9-me"), [])
+            self.assertEqual(risk.load_history(None, "9-me"), [])
+
+
 class GateRiskTest(TempDirMixin, unittest.TestCase):
     """The Filtro computes the effective risk on PASS and stores it in job.json (S4)."""
 
@@ -494,6 +624,41 @@ class GateRiskTest(TempDirMixin, unittest.TestCase):
 
     def report(self, kind="checks"):
         return (self.round / f"{kind}.md").read_text(encoding="utf-8")
+
+    def sibling(self, rounds, files="FILES: src/app.py\n", name="7-subs"):
+        job = self.jobs.create(7, "subs", None, self.cfg)
+        job["total_rounds"] = rounds
+        self.jobs.save(job)
+        write(self.jobs.job_dir(job["id"]) / "spec.md", files)
+        return job["id"]
+
+    def test_file_with_rework_history_raises_to_medium_and_records_why(self):
+        sid = self.sibling(3)
+        self.commit_wt({"src/app.py": APP + "\n\ndef more():\n    return 2\n",
+                        "tests/test_app.py": "x = 1\n"})
+        result = self.gate()
+        line = f"El Filtro subió el riesgo a medio: src/app.py (ya tuvo 3 rondas en el job {sid})."
+        self.assertTrue(result.passed)
+        self.assertTrue(result.summary.endswith(" " + line), result.summary)
+        self.assertIn(f"- src/app.py: historial — ya tuvo 3 rondas en el job {sid}",
+                      self.report())
+        job = self.jobs.load(self.jid)
+        self.assertEqual((job["risk_effective"], job["agents"]["risk"]), ("medium", "medium"))
+        self.assertEqual(job["risk_rules"]["risk"], "low")
+        evs = [e for e in events.read_events(self.dir) if e.get("event") == "risk"]
+        self.assertEqual((len(evs), evs[0]["risk_from"], evs[0]["risk_to"]),
+                         (1, "low", "medium"))
+        self.assertIn(f"src/app.py: historial — ya tuvo 3 rondas en el job {sid}",
+                      evs[0]["reasons"])
+
+    def test_one_round_of_history_leaves_the_risk_alone(self):
+        self.sibling(1)
+        self.commit_wt({"src/app.py": APP + "\n\ndef more():\n    return 2\n",
+                        "tests/test_app.py": "x = 1\n"})
+        self.assertTrue(self.gate().passed)
+        self.assertEqual(self.jobs.load(self.jid)["risk_effective"], "low")
+        self.assertEqual([e for e in events.read_events(self.dir) if e.get("event") == "risk"],
+                         [])
 
     def test_migration_escalates_reroutes_and_hands_off(self):
         self.commit_wt({"migrations/0003.sql": "ALTER TABLE users ADD COLUMN age int;\n"})
