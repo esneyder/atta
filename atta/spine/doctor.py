@@ -201,6 +201,7 @@ def _project(r: Report, root: Path) -> tuple[bool, dict]:
             r.ok("atta/config.json es válido")
             _routing(r, cfg)
             _matrix(r, cfg)
+            _scope(r, cfg)
     try:
         checks = gate.load_checks(root)["checks"]
     except gate.GateError as exc:
@@ -240,6 +241,15 @@ def _matrix(r: Report, cfg: dict) -> None:
            "Mira el efecto con `atta models`. Para aceptarlo, agrega \"routing_matrix\": true "
            "a atta/config.json; para volver al routing de antes, agrega \"routing_matrix\": "
            "false (solo una persona edita ese archivo).")
+
+
+def _scope(r: Report, cfg: dict) -> None:
+    """S3 / D2: `atta init` turns FILES: enforcement on for new projects; an existing project
+    keeps the default (off), so suggest it, never changing the file."""
+    if (cfg.get("scope") or {}).get("enforce"):
+        return
+    r.warn("El alcance FILES: solo avisa: los cambios fuera del spec llegan al merge.",
+           "Actívalo con atta settings set scope.enforce true.")
 
 
 def _commands(r: Report, root: Path, cfg: dict) -> None:

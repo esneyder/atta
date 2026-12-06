@@ -14,7 +14,8 @@ What it does, on the project root:
   user's file when missing (idempotent; user entries are never removed or reordered).
 - `atta/config.json` and `atta/checks.json` from the packaged defaults, only when missing. A new
   config.json also gets `"delivery": {"auto_merge_up_to": "none"}` (S13: «pr, más seguro», Atta
-  never merges by itself until you enable it); an existing one is never modified.
+  never merges by itself until you enable it) and `"scope": {"enforce": true}` (S3/D2: a diff
+  outside FILES: fails the Filtro); an existing one is never modified.
 - `/atta/jobs/` and `/.worktrees/` in `.gitignore` (appended, no duplicates).
 - Unless `--no-github`: checks `origin/<integration_branch>` with `git ls-remote` and creates the
   config labels with `gh label create ... --force` (`gh` is `github.command()`, like every other
@@ -57,6 +58,8 @@ LABEL_STYLE = {
 }
 # S13: what a new project's atta/config.json says about delivery (never merges by itself).
 NEW_PROJECT_DELIVERY = {"auto_merge_up_to": "none"}
+# S3 / D2: a new project blocks changes outside FILES: (existing projects keep the default).
+NEW_PROJECT_SCOPE = {"enforce": True}
 
 
 class InitError(Exception):
@@ -242,8 +245,9 @@ def new_config_bytes() -> bytes:
     if not text.endswith("}"):
         raise InitError("La plantilla config.json no es un objeto JSON. No cambié nada.")
     entry = json.dumps(NEW_PROJECT_DELIVERY, ensure_ascii=False)
-    text = (f'{text[:-1].rstrip()},\n  "delivery": {entry},\n  "routing_matrix": true\n'
-            '}\n')
+    scope = json.dumps(NEW_PROJECT_SCOPE, ensure_ascii=False)
+    text = (f'{text[:-1].rstrip()},\n  "delivery": {entry},\n  "routing_matrix": true,\n'
+            f'  "scope": {scope}\n}}\n')
     try:
         json.loads(text)
     except json.JSONDecodeError as exc:

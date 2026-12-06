@@ -142,7 +142,8 @@ class FreshInitTest(InitBase):
         packaged = json.loads(config.CONFIG_PATH.read_text(encoding="utf-8"))
         # F4 T3 (S8a): new projects start on the stage×risk matrix, so doctor stays quiet.
         self.assertEqual(written, {**packaged, "delivery": {"auto_merge_up_to": "none"},
-                                   "routing_matrix": True})
+                                   "routing_matrix": True,
+                                   "scope": {"enforce": True}})
         self.assertEqual(config.load_config(self.root / "atta" / "config.json")["delivery"],
                          {"auto_merge_up_to": "none"})
         self.assertEqual((self.root / "atta" / "checks.json").read_bytes(),
@@ -251,6 +252,27 @@ class ExistingFilesTest(InitBase):
         self.assertEqual(snapshot(cfg), before)
         self.assertIn("ya existe, la dejé igual: atta/config.json", out)
         self.assertEqual(config.load_config(cfg)["delivery"], {"auto_merge_up_to": "high"})
+
+
+    def test_fresh_config_turns_scope_enforce_on_and_keeps_max_files(self):
+        # S3 / D2: a new project blocks changes outside FILES:.
+        code, _, err = self.run_init()
+        self.assertEqual(code, 0, err)
+        loaded = config.load_config(self.root / "atta" / "config.json")
+        self.assertIs(loaded["scope"]["enforce"], True)
+        self.assertEqual(loaded["scope"]["max_files"], config.with_defaults({})["scope"]["max_files"])
+
+    def test_reinit_keeps_an_existing_scope_enforce_false(self):
+        # S3 / D2: existing projects keep the global default; init never rewrites config.json.
+        cfg = self.root / "atta" / "config.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('{"scope": {"enforce": false}}\n', encoding="utf-8")
+        before = snapshot(cfg)
+        for extra in ({}, {"force": True}):
+            code, _, err = self.run_init(**extra)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(snapshot(cfg), before)
+        self.assertIs(config.load_config(cfg)["scope"]["enforce"], False)
 
 
 class ProjectModelsTest(InitBase):

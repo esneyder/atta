@@ -393,6 +393,31 @@ class FailureTest(DoctorBase):
         self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out)
         self.assertEqual(tree(self.root), before)
 
+    SCOPE_WARNING = ("⚠ El alcance FILES: solo avisa: los cambios fuera del spec llegan al "
+                     "merge.")
+    SCOPE_HINT = "Actívalo con atta settings set scope.enforce true."
+
+    def set_scope_enforce(self, value):
+        path = self.root / "atta" / "config.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["scope"] = {"enforce": value}
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def test_scope_enforce_false_is_a_warning_with_the_settings_command(self):
+        self.set_scope_enforce(False)
+        before = tree(self.root)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assert_line(out, self.SCOPE_WARNING, self.SCOPE_HINT)
+        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out)
+        self.assertEqual(tree(self.root), before)
+
+    def test_scope_enforce_true_adds_no_line(self):
+        self.set_scope_enforce(True)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("El alcance FILES:", out)
+
     def test_routing_matrix_true_or_false_is_silent(self):
         for value in (True, False):
             with self.subTest(value=value):
