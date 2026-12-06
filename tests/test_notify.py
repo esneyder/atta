@@ -25,6 +25,16 @@ from atta.spine import config, notify, registry, store, watch
 HOUR = 3600
 
 
+@contextlib.contextmanager
+def found_notify_tool():
+    """The system channel finds its tool (notify-send is absent on CI runners). Channels binds
+    `shutil.which` as a default argument, so patching `shutil.which` does not reach it."""
+    real = notify.send_system
+    with mock.patch.object(notify, "send_system",
+                           lambda *a, **kw: real(*a, **{**kw, "which": lambda n: n})):
+        yield
+
+
 def run_watch(*argv, **world):
     """`atta watch notify ...` through cmd_notify; returns (exit code, stdout, stderr)."""
     from atta.spine import cli
@@ -494,7 +504,7 @@ class WatchNotifyCommandTests(Base):
             calls.append(json.loads(req.data))
             return mock.MagicMock(__enter__=lambda s: s, __exit__=lambda *a: False, status=200)
 
-        with mock.patch.object(notify.shutil, "which", lambda n: n):
+        with found_notify_tool():
             code, out, err = run_watch("notify", "--test", runner=runner, opener=opener)
         self.assertEqual((code, err), (0, ""))
         self.assertIn("sistema: ok", out)
@@ -513,7 +523,7 @@ class WatchNotifyCommandTests(Base):
             seen.append(json.loads(req.data))
             raise OSError("down")
 
-        with mock.patch.object(notify.shutil, "which", lambda n: n):
+        with found_notify_tool():
             code, out, err = run_watch(
                 "notify", "--test", "--name", "mi-proyecto",
                 runner=lambda argv, **kw: subprocess.CompletedProcess(argv, 0), opener=opener)

@@ -37,12 +37,13 @@ or `atta/memory/` folders.
 - Never push, never open pull requests, never merge, never deploy. The spine does that.
 - Never edit protected paths: `atta/**`, `.claude/**`, `.pi/**`, `.github/workflows/**`. If the
   spec needs them, stop with `STATUS: BLOCKED`.
-- Stay within the spec's `FILES:` line. If the change truly needs another file, touch it and
-  explain why under `## Changes`.
+- Stay within the spec's `FILES:` line (tests and lockfiles are always allowed). If the change
+  truly needs another file, do not touch it: write `STATUS: BLOCKED` naming the file and why.
 - Never edit files outside the spec's `FILES:` line / scope to make a failure that already
   exists on the base pass (a check red on `origin/develop` before your change, or one the
   `checks.md` lists under «Ya fallaban en la base»). Fix only the failures your change causes and
   report the others under `## Risks`.
+- A new or changed user-facing subcommand or option updates the README and help text in the same commit.
 - Never weaken, skip, delete or special-case a test to make it pass. Never hard-code expected
   outputs. Never add credentials or secrets.
 - No network installs or dependency changes unless the spec asks for them.

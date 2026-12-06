@@ -148,8 +148,9 @@ the terminal) and to keep the code already committed, and records it in job.json
 spawn instead. If the file is still missing afterwards the action is label needs-human, then a
 comment (job folder `build-missing.md`, written by `atta next` before printing) and advance to
 needs-human, with no round spent; it never spawns a third time. When the Cortadora never ran in
-the entry and an older build.md of the round exists (the job came back after a sync conflict or
-human feedback), the plain spawn says to rewrite it for this pass with the Write tool.
+the entry and an older build.md of the round exists (the job came back after a sync conflict, or
+after human feedback to a job that escalated before its first build: a human answer to a job that
+escalated from build or later opens a new round-N folder instead), the plain spawn says to rewrite it for this pass with the Write tool.
 
 Vigía REVISE cap (S9): a REVISE goes back to spec until it would be the
 `machine.MAX_SPEC_REVISE`-th one (`spec_reviews` in job.json, see machine.py); that one goes to

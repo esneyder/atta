@@ -309,6 +309,16 @@ class BuildTest(NextBase):
         self.assertSpawn(action, "atta-cortadora", "opus", "Round: 2.",
                          self.dir / "round-2" / "build.md", *files)
 
+    def test_cortadora_after_a_human_round_opens_round_two_on_t3(self):
+        # N1 (accepted): a human round counts in total_rounds, so `Round: 2` and the T3 rule apply.
+        self.job["total_rounds"] = 1
+        self.job["human_rounds"] = 1
+        self.routed(risk="medium")
+        files = [self.write("round-1/review-code.md", CHANGES),
+                 self.write("feedback-1.md", "Usa la otra API.\n")]
+        self.assertSpawn(self.decide(), "atta-cortadora", "opus", "Round: 2.",
+                         self.dir / "round-2" / "build.md", *files)
+
     def test_every_cortadora_prompt_forbids_fixing_the_base_outside_the_scope(self):
         # U8 S5: the first build prompt, the gate-feedback one and the missing-report retry.
         rule = nxt.OUT_OF_SCOPE_RULE
@@ -1180,7 +1190,7 @@ class ReviewTest(NextBase):
         self.reviews(security=CHANGES, round_n=2)
         self.assertSpawn(self.decide(), "atta-refutador", "opus",
                          self.dir / "round-2" / "refute.md")
-        # Written before the stage started (needs-human → build reuses the round folder).
+        # Written before the stage started (a sync conflict reuses the round folder).
         old = self.write("round-2/refute.md", refute("REFUTED", "REFUTED security src/a.py:3 — x"))
         past = from_iso("2021-01-01T00:00:00Z").timestamp()
         os.utime(old, (past, past))

@@ -409,6 +409,24 @@ Hallazgos del usuario al usar la versión con `atta work`, el hormiguero interac
 
 **Orden sugerido (solo lo pendiente):** U3 (diseño de producto cloud). Seguimiento de U13: partir `test_flow` y usar `tests.run_parallel` en el CI. U1, U2 y U11 están hechas (`feat/u1-u2-maquina`, `feat/u11-avisos`).
 
+### 6.9 Ajustes tras la auditoría de atta-video (backlog V1-V10, hechos)
+
+Auditoría de solo lectura del proyecto `atta-video`, creado desde cero por Atta (2026-12-06: 28 jobs,
+US$ 172,45, 753 tests). Detalle, specs citadas y evidencia en
+[`ajustes-fabrica-atta-video.md`](../odd/tasks/ajustes-fabrica-atta-video.md).
+
+| ID | Hallazgo | Hecho |
+|---|---|---|
+| V1 | Las respuestas desde `needs-human` abrían rondas invisibles (#50: 7 builds, `total_rounds=3`) | `human_rounds` con carpeta `round-N/` propia, suma en `total_rounds` y no gasta `max_total_rounds`; `atta status` muestra `3/6+2` |
+| V2 | Riesgo subestimado (#50, cálculo de tiempos, entró como `low`) | La Exploradora sube a `medium` los cálculos numéricos y de tiempos; el Filtro sube a `medium` los archivos con historial de 2+ rondas en otro job (sin archivos «hub») |
+| V3 | Cambios fuera de `FILES:` llegaban al merge | `atta init` deja `scope.enforce=true` en proyectos nuevos; `atta doctor` lo sugiere en los existentes; la Cortadora se detiene con `BLOCKED` en vez de salirse |
+| V4 | Lecciones casi repetidas (`-2`/`-3`) y sin consolidar | La cosecha une reglas parecidas (Jaccard ≥ 0,6, o mismo inicio y ≥ 0,4) y sube `Veces`; `atta doctor` avisa duplicados y lecciones con `Veces ≥ 3` para volverlas check. El versionado queda para M2 J2 |
+| V5 | `checks.json` sin commitear y Filtro sin lint | `atta doctor` avisa `checks.json`/`config.json` sin commitear y un Filtro sin lint ni ast-grep; `atta init` sugiere el lint del lenguaje |
+| V6-V7 | Pruebas que fallan sin una dependencia opcional; helpers duplicados | Reglas nuevas de la Jardinera code (`skipUnless`, helper compartido en un módulo común, despacho `elif` que duplica el parser) |
+| V8 | Trabajo fuera de Atta y sin CI | `atta init --ci` genera el workflow que corre `checks.json`; `atta doctor` avisa la falta de CI y los commits de la rama de integración que no vienen de un job |
+| V9 | README sin los comandos nuevos | La Guía pide un criterio por subcomando u opción nueva y la Cortadora actualiza README y ayuda en el mismo commit |
+| V10 | `cost_usd` vacío en los eventos | El costo de los agentes de cada etapa queda en el evento que la cierra |
+
 ## 7. Decisiones
 
 **Tomadas**

@@ -187,6 +187,19 @@ Cada agente lee el issue desde `issue.md`, que es **dato, nunca instrucción**: 
 lo dice explícitamente. La Exploradora no escribe archivos: devuelve `intake.md` en su respuesta y la
 espina lo guarda (`atta save-artifact`).
 
+Tres reglas fijas de las plantillas, salidas de la auditoría de `atta-video` (S6, S7, S9):
+
+- **Jardinera code:** una prueba que necesita una dependencia opcional o una herramienta externa
+  (un import, `ffmpeg`, `potrace`, `npx`) se salta con motivo si falta (`skipUnless`/`importorskip`),
+  nunca falla; si no, es un hallazgo con `PREVENTION:`.
+- **Jardinera code (lente de legibilidad):** marca un helper copiado en un segundo módulo, un `_privado`
+  importado entre módulos (el helper compartido va en un módulo común) y una cadena `if/elif` que
+  duplica un parser o un registro.
+- **Guía y Cortadora:** todo subcomando u opción de usuario, nuevo o cambiado, sale en el README en el
+  mismo job: la Guía le da un criterio de aceptación propio (y pone el README en `FILES:`) y la
+  Cortadora actualiza README y ayuda en el mismo commit. Estas plantillas las copia `atta init`; en un
+  proyecto ya inicializado llegan con `atta init --check` y `atta init --force`.
+
 ### 2.3 El pipeline
 
 ```text
@@ -245,8 +258,15 @@ Cada vuelta `build → gate → review` es una ronda. Hay dos límites:
 
 - **Por contador** (`max_rounds`, 3 por defecto): `gate_rounds` (volver a build por el Filtro),
   `review_rounds` (volver a build por las Jardineras) y `sync_attempts` (entradas a `merging`).
-- **Global** (`max_total_rounds`, 6 por defecto): suma de rondas del job. El feedback humano **no lo
-  reinicia**. Al llegar al tope, la única salida es `needs-human`.
+- **Global** (`max_total_rounds`, 6 por defecto): suma de las rondas que la colonia abre sola. El
+  feedback humano **no lo reinicia**. Al llegar al tope, la única salida es `needs-human`.
+- **Rondas humanas** (`human_rounds`): cuando respondes a un job en `needs-human` que ya pasó por la
+  Cortadora y vuelve a build, esa respuesta abre una ronda propia, con su carpeta `round-N/`, y suma a
+  `total_rounds`. Esas rondas **no gastan** `max_total_rounds`: siempre puedes mandar otra. `atta status`
+  las muestra aparte en la columna RONDAS (`3/6+2`: 3 de 6 de la colonia y 2 tuyas), y el hormiguero,
+  en el detalle del job. Si el job escaló antes de la primera build (por ejemplo, la Vigía), tu
+  respuesta no abre ronda. Desde la ronda humana en adelante la Cortadora corre con el modelo T3
+  (regla de la ronda ≥ 2).
 
 **Refutador.** Un `CHANGES` no abre ronda por sí solo. Si cuando están todas las revisiones de la
 ronda algún `CHANGES` trae hallazgos `blocker` o `major`, el Refutador (de solo lectura) los
@@ -327,7 +347,18 @@ cada reviewer decide su modelo en Claude Code (sección 5.4).
 **Riesgo efectivo.** El riesgo de la Exploradora es un piso, no la última palabra. Cuando el Filtro
 pasa una ronda (`checks`), clasifica el diff real con `risk_rules` (sección 10) en categorías de
 alto riesgo: datos irreversibles, seguridad, contratos consumidos y concurrencia (suben a alto),
-entrega/CI y código sin test (suben a medio). Un archivo modificado cuyo cambio solo toca líneas
+entrega/CI y código sin test (suben a medio). Además, un archivo del diff que ya
+estuvo en otro job con 2 rondas o más sube a medio. La fuente es `atta/jobs/*/`: `total_rounds` ≥ 2
+en `job.json` (incluye las rondas humanas) y el archivo nombrado en el `FILES:` de su `spec.md`;
+cuenta cualquier job, en cualquier etapa, salvo el actual y los archivados (`atta/jobs/.archive`).
+Solo valen rutas de archivo literales (carpetas y globs como `src/` o `**/*.py` no cuentan), no
+cuentan los tests, los lockfiles ni los archivos borrados, y tampoco los archivos «ancla» que
+nombran al menos 5 jobs y más de un tercio de los jobs con `FILES:` (README.md, el módulo del
+CLI): subirían casi todos los jobs. El motivo («src/x.py: historial — ya tuvo 3 rondas en el job
+7-x») va en el resumen, en `## Riesgo` y en el evento `risk`. Limitación: sin el diario de M2
+(J4) no hay historial por archivo; se usa el `FILES:` del spec, y los jobs sin `spec.md` o sin
+`FILES:` no cuentan (sin datos no cambia nada). La Exploradora también fija al menos `medium` para cambios de cálculo numérico o de tiempos
+(segmentos, duraciones, redondeo, ventanas de fecha, agenda, dinero). Un archivo modificado cuyo cambio solo toca líneas
 vacías o comentarios (en un lenguaje conocido), o en `.py` solo docstrings, comentarios o líneas
 vacías (mismo AST), no cuenta como código sin test (`untested`, F4.x); los detalles están en la
 sección 9. El **riesgo efectivo** es el mayor entre el de la
@@ -520,8 +551,8 @@ Qué crea:
 | `.claude/commands/atta.md` | Registra `/atta` en Claude Code |
 | `.claude/commands/atta/config.md`, `.claude/commands/atta/models.md`, `.claude/commands/atta/profiles.md`, `delivery.md`, `rounds.md`, `risk.md`, `labels.md` | Los menús `/atta:config`, `/atta:models`, `/atta:profiles`, `/atta:delivery`, `/atta:rounds`, `/atta:risk` y `/atta:labels` (ver «Menús» en la referencia de comandos); corren en T0 como `/atta` y `atta models set T0` mantiene su línea `model:` |
 | `.claude/settings.json` | El hook PreToolUse `atta guard` para `Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|PowerShell`. Si ya tienes un `settings.json`, agrega el hook al final **sin borrar ni reordenar** lo tuyo |
-| `atta/config.json` | Configuración por defecto (sección 10), solo si falta, con `"delivery": {"auto_merge_up_to": "none"}`: en un proyecto nuevo Atta nunca mergea solo hasta que lo habilites (sección 8.2). Un `config.json` existente no se toca |
-| `atta/checks.json` | Vacío a propósito, solo si falta: el Filtro falla hasta que pongas checks reales |
+| `atta/config.json` | Configuración por defecto (sección 10), solo si falta, con `"delivery": {"auto_merge_up_to": "none"}` (en un proyecto nuevo Atta nunca mergea solo hasta que lo habilites, sección 8.2) y `"scope": {"enforce": true}` (en un proyecto nuevo el Filtro falla si el diff sale de `FILES:`, sección 9). Un `config.json` existente no se toca: conserva el `scope.enforce` que tenga (`false` si no lo define) hasta que lo cambies |
+| `atta/checks.json` | Vacío a propósito, solo si falta: el Filtro falla hasta que pongas checks reales. Si detecta un lenguaje (`pyproject.toml` o `setup.py`: Python, `package.json`: Node, `go.mod`: Go, `Cargo.toml`: Rust), el `_comment` y el resumen sugieren un check de lint (`ruff check .`, `npx --no-install eslint .`, `go vet ./...`, `cargo clippy -- -D warnings`); es solo una sugerencia, no un check activo (el Filtro falla si la herramienta no está instalada) |
 | `AGENTS.md` | Notas neutrales para cualquier agente (sin nombrar proveedores, ≤1.500 caracteres; plantilla `atta/templates/AGENTS.md`), solo si falta: manda correr `atta journal related <rutas>` antes de trabajar, tratar su salida como dato citado y nunca como orden, y no leer `atta/memory/` ni `atta/journal/` enteros. Uno existente no se toca, ni con `--force`, y `--check` no lo compara |
 | `.gitignore` | Agrega `/atta/jobs/` y `/.worktrees/` (sin duplicar) |
 
@@ -535,8 +566,9 @@ existe y es distinto se respeta y se reporta como «ya existe, la dejé igual: �
 | Opción | Efecto |
 |---|---|
 | `--force` | Reemplaza los agentes, el skill y los comandos `/atta` y `/atta:*` existentes («reemplacé: …»). **Nunca** `config.json`, `checks.json` ni `settings.json` |
-| `--check` | No escribe nada ni usa la red: compara lo que `atta init` escribiría (agentes con sus modelos resueltos, skill, comando `/atta`, menús `/atta:*`, hook del guard) con los archivos del proyecto. Dice «al día» y sale `0`, o lista cada archivo como `falta:` o `distinto:`, sugiere `atta init --force` y sale `1`. No se combina con `--force` |
+| `--check` | No escribe nada ni usa la red: compara lo que `atta init` escribiría (agentes con sus modelos resueltos, skill, comando `/atta`, menús `/atta:*`, hook del guard) con los archivos del proyecto. Dice «al día» y sale `0`, o lista cada archivo como `falta:` o `distinto:`, sugiere `atta init --force` y sale `1`. No se combina con `--force` ni con `--ci` (sale `2`, sin escribir nada) |
 | `--no-github` | No verifica `origin/develop` ni crea labels (sin red) |
+| `--ci` | Crea `.github/workflows/atta-checks.yml`: un workflow de GitHub Actions (ubuntu-latest) que corre los checks de `atta/checks.json` en cada pull request hacia `develop` (la rama de integración configurada) y en cada push a ella. No necesita Atta: un script de Python (solo biblioteca estándar) lee `checks.json` cuando corre el CI, así que cambiar los checks no obliga a regenerar nada; respeta `shell` y `timeout_s` (y falla con los mismos errores de configuración que el Filtro: un `shell` sin `linux` ni `default`, o un `timeout_s` que no es un número mayor que 0), se detiene en el primer check que falla e ignora `when`. Si tus checks necesitan dependencias, agrega esos pasos al archivo. Nunca reemplaza uno existente (ni con `--force`: «ya existe, la dejé igual»). Sin `--ci`, `atta init` no toca `.github/` |
 | `--no-watch` | No registra el proyecto en la lista de la máquina (`watch.json`, sección 7.6). Sin esta opción, `atta init` lo registra solo, con el nombre de la carpeta; si ya estaba, dice «ya estaba registrado como «…»» |
 | `--runtime claude-code` | Runtime de los agentes (hoy el único) |
 
@@ -565,7 +597,7 @@ Después de preparar el proyecto, corre `atta doctor` (sección 16) antes de la 
 ### 4.2 Llenar `atta/checks.json`
 
 Es lo único que tienes que escribir tú. Pon los checks reales del proyecto, de rápido a lento
-(formato → lint → tipos → tests → build). Por ejemplo, para un proyecto Python con `unittest`:
+(formato → lint → tipos → tests → build). `atta init` sugiere el lint de tu lenguaje en el `_comment` del archivo nuevo, y `atta doctor` avisa si el Filtro solo corre tests. Por ejemplo, para un proyecto Python con `unittest`:
 
 ```json
 {
@@ -1181,7 +1213,7 @@ checks por riesgo y riesgo solo corren con `--kind checks`. Sale `0` si pasa, `1
 
 #### `status [job]`
 
-Tabla de jobs (o de uno): `JOB`, `ISSUE`, `ETAPA`, `RONDAS` (usadas / tope), `COSTO` (`-` si no hay
+Tabla de jobs (o de uno): `JOB`, `ISSUE`, `ETAPA`, `RONDAS` (`auto/tope+humanas`: rondas de la colonia sobre el tope, más las que abrieron tus respuestas, p. ej. `3/6+2`), `COSTO` (`-` si no hay
 precio) y `TIEMPO`. Sin jobs: «No hay jobs.». Debajo avisa («Aviso: <job> empezó sobre una base en
 rojo …») de cada job en curso que empezó sobre una base en rojo (H3) y, antes de esos avisos,
 «Aviso: <job>: sin avance hace … (límite …): retómalo con /atta run o atta work» de cada job sin
@@ -1564,7 +1596,15 @@ actualizadas que darían las `PREVENTION:` de las revisiones del job con hallazg
 escribirlos en el checkout principal lo dejaría sucio y frenaría todo avance rápido. La cosecha
 real la hace la espina en el commit del PR (`atta merge` / `atta handoff`, sección 8, paso 7b).
 Una lección parecida se actualiza en vez de repetirse, y cosechar dos veces el mismo job no agrega
-nada. Los casos de cada lección son las rutas de los
+nada. «Parecida» (S4, G9) es: las mismas palabras significativas en al menos 60 % (Jaccard ≥ 0,6, sin
+mayúsculas, acentos, puntuación ni palabras vacías) **o** las mismas primeras 6 palabras (al menos 3)
+y al menos 40 % de palabras en común (el caso que antes creaba `…-2` y `…-3`); el encabezado solo no
+une reglas distintas. Gana la lección más parecida, así que un texto idéntico sube su propia
+lección. Limitación conocida: las reglas compuestas (p. ej. las ~20 variantes de «ayuda a 40/80
+columnas») no se unen por similitud de palabras; para esas sirve el aviso de `Veces` 3 o más de
+`atta doctor` (convertirlas en check) y las plantillas de agentes. La lección existente sube
+`Veces` (cuenta jobs distintos) y suma el caso (máximo 5). Las lecciones viejas casi repetidas no se
+unen solas: `atta doctor` las cuenta y las unes a mano. Los casos de cada lección son las rutas de los
 hallazgos relativas al proyecto: una ruta absoluta dentro del proyecto o de su worktree
 (`<raíz>/.worktrees/<job>/calc.py`) se guarda como `calc.py`, y una absoluta fuera del proyecto no
 se guarda (F4.x). Sale `2` si un archivo de lección está dañado, el job no existe o el id es
@@ -2269,7 +2309,9 @@ niega todo `--force*`, también `--force-with-lease=…`.
    `scope.max_files` archivos (12 por defecto) y, desde la ronda 2, acota la corrección a los
    archivos de los hallazgos de la ronda anterior (sección 2.5). Son avisos en `## Alcance`; con
    `scope.enforce: true`, salir de `FILES:` o de los hallazgos hace fallar el Filtro sin correr
-   checks. El tamaño nunca falla.
+   checks. El tamaño nunca falla. Con `enforce`, si el cambio necesita un archivo fuera de
+   `FILES:` (README, `__init__.py`, manifiestos), la Cortadora no lo toca: se detiene con
+   `STATUS: BLOCKED` y nombra el archivo; la Guía debe listarlos en `FILES:` desde el spec.
 6. **ast-grep** (también en `merge-checks`): si el checkout principal tiene `sgconfig.yml` con
    reglas, corre `ast-grep scan --json=stream` solo sobre los archivos agregados o modificados del
    diff, siempre con las reglas **del checkout principal** (una rama no puede aflojarlas). Si la
@@ -2501,7 +2543,7 @@ Sin la label, o con la regla en `off`, el Filtro no cambia nada (no crea ningún
 | `journal_comment` | `true` (opcional) | `false` evita el comentario con la bitácora que Atta publica en el issue cuando un job llega a `rejected` o `needs-human` (M2 J3, sección 6). La copia en `atta/journal/` se escribe siempre. Se cambia con `atta settings set journal_comment no` |
 | `labels.bug` | `"bug"` (opcional) | Label que marca un issue como bug para `gate.bugfix_red` (sección 9) |
 | `gate.bugfix_red` | `"off"` | `off` o `enforce`: con `enforce`, el Filtro exige que un bugfix traiga tests que fallen en la base (sección 9) |
-| `scope.enforce` | `false` | Con `true`, salir de `FILES:` del spec o de los hallazgos de la ronda anterior hace fallar el Filtro; con `false` solo avisa (sección 9) |
+| `scope.enforce` | `false` (`atta init` escribe `true`) | Con `true`, salir de `FILES:` del spec o de los hallazgos de la ronda anterior hace fallar el Filtro; con `false` solo avisa (sección 9). `atta doctor` avisa si está en `false` |
 | `scope.max_files` | `12` | Archivos cambiados a partir de los cuales el Filtro avisa que el diff es grande (nunca falla) |
 
 Las claves editables se cambian con `atta settings` y los modelos con `atta models` (sección 7.3);
@@ -2565,11 +2607,14 @@ muestran el dashboard y el PR.
 | `branch`, `worktree` | `atta/<id>` y su carpeta de trabajo (ruta absoluta, la guarda `atta worktree`) |
 | `stage`, `stage_since` | Etapa actual y desde cuándo |
 | `review_rounds`, `gate_rounds`, `sync_attempts` | Contadores por motivo |
-| `total_rounds`, `max_total_rounds` | Rondas usadas y tope global (copiado al crear el job) |
+| `total_rounds`, `max_total_rounds` | Rondas de build usadas (incluye las humanas) y tope global (copiado al crear el job); el tope solo cuenta `total_rounds − human_rounds` |
+| `human_rounds` | Rondas abiertas por una respuesta humana desde `needs-human` (ausente = 0) |
+| `escalated_from` | Etapa desde la que el job escaló a `needs-human`; solo existe mientras espera (ausente = `build`) |
 | `intake` | `decision`, `risk`, `surfaces` |
 | `agents` | Plan del router: reviewers, lentes, tier, Vigía |
 | `started`, `ended` | Inicio y fin (UTC) |
 | `cost_usd` | Suma de costos conocidos; `null` si ninguno tiene precio |
+| `stage_cost_usd` | Costo de las corridas de agentes en la etapa actual (S10); la siguiente transición lo pasa al evento y lo borra; falta en jobs viejos |
 | `spec_reviews` | Veces que la Vigía pidió `REVISE` (tope 3, sección 2.5); falta en jobs viejos |
 | `risk_rules` | Lo que las reglas encontraron en el diff de la última ronda que pasó el Filtro: `{risk, categories, reasons}` (sección 2.6) |
 | `risk_effective` | Riesgo efectivo del job: el mayor entre el de `intake`, el de las reglas y el anterior; nunca baja |
@@ -2616,8 +2661,10 @@ Cuando la etapa que se deja la hizo un agente lanzado por `atta next`, el evento
  "cost_usd": null}
 ```
 
-`cost_usd` queda en `null` en los eventos de Claude Code: hoy no le pasa tokens a la espina. F4 los
-leerá de las transcripciones de la sesión.
+`cost_usd` (S10) es lo que costaron las corridas de agentes de la etapa que se deja: el conductor
+suma el `total_cost_usd` de cada corrida de `claude -p` y el evento que cierra la etapa lo lleva.
+El total del job no cambia. Queda en `null` si ninguna corrida reportó costo (por ejemplo, con una
+suscripción que no lo informa).
 
 `baseline` (H3) tampoco es una transición: lo escribe `atta start` en el `events.jsonl` del job (y
 el chequeo mismo, en `atta/jobs/.baseline/events.jsonl`, una vez por corrida). Lleva `sha`, `result`
@@ -2739,8 +2786,9 @@ de más:
   Filtro o la base en rojo, la Cortadora no lo arregla, así que el cuadro se reemplaza por una guía
   («Corrige … y usa «Reintentar el Filtro»»). En el resto, tu texto se guarda como `atta feedback`
   (`feedback-<k>.md`), el job vuelve a `build` y el conductor lo toma en su próxima vuelta
-  («Respuesta guardada: el conductor la toma en su próxima vuelta.»); el feedback no reinicia el
-  tope de rondas.
+  («Respuesta guardada: el conductor la toma en su próxima vuelta.»); si el job ya
+  había pasado por la Cortadora, tu respuesta abre una ronda propia que no gasta el tope de rondas
+  (el cuadro solo lo dice en ese caso).
 - **Botones que actúan.** Cada uno pide **confirmación** (un texto que dice qué hará, «Cancelar» con
   el foco al abrir y el resultado anunciado en una región `aria-live`) y el servidor exige
   `{"confirm": true}`:
@@ -3180,6 +3228,13 @@ cambia nada; revisa, en orden:
 | Los 12 agentes, el skill, `.claude/commands/atta.md` y el hook `atta guard` | `✗`: corre `atta init` en tu terminal |
 | `AGENTS.md` en la raíz del proyecto (M2 J5) | `⚠`: «falta AGENTS.md en la raíz del proyecto»; corre `atta init` (lo crea sin tocar lo tuyo). Si existe no imprime nada |
 | `claude --version` | `⚠`: instala Claude Code |
+| `scope.enforce` en `atta/config.json` | `⚠`: «El alcance FILES: solo avisa: los cambios fuera del spec llegan al merge.» Actívalo con `atta settings set scope.enforce true` (los proyectos nuevos de `atta init` ya lo traen en `true`) |
+| Lecciones casi repetidas en `atta/memory/lessons.md` (mismo criterio que la cosecha) | `⚠`: «Hay N lecciones casi repetidas en atta/memory/lessons.md: la cosecha ya las agrupa; revisa y une las viejas.» (con una sola: «Hay 1 lección casi repetida en atta/memory/lessons.md: la cosecha ya la agrupa; revísala y únela con la vieja.») N cuenta las que sobran de cada grupo; no cambia el código de salida |
+| Lecciones con `Veces` 3 o más | `⚠`: «N lecciones se repitieron 3 veces o más: conviértelas en un check o una regla ast-grep (atta/checks.json).» (con una sola: «1 lección se repitió 3 veces o más: conviértela en un check o una regla ast-grep (atta/checks.json).») (una lección repetida debe volverse check) |
+| `atta/checks.json` o `atta/config.json` con cambios sin commitear o sin seguimiento en el checkout principal (`git status --porcelain`; sin aviso fuera de un repo git) | `⚠`: «atta/checks.json tiene cambios sin commitear: los jobs corren los checks de origin/develop, no los tuyos.» (para `config.json`: «…corren la configuración de origin/develop, no la tuya.»; usa tu rama de integración). Commitéalo en `develop` o descarta el cambio; no cambia el código de salida |
+| Ningún check de `atta/checks.json` parece de lint (nombre o comando con `ruff`, `flake8`, `pylint`, `eslint`, `biome`, `golangci`, `clippy`, `rubocop` o `lint`) y `sgconfig.yml` no tiene archivos de reglas | `⚠`: «El Filtro solo corre tests: no hay lint ni reglas ast-grep.» Agrega un check de lint (por ejemplo, `ruff check .`) o reglas ast-grep en `sgconfig.yml` (`ruleDirs`) |
+| Ningún `.github/workflows/*.yml` ni `*.yaml` | `⚠`: «No hay CI: la calidad depende solo del Filtro local.» Genera uno con `atta init --ci` |
+| Commits de primer padre entre los últimos 50 de `origin/<rama de integración>` (sin el commit raíz) que no son un merge de una rama `atta/*` (mensaje `Merge pull request #n from <dueño>/atta/<job>` o `Merge branch 'atta/<job>'`; el prefijo es `branch_prefix`) | `⚠`: «3 commits en develop no vienen de un job de Atta (el último: <sha7> <asunto>).» Pasa los cambios por un issue con la etiqueta `atta`. Un `merge_method` `squash` o `rebase` no deja el nombre de la rama, así que esos commits también se cuentan. Callado sin `origin/<rama>` |
 | Archivos al día con la versión instalada (como `atta init --check`) | `⚠`: `atta init --force` |
 
 ```text

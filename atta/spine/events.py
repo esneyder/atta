@@ -2,8 +2,11 @@
 
 T12: when an agent did the stage being left, the event carries `model`, `tier` and `agent` (or
 `models`, a list of {agent, model, tier}, for the parallel reviewers), taken from the
-`pending_agent` that `atta next` recorded. `cost_usd` stays null: Claude Code does not report
-tokens to the spine yet; F4 reads them from the session transcripts.
+`pending_agent` that `atta next` recorded.
+
+S10: `cost_usd` is the cost of the agent runs made during the stage being left: the conductor
+adds each run's `total_cost_usd` to the job (`machine.add_cost`) and the closing event takes that
+per-stage sum. It stays null (absent without a model) when no run reported a cost.
 
 F4.x T3 (S3): when the job waited for a BLOCKED-BY blocker during the stage being left, the
 event carries `blocked_s` (seconds waited) and `duration_s` excludes them. A job that never

@@ -71,6 +71,13 @@ TERMINAL = frozenset(s for s, exits in TRANSITIONS.items() if not exits)
 # Rework rounds: re-entering build from these stages bumps their counter and total_rounds.
 ROUND_COUNTERS = {"gate": "gate_rounds", "review": "review_rounds"}
 
+# Human rounds (S1): a person's answer that sends a waiting job back to build opens a round of its
+# own (`human_rounds`, also in `total_rounds`) when the job escalated from build or later; the cap
+# binds only the automatic rounds (total minus human), so a person can always send another one.
+HUMAN_ROUNDS = "human_rounds"
+ESCALATED_FROM = "escalated_from"
+HUMAN_ROUND_FROM = frozenset({"build", "gate", "review", "approve", "merging", "awaiting-merge"})
+
 # Sync rework: stages whose move back to review/build is itself the sync attempt (F3.x).
 SYNC_REWORK_FROM = frozenset({"approve", "awaiting-merge"})
 
@@ -106,6 +113,24 @@ def blocked_seconds(job: dict, now: datetime) -> float | int | None:
         if start is not None:
             total += max((now - start).total_seconds(), 0.0)
     return _secs(min(total, stage_time))
+
+
+def human_rounds(job: dict) -> int:
+    """Rounds a person's answer opened from needs-human (0 for older jobs)."""
+    value = job.get(HUMAN_ROUNDS)
+    return value if isinstance(value, int) and value >= 0 else 0
+
+
+def auto_rounds(job: dict) -> int:
+    """Rework rounds the spine opened on its own: the ones `max_total_rounds` caps."""
+    return max(job["total_rounds"] - human_rounds(job), 0)
+
+
+def human_round(job: dict, to: str) -> bool:
+    """True when `needs-human → to` opens a human round (S1): back to build after the job had
+    been built (an older job without `escalated_from` counts)."""
+    return (job["stage"] == "needs-human" and to == "build"
+            and job.get(ESCALATED_FROM, "build") in HUMAN_ROUND_FROM)
 
 
 def spec_reviews(job: dict) -> int:
@@ -163,10 +188,10 @@ def check(job: dict, to: str) -> None:
             f"(REVISE); la vez {MAX_SPEC_REVISE} no vuelve a spec. Desde spec-review solo se "
             "puede ir a build o needs-human."
         )
-    # K13: total_rounds is never reset; once another round would exceed the cap,
-    # the only way out of the rework loop is needs-human.
+    # K13: total_rounds is never reset; once another automatic round would exceed the cap,
+    # the only way out of the rework loop is needs-human (human rounds never count, S1).
     if to == "build" and frm in ROUND_COUNTERS:
-        total, cap = job["total_rounds"], job["max_total_rounds"]
+        total, cap = auto_rounds(job), job["max_total_rounds"]
         if total + 1 > cap:
             raise Refused(
                 f"Tope global alcanzado en {job['id']}: {total} de {cap} rondas. "
@@ -182,6 +207,13 @@ def apply(job: dict, to: str, now: datetime) -> dict:
     if counter:
         new[counter] = job[counter] + 1
         new["total_rounds"] = job["total_rounds"] + 1
+    if human_round(job, to):
+        new[HUMAN_ROUNDS] = human_rounds(job) + 1
+        new["total_rounds"] = job["total_rounds"] + 1
+    if to == "needs-human":
+        new[ESCALATED_FROM] = frm
+    elif frm == "needs-human":
+        new.pop(ESCALATED_FROM, None)
     if to == "merging" or (frm in SYNC_REWORK_FROM and to in ("review", "build")):
         new["sync_attempts"] = job["sync_attempts"] + 1
     if frm == "spec-review" and to in ("spec", "needs-human"):
@@ -192,6 +224,7 @@ def apply(job: dict, to: str, now: datetime) -> dict:
         new["ended"] = to_iso(now)
     new.pop(BLOCKED_SINCE, None)
     new.pop(BLOCKED_S, None)
+    new.pop(STAGE_COST, None)
     return new
 
 
@@ -207,6 +240,16 @@ def _from_pending(pending, stage: str) -> tuple:
     return None, None, None, None
 
 
+STAGE_COST = "stage_cost_usd"  # S10: agent runs' cost in the current stage; apply() resets it
+
+
+def _stage_cost(job: dict) -> float | None:
+    value = job.get(STAGE_COST)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
 def add_cost(store: JobStore, jid: str, cost_usd) -> float | None:
     """Add one agent run's cost (USD, as `claude -p` reports it) to the job's `cost_usd`, under
     its lock, without touching the stage; return the new total. A missing, non-finite, negative
@@ -218,6 +261,9 @@ def add_cost(store: JobStore, jid: str, cost_usd) -> float | None:
     with job_lock(store.job_dir(jid)):
         job = store.load(jid)
         job["cost_usd"] = round((job.get("cost_usd") or 0) + cost_usd, 6)
+        prior = job.get(STAGE_COST)
+        prior = prior if isinstance(prior, (int, float)) and not isinstance(prior, bool) else 0
+        job[STAGE_COST] = round(prior + cost_usd, 6)
         store.save(job)
         return job["cost_usd"]
 
@@ -250,6 +296,10 @@ def advance(store: JobStore, jid: str, to: str, *, now: datetime | None = None,
             model, tier, agent, models = _from_pending(pending, job["stage"])
         if cost_usd is not None:
             new["cost_usd"] = round((job.get("cost_usd") or 0) + cost_usd, 6)
+            event_cost = cost_usd
+        else:
+            # S10: the runs of the stage being left are already in the job total (add_cost).
+            event_cost = _stage_cost(job)
         duration = seconds_between(job["stage_since"], now)
         blocked = blocked_seconds(job, now)
         if blocked is not None:
@@ -257,7 +307,7 @@ def advance(store: JobStore, jid: str, to: str, *, now: datetime | None = None,
         event = make_event(
             job["id"], job["stage"], to, duration, now,
             model=model, tier=tier, tokens_in=tokens_in, tokens_out=tokens_out,
-            cost_usd=cost_usd, agent=agent, models=models, blocked_s=blocked,
+            cost_usd=event_cost, agent=agent, models=models, blocked_s=blocked,
         )
         append_event(job_dir, event)
         store.save(new)
