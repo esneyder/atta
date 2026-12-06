@@ -397,6 +397,22 @@ class CIAuditTest(DoctorBase):
         self.assertNotIn("no viene de un job de Atta", out)
         self.assertIn("Resumen: 20 bien, 0 avisos, 0 fallas.", out.splitlines())
 
+    def test_lookalike_branches_are_not_atta_jobs(self):
+        self.commit_on_develop("Merge pull request #9 from me/not-atta/x",
+                               merge_branch="not-atta/x")
+        self.commit_on_develop("Merge pull request #10 from me/regatta/x",
+                               merge_branch="regatta/x")
+        self.commit_on_develop("Merge pull request #54 from esneyder/atta/54-x",
+                               merge_branch="atta/54-x")
+        _, out = self.run_doctor()
+        self.assertIn("⚠ 2 commits en develop no vienen de un job de Atta", out)
+
+    def test_local_merge_form_is_anchored_too(self):
+        self.commit_on_develop("Merge branch 'not-atta/x'", merge_branch="not-atta/x")
+        self.commit_on_develop("Merge branch 'atta/5-x'", merge_branch="atta/5-x")
+        _, out = self.run_doctor()
+        self.assertIn("⚠ 1 commit en develop no viene de un job de Atta", out)
+
     def test_uses_the_configured_branch_prefix(self):
         path = self.root / "atta" / "config.json"
         data = json.loads(path.read_text(encoding="utf-8"))

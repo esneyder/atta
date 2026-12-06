@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -211,6 +212,25 @@ class FreshInitTest(InitBase):
 WORKFLOW = ".github/workflows/atta-checks.yml"
 
 
+class CheckWithCiTest(unittest.TestCase):
+    """B1 (S8): `--check` writes nothing, so `--ci` is rejected like `--force`, never ignored."""
+
+    def test_check_never_ignores_ci_silently(self):
+        atta = Path(__file__).resolve().parents[1] / "atta" / "bin" / "atta.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", "-b", "develop", tmp], check=True)
+            base = [sys.executable, str(atta), "init"]
+            subprocess.run(base + ["--no-github", "--no-watch"], cwd=tmp, check=True,
+                           capture_output=True)
+            proc = subprocess.run(base + ["--check", "--ci"], cwd=tmp, capture_output=True,
+                                  text=True)
+            self.assertEqual(proc.returncode, 2, proc.stdout)
+            self.assertEqual(proc.stderr.strip(),
+                             "atta init: --check no escribe nada, así que no se combina con --ci.")
+            self.assertNotIn("al día", proc.stdout)
+            self.assertFalse((Path(tmp) / ".github").exists())
+
+
 class CITest(InitBase):
     """S8 / D4: `--ci` writes a workflow that runs atta/checks.json; without it init never
     touches `.github/`."""
@@ -239,6 +259,28 @@ class CITest(InitBase):
         (work / "atta" / "checks.json").write_text(json.dumps(checks), encoding="utf-8")
         return subprocess.run([sys.executable, "-c", self.script()], cwd=str(work),
                               capture_output=True, text=True, encoding="utf-8")
+
+    def test_script_fails_on_a_shell_map_without_linux_or_default(self):
+        proc = self.run_script({"checks": [
+            {"name": "mapa", "run": "true", "shell": {"windows": "pwsh"}}]})
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn("mapa: shell no define «linux» ni «default».", proc.stderr)
+        self.assertNotIn("==>", proc.stdout)
+
+    def test_script_fails_on_an_invalid_timeout(self):
+        for bad in (0, -5, "10", True, None):
+            with self.subTest(timeout=bad):
+                proc = self.run_script({"checks": [
+                    {"name": "lento", "run": "true", "timeout_s": bad}]})
+                self.assertEqual(proc.returncode, 1, proc.stdout)
+                self.assertIn("lento: timeout_s debe ser un número mayor que 0.", proc.stderr)
+        proc = self.run_script({"timeout_s": 0, "checks": [{"name": "g", "run": "true"}]})
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn("timeout_s debe ser un número mayor que 0.", proc.stderr)
+
+    def test_script_uses_noprofile_noninteractive_for_pwsh(self):
+        self.assertIn('"pwsh": ["pwsh", "-NoProfile", "-NonInteractive", "-Command"]',
+                      self.script())
 
     def test_ci_creates_the_workflow_for_the_integration_branch(self):
         code, out, err = self.run_init(ci=True)

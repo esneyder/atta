@@ -482,6 +482,10 @@ def check(root: str | Path, *, runtime: str = "claude-code", cfg: dict | None = 
 def cmd_init(args, cfg, jobs) -> int:
     """Entry point for cli.py (`atta init`); `jobs` is unused."""
     if getattr(args, "check", False):
+        if getattr(args, "ci", False):
+            print("atta init: --check no escribe nada, así que no se combina con --ci.",
+                  file=sys.stderr)
+            return REFUSED
         return check(args.root, runtime=args.runtime, cfg=cfg)
     return run(args.root, force=args.force, no_github=args.no_github, runtime=args.runtime,
                cfg=cfg, register_watch=not args.no_watch, ci=getattr(args, "ci", False))

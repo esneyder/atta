@@ -6,7 +6,8 @@
 # atta/checks.json cuando corre el CI, no cuando se generó este archivo. Así, si cambias los
 # checks más adelante, el CI los sigue sin regenerar nada. Corre los checks en orden y se detiene
 # en el primero que falla. Respeta `shell` (en Linux: la clave `linux`, luego `default`; sin
-# `shell`, bash) y `timeout_s`. Ignora `when`: el CI siempre corre todos.
+# `shell`, bash) y `timeout_s`, y falla como el Filtro ante un `shell` sin `linux` ni `default` o
+# un `timeout_s` que no sea un número mayor que 0. Ignora `when`: el CI siempre corre todos.
 #
 # Si tus checks necesitan dependencias (pip install, npm ci…), agrega esos pasos antes del paso
 # «Checks de Atta». Este archivo es tuyo: `atta init` nunca lo reemplaza.
@@ -30,24 +31,35 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, subprocess, sys
-          FLAGS = {"bash": ["bash", "-c"], "sh": ["sh", "-c"], "pwsh": ["pwsh", "-Command"],
+          FLAGS = {"bash": ["bash", "-c"], "sh": ["sh", "-c"], "pwsh": ["pwsh", "-NoProfile", "-NonInteractive", "-Command"],
                    "powershell": ["powershell", "-Command"]}
+          def positive(value):
+              return (not isinstance(value, bool) and isinstance(value, (int, float))
+                      and value > 0)
           with open("atta/checks.json", encoding="utf-8") as fh:
               data = json.load(fh)
           checks = data.get("checks") or []
           if not checks:
               sys.exit("atta/checks.json no tiene checks: el CI siempre falla sin checks.")
+          default_timeout = data.get("timeout_s", 900)
+          if not positive(default_timeout):
+              sys.exit("atta/checks.json: timeout_s debe ser un número mayor que 0.")
           for check in checks:
               shell = check.get("shell") or "bash"
               if isinstance(shell, dict):
-                  shell = shell.get("linux") or shell.get("default") or "bash"
+                  shell = shell.get("linux") or shell.get("default")
+                  if not shell:
+                      sys.exit(f"{check['name']}: shell no define «linux» ni «default».")
+              timeout = check.get("timeout_s", default_timeout)
+              if not positive(timeout):
+                  sys.exit(f"{check['name']}: timeout_s debe ser un número mayor que 0.")
               if shell not in FLAGS:
                   sys.exit(f"{check['name']}: shell «{shell}» no soportado en el CI.")
               print(f"==> {check['name']}: {check['run']}", flush=True)
               try:
                   done = subprocess.run(
                       FLAGS[shell] + [check["run"]],
-                      timeout=check.get("timeout_s") or data.get("timeout_s") or 900)
+                      timeout=timeout)
               except subprocess.TimeoutExpired:
                   sys.exit(f"{check['name']}: se pasó del tiempo límite.")
               if done.returncode != 0:

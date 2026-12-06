@@ -351,7 +351,7 @@ def _outside(root: Path, branch: str, prefix: str) -> list[str] | None:
                   "-n", str(AUDIT_COMMITS), f"refs/remotes/origin/{branch}", "--"], root)
     if proc is None or proc.returncode != 0:
         return None
-    job = re.compile(rf"(?:from \S*|Merge branch '(?:\S*/)?){re.escape(prefix)}\S")
+    job = re.compile(rf"(?:from [^/\s]+/|Merge branch '(?:[^/\s']+/)?){re.escape(prefix)}\S")
     rows = []
     for line in proc.stdout.splitlines():
         sha, _, rest = line.partition("\t")
