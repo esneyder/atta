@@ -29,6 +29,7 @@ Config `gate.baseline`: `off` (nothing runs), `warn` (default: warn, never stop)
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -258,6 +259,17 @@ def job_test_files(entries) -> list[str]:
                    if letter[:1] != "D" and is_test_file(paths[-1])})
 
 
+def _overlay(wt: Path, job_worktree: Path, files: list[str]) -> None:
+    """Lay `files` (regular files of `job_worktree`) over the worktree `wt`."""
+    for rel in files:
+        src = Path(job_worktree) / rel
+        if src.is_symlink() or not src.is_file():
+            continue  # only regular files are laid over (a symlink or gitlink is not a test)
+        dest = wt / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)  # keeps the exec bit of a test script
+
+
 def passes_on_base(root: Path, spec: dict, base_sha: str, job_worktree: Path,
                    files: list[str], jobs_dir=None) -> bool:
     """True when every check of `spec` passes on a temporary detached worktree of `base_sha`
@@ -265,17 +277,106 @@ def passes_on_base(root: Path, spec: dict, base_sha: str, job_worktree: Path,
     scratch = Path(tempfile.mkdtemp(prefix="atta-bugfix-red-"))
     try:
         with _clean_worktree(Path(root), scratch, base_sha, jobs_dir) as wt:
-            for rel in files:
-                src = Path(job_worktree) / rel
-                if src.is_symlink() or not src.is_file():
-                    continue  # only regular files are laid over (a symlink or gitlink is not a test)
-                dest = wt / rel
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dest)  # keeps the exec bit of a test script
+            _overlay(wt, job_worktree, files)
             failure, _ = _attempt(spec, wt)
             return failure is None
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- RED against the base (P1)
+
+RED_BASE_DIR = ".red-base"
+RED, GREEN_ON_BASE = "red", "green_on_base"
+ENV_FILES, ENV_LIST = "ATTA_TEST_FILES", "ATTA_TEST_FILES_LIST"
+
+
+def new_test_files(entries, pure_renames=()) -> list[str]:
+    """The test files P1 asks to fail on the base: `job_test_files` minus pure renames (R100: the
+    same content under another name proves nothing; `pure_renames` are their new paths, see
+    `gate.pure_renames`), sorted."""
+    return [f for f in job_test_files([e for e in entries if e[0] != "R100"])
+            if f not in set(pure_renames)]
+
+
+def _red_key(base_sha: str, spec: dict, job_worktree: Path, files: list[str],
+             failing: list[str]) -> str:
+    """Cache key: the base sha, the contents of the overlaid files and the red configuration (the
+    `red` commands, or the checks plus the base-red ones the fallback subtracts)."""
+    blobs = []
+    for rel in files:
+        src = Path(job_worktree) / rel
+        if not src.is_symlink() and src.is_file():
+            blobs.append([rel, hashlib.sha256(src.read_bytes()).hexdigest()])
+    reds = [c["red"] for c in spec["checks"] if c.get("red")]
+    conf = reds or {"checks": [[c["name"], c["run"], c["shell"], c["timeout_s"]]
+                               for c in spec["checks"]], "failing": sorted(failing)}
+    blob = json.dumps([base_sha, blobs, conf], sort_keys=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _red_cache(root, jobs_dir) -> Path:
+    return Path(jobs_dir if jobs_dir is not None else project.jobs_dir(root)) / RED_BASE_DIR
+
+
+def _run_red(spec: dict, wt: Path, env: dict, failing: list[str]) -> str:
+    """RED when a red command exits nonzero (or, without any, a check that was green on the base
+    fails with the tests laid over it); SKIPPED when nothing could run; else GREEN_ON_BASE. A
+    check that cannot launch (a config failure) is neither."""
+    reds = [c["red"] for c in spec["checks"] if c.get("red")]
+    eligible = reds or [c for c in spec["checks"] if c["name"] not in failing]
+    if not eligible:  # every check is red on the base: nothing can tell (a job repairing it)
+        return "skipped"
+    unrun = False
+    for cmd in eligible:
+        try:
+            run = gate._run_check(cmd, wt, env if reds else None)
+        except gate.GateError:
+            unrun = True
+            continue
+        if not run.ok:
+            return RED
+    return "skipped" if unrun else GREEN_ON_BASE
+
+
+def red_on_base(root, cfg: dict, spec: dict, base_sha: str, job_worktree: Path,
+                files: list[str], jobs_dir=None) -> str:
+    """P1: `red`, `green_on_base` or `skipped` for the job's test `files` on `base_sha`: the
+    `red` commands of checks.json get the files in ATTA_TEST_FILES (newline separated) and
+    ATTA_TEST_FILES_LIST (a UTF-8 file, one path per line, outside the worktree); a nonzero exit
+    is red. With none, every check runs on the overlaid base and one that the cached baseline
+    had green must fail. Cached by (base sha, contents of the files, red configuration) in
+    `<jobs>/.red-base/`; `skipped` is never cached."""
+    failing = failing_checks(root, cfg, base_sha, jobs_dir=jobs_dir) or []
+    key = _red_key(base_sha, spec, job_worktree, files, failing)
+    path = _red_cache(root, jobs_dir) / f"{key}.json"
+    try:
+        cached = json.loads(path.read_text(encoding="utf-8")).get("result")
+        if cached in (RED, GREEN_ON_BASE):
+            return cached
+    except (OSError, ValueError, AttributeError):
+        pass
+    scratch = Path(tempfile.mkdtemp(prefix="atta-red-base-"))
+    try:
+        listing = scratch / "test-files.txt"
+        listing.write_text("".join(f"{f}\n" for f in files), encoding="utf-8", newline="\n")
+        env = {ENV_FILES: "\n".join(files), ENV_LIST: str(listing)}
+        with _clean_worktree(Path(root), scratch, base_sha, jobs_dir) as wt:
+            _overlay(wt, job_worktree, files)
+            result = _run_red(spec, wt, env, failing)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    if result != "skipped":
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{key}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps({"result": result, "base_sha": base_sha,
+                                       "files": files, "ts": to_iso(utcnow())}) + "\n",
+                           encoding="utf-8", newline="\n")
+            _replace(str(tmp), path)
+        except OSError:
+            pass  # a cache that cannot be written only costs a rerun
+    return result
 
 
 def _event(sha: str, result: dict) -> dict:

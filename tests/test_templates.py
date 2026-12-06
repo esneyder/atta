@@ -223,6 +223,19 @@ class StructuredContractTests(TempDirMixin, unittest.TestCase):
     def test_cortadora_updates_readme_and_help_in_the_same_commit(self):
         self._pinned("atta-cortadora", "README and help text in the same commit")
 
+    def test_cortadora_never_names_guard_config_in_a_command(self):
+        # S1: the guard denies a subagent that names .claude/ or atta/{config,checks}.json in a
+        # command (9 of 18 denials); the Cortadora reads them with the Read tool instead.
+        self._pinned("atta-cortadora", "never name `.claude/`, `atta/config.json` or "
+                                       "`atta/checks.json` in a shell command")
+        self._pinned("atta-cortadora", "read them with the Read tool")
+
+    def test_cortadora_never_feeds_python_a_heredoc(self):
+        # S1: the guard denies code piped to python/python3 by heredoc (9 of 18 denials); the
+        # script goes to a file in the system temp folder (allowed) and that file is run.
+        self._pinned("atta-cortadora", "never pass code to `python` or `python3` through a heredoc")
+        self._pinned("atta-cortadora", "system temp folder")
+
     def test_review_checklist_stays_within_the_item_cap(self):
         text = (TEMPLATES / "agents" / "atta-jardinera-code.md").read_text(encoding="utf-8")
         self.assertLessEqual(len(re.findall(r"^\d+\. ", text.split("## Core checklist")[1]

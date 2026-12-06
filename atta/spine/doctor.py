@@ -442,6 +442,23 @@ def _baseline(r: Report, root: Path, cfg: dict, is_repo: bool, jobs_dir=None) ->
                          "en rojo).")
 
 
+def _red_base(r: Report, cfg: dict, is_repo: bool) -> None:
+    """P1: announce `gate.red_base` and, when the config never set it, that its default is `warn`
+    (a project that predates the key); never touches the file."""
+    if not is_repo:
+        return
+    gate_cfg = cfg.get("gate") if isinstance(cfg.get("gate"), dict) else {}
+    mode = gate_cfg.get("red_base", "warn")
+    what = {"off": "no comprueba que los tests nuevos del job fallen en la base",
+            "warn": "avisa si los tests nuevos del job pasan también en la base, sin gastar ronda",
+            "enforce": "devuelve una ronda a la Cortadora si los tests nuevos del job pasan "
+                       "también en la base"}[mode]
+    note = ("" if "red_base" in gate_cfg else
+            "; es el valor por defecto, nuevo: para cambiarlo, atta settings set gate.red_base "
+            "off|enforce")
+    r.ok(f"gate.red_base: {mode} ({what}{note})")
+
+
 def _stalled(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
     """A1 (S7): one ⚠ per job whose running stage outlived its limit; reads job files only."""
     store = JobStore(jobs_dir if jobs_dir is not None else project.jobs_dir(root))
@@ -663,6 +680,7 @@ def collect(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> Repo
     _ci(r, root)
     _audit(r, root, is_repo, cfg)
     _baseline(r, root, cfg, is_repo, jobs_dir)
+    _red_base(r, cfg, is_repo)
     _stalled(r, root, cfg, jobs_dir)
     _legacy_lessons(r, root)
     _spine_ignored(r, root, is_repo)

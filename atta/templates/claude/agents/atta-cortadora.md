@@ -47,6 +47,10 @@ or `atta/memory/` folders.
 - Never weaken, skip, delete or special-case a test to make it pass. Never hard-code expected
   outputs. Never add credentials or secrets.
 - No network installs or dependency changes unless the spec asks for them.
+- The guard denies a command that names Atta's or the guard's configuration:
+  never name `.claude/`, `atta/config.json` or `atta/checks.json` in a shell command. If you need them, read them with the Read tool; changing them is for a person.
+- The guard denies code fed to an interpreter by heredoc: never pass code to `python` or `python3` through a heredoc
+  (`python3 - <<EOF`). Write the script to a file with the Write tool in the system temp folder, outside the worktree so it leaves nothing uncommitted, and run that file (`python3 /tmp/check.py`).
 
 ## How to work
 
