@@ -68,7 +68,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
-from . import branches, feedback, github, machine, project, registry, stall, voice, work
+from . import branches, deps, feedback, github, machine, overlap, project, registry, stall, voice, work
 from .ids import InvalidId, sanitize_id
 from .lock import LockTimeout
 from .store import JobStore, StoreError, same_dir
@@ -959,6 +959,44 @@ def conductor_notes(root: Path) -> dict[str, dict]:
     return notes
 
 
+def waiting_notes(root: Path, cfg: dict | None = None) -> dict[str, dict]:
+    """C3 (S6): per job in build that waits now, who for: {job: {"reason", "blockers"}} with the
+    same verdicts as `atta next` (BLOCKED-BY first, then the FILES: overlap unless
+    `scope.overlap` is warn or off). Read-only and fail-open: an unreadable job or spec is skipped."""
+    raws = []
+    try:
+        folders = sorted(p for p in Path(root).iterdir() if p.is_dir())
+    except OSError:
+        return {}
+    for folder in folders:
+        try:
+            data = json.loads((folder / "job.json").read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("id"), str) and \
+                isinstance(data.get("stage"), str):
+            raws.append(data)
+    scope_cfg = (cfg or {}).get("scope")
+    mode = scope_cfg.get("overlap", "wait") if isinstance(scope_cfg, dict) else "wait"
+    out: dict[str, dict] = {}
+    held = {}
+    if mode == "wait":
+        try:
+            held = overlap.verdicts(Path(root), raws, Path(root).parent.parent)
+        except Exception:  # display only: never break the board
+            held = {}
+    index = deps.by_issue([j for j in raws if isinstance(j.get("issue"), int)])
+    for job in raws:
+        if job["stage"] != "build":
+            continue
+        verdict = deps.check(job, index) if isinstance(job.get("issue"), int) else None
+        if verdict is None:
+            verdict = held.get(job["id"])
+        if verdict is not None:
+            out[job["id"]] = {"reason": verdict["reason"], "blockers": list(verdict["blockers"])}
+    return out
+
+
 def jobs_payload(root: Path, now: datetime, config_file: str | Path | None = None) -> dict:
     cfg = _config(config_file)
     jobs, warnings = collect(root, now, cfg)
@@ -966,6 +1004,10 @@ def jobs_payload(root: Path, now: datetime, config_file: str | Path | None = Non
     for job in jobs:
         if job["id"] in notes:
             job["conductor_note"] = notes[job["id"]]
+    waits = waiting_notes(root, cfg)
+    for job in jobs:
+        if job["id"] in waits:
+            job["waiting"] = waits[job["id"]]
     branch = cfg.get("integration_branch")
     max_rounds = _int(cfg.get("max_rounds"))
     return {

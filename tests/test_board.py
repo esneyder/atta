@@ -888,6 +888,65 @@ class ConductorBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
         self.assertEqual(len(ids), 5)
 
 
+class WaitingOnTests(TempDirMixin, unittest.TestCase):
+    """C3 (S6, M2): /api/jobs says that a job in build waits for an overlapping job, and on whom."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / "atta" / "jobs"
+        self.cfg = self.tmp / "config.json"
+
+    def job(self, issue, stage, files, **extra):
+        jid = f"{issue}-tarea"
+        folder = self.root / jid
+        folder.mkdir(parents=True)
+        data = {"id": jid, "issue": issue, "title": f"Tarea {issue}", "stage": stage,
+                "stage_since": "2025-06-06T11:00:00Z", "started": "2025-06-06T10:00:00Z",
+                "total_rounds": 0, **extra}
+        (folder / "job.json").write_text(json.dumps(data), encoding="utf-8")
+        (folder / "spec.md").write_text(f"# Spec\n\nFILES: {files}\n", encoding="utf-8")
+        return jid
+
+    def jobs(self, cfg=None):
+        if cfg is not None:
+            self.cfg.write_text(json.dumps(cfg), encoding="utf-8")
+        payload = board.jobs_payload(self.root, NOW, self.cfg)
+        return {j["id"]: j for j in payload["jobs"]}
+
+    def test_held_job_shows_who_it_waits_for(self):
+        self.job(60, "gate", "calc.py, tests/test_calc.py", total_rounds=1)
+        held = self.job(61, "build", "calc.py, tests/test_calc.py")
+        jobs = self.jobs()
+        self.assertEqual(jobs[held]["waiting"], {
+            "reason": "espera a #60: comparte calc.py, tests/test_calc.py.", "blockers": [60]})
+        self.assertNotIn("waiting", jobs["60-tarea"])
+
+    def test_no_overlap_started_job_or_other_mode_has_no_key(self):
+        self.job(60, "gate", "calc.py", total_rounds=1)
+        free = self.job(62, "build", "other.py")
+        started = self.job(61, "build", "calc.py", total_rounds=1)
+        held = self.job(63, "build", "calc.py")
+        jobs = self.jobs()
+        self.assertTrue(all("waiting" not in jobs[j] for j in (free, started)))
+        self.assertIn("waiting", jobs[held])
+        for mode in ("warn", "off"):
+            self.assertNotIn("waiting", self.jobs({"scope": {"overlap": mode}})[held], mode)
+
+    def test_blocked_by_wait_shows_too(self):
+        self.job(60, "build", "a.py", total_rounds=1)
+        job = self.job(61, "build", "b.py", intake={"blocked_by": [60]})
+        self.assertEqual(self.jobs()[job]["waiting"],
+                         {"reason": "espera a #60: todavía no está mergeado.", "blockers": [60]})
+
+    def test_unreadable_jobs_or_specs_do_not_break_the_payload(self):
+        self.job(60, "gate", "calc.py")
+        (self.root / "70-roto").mkdir()
+        (self.root / "70-roto" / "job.json").write_text("{no", encoding="utf-8")
+        held = self.job(61, "build", "calc.py")
+        (self.root / held / "spec.md").write_bytes(b"\xff\xfe")
+        self.assertNotIn("waiting", self.jobs()[held])
+
+
 class ConductorNoteTests(ServerMixin, TempDirMixin, unittest.TestCase):
     """U7 S2: /api/jobs exposes `conductor_note` per job only when status.json has it."""
 
