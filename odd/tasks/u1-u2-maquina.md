@@ -65,3 +65,10 @@ Backlog U1 y U2 de `docs/PLAN.md` §6.8, que van como una sola pieza. Rama: `fea
   - Sin verificar: el servicio nunca se corrió en un Linux ni un Windows reales (solo definición y simulación); en Windows puede abrirse una ventana de consola; los tiempos de punta a punta (arranque, latido, parada esperando agentes) no se midieron.
   - Límites de las rebanadas: los tres commits de código (0c762ea, 8d23d01, fb49d8c) pasan cada uno de ~400 líneas; quedó así porque registro, supervisor y hormiguero se verificaron como piezas completas.
   - S9: README (§3, 4.1, 5.5, 7.5, 7.6 nueva, 12 y la tabla de estado) y PLAN §6.8 (U1 y U2 ✅, orden sugerido: U11 → U3, más el seguimiento de U13); `fabrica-automatica.md` ya estaba al día.
+- **L5** CI del PR #88. Windows falló dos veces por los tests, no por el código:
+  - rutas con `\`;
+  - `\r\n`;
+  - el escape de systemd;
+  - procesos hijos que dejaban carpetas abiertas en la limpieza de `test_watch_e2e`.
+
+  Se corrigió en `ae1a055` y `1c38a76`, y quedó todo en verde. Se fusionó a `develop`. El usuario instaló el servicio en su Mac (macOS, proyecto `atta-video` dentro de `~/Documents`): «ya levanto si problema», con el hormiguero en http://127.0.0.1:8765/. La instalación real en Linux y Windows sigue sin probarse.

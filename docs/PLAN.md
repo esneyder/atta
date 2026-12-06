@@ -173,7 +173,7 @@ por ruta (G12). Queda **documentado para revisar**, no planificado.
 Medir con: hallazgos por ronda y categoría, **recurrencia** (un hallazgo que coincide con una lección
 ya existente es una lección que falló), tasa de captura de fresh-eyes y tasa de RED válido.
 
-### 6.4 Memoria por proyecto: mapa, bitácora y auditoría (backlog M1-M3, a revisar)
+### 6.4 Memoria por proyecto: mapa, bitácora y auditoría (backlog M1-M3; M2 diseñada, ver §6.4.1)
 
 Sale de analizar el conocimiento del proyecto de Kernia (`KERNI_DOMAIN.md` + `docs/domain/` +
 `paths.yml`, gobernados por `test/architecture_test.rb`). Atta ya aprende de sus **errores**
@@ -198,15 +198,46 @@ código. PR más grandes: medir líneas de doc por PR y tiempo de revisión.
 «contradice una decisión»; recurrencia de lecciones; cobertura del mapa (% de archivos en globs); jobs
 que tocaron un área sin actualizar su doc.
 
-**Decisiones abiertas.**
+**Decisiones (dic-2026).**
 
-1. Orden: M2 primero (determinista, barata, cierra el loop de `needs-human`) o M1 primero.
-2. Dónde vive la bitácora de los jobs que no se mergean: commit del bot en `develop`, rama
-   `atta/journal`, o solo los mergeados.
-3. La rama `docs/f4x-brain-backlog`: mergearla como contexto, renumerando su «6.2 Memoria compartida»,
-   que choca con la §6.2 de `main`.
+1. Orden: **M2 primero** (determinista, barata, cierra el loop de `needs-human`); M1 después.
+2. Bitácora de los jobs que se mergean: **commit de la espina en el PR del job** (ver §6.4.1). De los
+   que no se mergean (rechazados o escalados): **comentario en el issue + copia local**.
+3. Abierta: la rama `docs/f4x-brain-backlog`: mergearla como contexto, renumerando su «6.2 Memoria
+   compartida», que choca con la §6.2 de `main`.
 
-**Herramientas evaluadas (nov-2025, decisión tentativa).** La fuente de verdad sigue en el repo, en
+#### 6.4.1 Diseño de M2: contexto de lo ya hecho para todos los agentes
+
+**Estado actual (revisado en código, dic-2026).** Los prompts los arma `next.py` con rutas, no con
+contenido. Ningún agente recibe nada de jobs anteriores: `atta/jobs/` está en `.gitignore` y ningún
+prompt lo nombra; `atta reopen` solo deja un evento `reopened_from`. Lecciones reciben solo la Guía,
+la Cortadora y los revisores (`_Ctx.lessons`, tope 5 lecciones / 1500 caracteres); la **Exploradora**
+(sin shell, decide si el issue es viable o repetido), la Vigía, el Refutador y la Reina no reciben
+ninguna. No hay `AGENTS.md`: `atta init` solo instala `.claude/`, así que otro LLM no tiene punto de
+entrada. Y `lessons.md` **no se versiona**: `_harvest` lo escribe en el checkout principal después
+del merge y nadie lo commitea (la espina no hace `git commit` en ningún lado).
+
+**Primera entrega: las cinco capacidades juntas.**
+
+| # | Capacidad | Cómo | Tipo |
+|---|---|---|---|
+| J1 | **Bitácora determinista** `atta/journal/<job>.md` (~30 líneas) | Sin LLM, desde `events.jsonl`, `job.json` y los artefactos con los parsers que ya existen (`_FINDING_AT`, `_REFUTE_LINE`, `memory.collect`, `scope.parse_files`, `## Summary` de merge/handoff, `feedback-*.md`): issue, riesgo, enfoque del spec, archivos, rondas, hallazgos confirmados y refutados, modelos, costo, decisión de la Reina, por qué escaló y qué respondió la persona. El texto del issue entra citado | Script |
+| J2 | **La memoria viaja en el PR del job** | Tras el APPROVE de la Reina y antes del merge, la espina cosecha las lecciones y escribe la bitácora en el worktree del job y las commitea en `atta/<id>`: llegan a `develop` con el código, revisadas en el mismo PR. Versiona también `lessons.md` y deja limpio el checkout principal. Ese commit de la espina **no cuenta** para el alcance `FILES:` (K8) ni para «el diff cambió → otra revisión» (K7). Pendiente de diseñar: dos jobs en paralelo que tocan `lessons.md` chocan al sincronizar con `develop`; la espina debe resolverlo sin LLM (por ejemplo, re-cosechar sobre la versión nueva) en vez de mandar el conflicto a la Cortadora | Script |
+| J3 | **Jobs que no se mergean** | Al llegar a `rejected` (Exploradora, tablero o `atta advance`) o al escalar a `needs-human`, la bitácora se publica como comentario en el issue (marcado, una vez por episodio, actualizable) y queda la copia local en el registro del job. Un único gancho en `machine.advance` al entrar a un estado terminal o a `needs-human`, para no depender de cada llamador | Script |
+| J4 | **Recuperación** `atta journal related <rutas\|texto>` | Stdlib: archivos en común con el diff o con `FILES:`, y palabras del título del issue; tope de entradas y caracteres. Se inyecta a la **Exploradora** (jobs y lecciones relacionados: detecta repetidos), a la **Guía** (no contradecir decisiones previas) y a la **Reina**; la Exploradora y la Reina pasan a recibir lecciones. Todo entra citado como dato, nunca como orden (§2.10). Evento `context_injected` en `events.jsonl` con las lecciones y bitácoras que recibió cada rol (M3) | Script + prompt |
+| J5 | **Cerrar el loop con personas y otros LLM** | Los `feedback-<k>.md` de `needs-human` se cosechan como lecciones igual que los `PREVENTION:`. `atta init` instala un `AGENTS.md` neutral (sin nombrar proveedores) que manda leer `atta/memory/` y `atta/journal/` antes de trabajar; `atta doctor` avisa si falta | Script + plantilla |
+
+**Riesgos.** Cambiar el alcance y K7 toca contratos que ya usan el Filtro y la sincronización: la
+unidad J2 lleva verificación independiente y su propio commit. La bitácora crece: tope por entrada,
+búsqueda por rutas sin leerla entera. Datos del issue en un repo que puede ser público: solo título y
+resumen citado, nunca logs ni salida de checks. Inyección entre jobs: bitácoras y lecciones entran
+citadas y con tope. `guard.py` debe dejar escribir `atta/journal/**` a la espina y seguir negándoselo
+a los agentes.
+
+**Medir con:** hallazgos «ya existe» o «contradice una decisión», issues repetidos detectados por la
+Exploradora, recurrencia de lecciones, tokens de Exploradora y Guía antes y después.
+
+**Herramientas evaluadas (nov-2025; Engram revisado en dic-2026, ver abajo).** La fuente de verdad sigue en el repo, en
 Markdown escrito por la espina (`lessons.md`, M1, M2). **Engram** (binario Go, SQLite+FTS5, MCP/CLI/HTTP,
 MIT, soporta Claude Code y Pi) entra solo como **adaptador opcional** (`memory.backend: engram`, apagado
 por defecto): la espina exporta lecciones y bitácora al cerrar el job (`topic_key = atta/<área>/<slug>`,
@@ -220,6 +251,19 @@ adoptar: de **OwnMem** (memoria git-native en niveles ruteo/área/tema) la entra
 «advisory» cuando su evidencia cambió, el tope de entradas que solo baja y la búsqueda que se abstiene
 diciendo por qué; de **Beads** el claim atómico (ver C1); de **rsc-brain** el desvanecimiento por tipo
 (notas expiran, decisiones quedan).
+
+**Engram y memoria compartida entre repos (revisión dic-2026, Engram 3.7.x).** Engram Cloud es
+**solo autoalojado** (`engram cloud serve` + Postgres + HTTPS); permisos por proyecto con usuarios y
+tokens; la org es una etiqueta de filtro, no un límite de acceso; el scope no es frontera de privacidad
+(todo lo de un proyecto inscrito se sincroniza); sincronización local primero, gana el último cambio;
+búsqueda FTS5 sin semántica; upsert por `topic_key` documentado vía HTTP `POST /observations` (con
+`operation_id` idempotente), no como flag del CLI `save`; sin detección automática de secretos ni
+cifrado en reposo documentado. Dentro de un repo no agrega nada (git ya comparte la memoria); su valor
+es **entre repos y equipos**. Plan por fases: (1) M2 (§6.4.1); (2) adaptador con Engram **local**
+(apagado por defecto): exporta bitácora y lecciones por HTTP con tema estable, consulta con `--all` en
+el intake y congela el resultado en el job (M3); ya comparte entre proyectos de una máquina sin
+infraestructura; (3) Engram Cloud solo con un equipo o varias máquinas, con decisión de qué proyectos se
+inscriben y verificación de seguridad.
 
 ### 6.5 Concurrencia entre jobs (backlog C1-C7, a revisar)
 
@@ -296,7 +340,7 @@ Hallazgos del usuario al usar la versión con `atta work`, el hormiguero interac
 | U8 ✅ | «RED contra la base (recomendado)»: `develop` tenía el lint en rojo, el Filtro falló el job por eso, volvió a la Cortadora y esta metió en el PR #635 tres archivos ajenos al issue. | **Hecho** en la misma rama (S3-S5): el Filtro compara cada check que falla con la caché de la base (`checks` por check); si todos ya fallaban allí, `KIND: base`, `needs-human` sin gastar ronda y sin reintento automático; si falla uno nuevo, `KIND: code` con «Ya fallaban en la base». Los prompts de la Cortadora prohiben tocar archivos fuera del alcance. Límite: una base con dos checks en rojo solo registra el primero (corte en el primer fallo). | — |
 | U9 ✅ | «Un solo conductor, siempre. Cuando corrimos /atta run y atta work a la vez, se pisaron: atta work mandó el #629 a needs-human leyendo un build.md viejo mientras la Cortadora todavía trabajaba. atta queue avisa del conflicto, pero no lo impide.» | `atta queue` y `atta start` se niegan junto a un conductor en marcha, pero `atta next`, `atta advance` y el resto de los pasos de `/atta run` no. | Que todo comando que maneja jobs se niegue junto a un conductor (salvo sus propios hijos, vía `ATTA_CONDUCTOR`), o que `/atta run` se detenga cuando `atta queue` se niega. |
 | U10 ✅ | «Ctrl+C sale caro. Cada reinicio mató lo que estaba corriendo, sea una Cortadora o el Filtro, y el trabajo empezó de cero.» | La primera señal debe esperar a los agentes en curso, pero un Ctrl+C de la terminal llega a todos los procesos del grupo en primer plano: los agentes corren en su propia sesión, los hijos de la espina (por ejemplo `atta gate`) no. | Arrancar los hijos de la espina también en su propia sesión o grupo de procesos, y documentar `atta work --pause` antes de detener el conductor. |
-| U11 | «El #629 esperó 14 h sin que nadie lo viera: hace falta un aviso (Slack o notificación)» | Un job en `needs-human` solo se ve en el hormiguero o en `atta status`; nada avisa a una persona. | Un aviso al pasar a `needs-human` (Slack, notificación del sistema o webhook), configurable. A diseñar: canal, qué datos salen de la máquina y cuándo repetir. |
+| U11 ✅ | «El #629 esperó 14 h sin que nadie lo viera: hace falta un aviso (Slack o notificación)» | Un job en `needs-human` solo se veía en el hormiguero o en `atta status`; nada avisaba a una persona. | **Hecho** (`odd/tasks/u11-avisos.md`): notificación del sistema (por defecto) y webhook compatible con Slack (`atta watch notify`); avisan `needs-human`, `needs-info` y `awaiting-merge`, con recordatorio cada 4 h (`--remind-hours`, `0` = nunca); envía el supervisor de la máquina (y `atta work` sin supervisor), sin duplicados por canal; la URL del webhook nunca se muestra y `watch.json` queda en `0600`. |
 | U12 ✅ | Reintentos del contrato de `build.md` por el formato de `## Acceptance` (#629, rondas 1 y 2; #634: una línea de subtítulo «Tabla «Caso \| Esperado» de issue.md:69-79, fila por fila:» sin ✓/✗ falló el contrato dos veces y escaló aunque ningún criterio estaba ✗). | El contrato exige que cada línea de `## Acceptance` sea un criterio con ✓/✗; una línea que no lo es cuenta como incumplimiento y el reintento no dice cuál. | Que el contrato tolere líneas que no son criterios, o que el prompt del reintento cite la línea exacta que falla; considerar que la Guía escriba los criterios como una lista corta y literal. |
 | U13 ✅ | «por que demora tanto los test ?» — la suite tarda ~4 min en macOS y 15-20 min en Windows en el CI. | Medido: ningún test es lento (máx. 3,5 s); el volumen de tests con git y procesos reales: `test_flow` 97 s (~40 %), `test_board` 32 s, `test_baseline` 19 s, `test_gate` 17 s, `test_work` 16 s. | Runner con la librería estándar que reparta los módulos entre núcleos (~4 → ~1,5 min), partir `test_flow` por clases (~1 min) y usarlo en el CI (Windows ~18 → 5-7 min, estimado). Cambio de CI: verificación aparte. |
 | U14 ✅ | «la Exploradora lee el checkout principal de atta-video. Ese checkout estaba en develop, pero en el commit inicial (463f8f2): nunca se había actualizado con lo mergeado» (atta-video #21). | La Exploradora, la Guía y la Vigía leen el checkout principal; nada lo ponía al día (`gate.freshness` y `atta doctor` solo avisan), así que pidió información innecesaria (needs-info). | Hecho en `feat/u14-checkout-fresco`: `fresh.refresh_main` (`git fetch` + `merge --ff-only`, sin forzar; git decide si hay cambios locales) al inicio de cada vuelta de `atta work` y en `atta queue`; si no puede, esas tres etapas esperan con el motivo; log y `status.json` lo registran. |
@@ -314,7 +358,7 @@ Hallazgos del usuario al usar la versión con `atta work`, el hormiguero interac
 
 **U12 (PR #63):** `## Acceptance` de `build.md` tolera líneas en blanco, subtítulos `###` y líneas sin ✓/✗ que no traen un criterio de `spec.md` (#634 escaló por un subtítulo «Tabla «Caso | Esperado»…»); el reintento cita la línea y la regla rota. Hecho en `fix/build-acceptance-contract`.
 
-**Orden sugerido (solo lo pendiente):** U11 (aviso de `needs-human`) → U3 (diseño de producto cloud). Seguimiento de U13: partir `test_flow` y usar `tests.run_parallel` en el CI. U1 y U2 están hechas (`feat/u1-u2-maquina`).
+**Orden sugerido (solo lo pendiente):** U3 (diseño de producto cloud). Seguimiento de U13: partir `test_flow` y usar `tests.run_parallel` en el CI. U1, U2 y U11 están hechas (`feat/u1-u2-maquina`, `feat/u11-avisos`).
 
 ## 7. Decisiones
 

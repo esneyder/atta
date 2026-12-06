@@ -42,11 +42,15 @@ class Base(TempDirMixin, unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.now = 1_000_000.0
         self.spawned, self.stopped, self.stop_dirs = [], [], []
+        self.notified = []  # U11: never send a real notice from a supervisor test
         self.locked, self.paused = set(), set()
         self.sup = supervisor.Supervisor(
             spawner=self.spawn, stopper=self.stop, clock=lambda: self.now,
             sleep=self.sleep, lock_held=lambda p: str(p) in self.locked,
-            paused=lambda p: str(p) in self.paused)
+            paused=lambda p: str(p) in self.paused, notifier=self.notify)
+
+    def notify(self, jobs_dir, name, **kw):
+        self.notified.append((Path(jobs_dir), name, kw))
 
     def spawn(self, argv, cwd, log_path, env=None):
         child = FakeChild(argv, cwd)
@@ -487,6 +491,86 @@ class Status(Base):
         self.assertEqual(code, 1)
         self.assertIn("El supervisor está detenido", out)
         self.assertIn("atta watch install", out)
+
+
+class NotifyPass(Base):
+    """U11 S5: the supervisor announces waiting jobs of every healthy project each pass."""
+
+    def test_pass_notifies_every_healthy_project_with_the_machine_settings(self):
+        a, b = self.project("a"), self.project("b")
+        gone = self.project("gone", atta=False)
+        self.register(a, b, gone, board_port=9000,
+                      notify={"system": False, "remind_hours": 2})
+        self.sup.run_pass()
+        self.assertEqual([(str(d), n) for d, n, _ in self.notified],
+                         [(str(a / "atta" / "jobs"), "a"), (str(b / "atta" / "jobs"), "b")])
+        kw = self.notified[0][2]
+        self.assertEqual(kw["settings"], {"system": False, "webhook": None, "remind_hours": 2})
+        self.assertEqual(kw["board_port"], 9000)
+        self.assertTrue(callable(kw["log"]))
+        self.sup.run_pass()
+        self.assertEqual(len(self.notified), 4)
+
+    def test_a_channel_exception_is_logged_and_never_stops_the_pass(self):
+        a, b = self.project("a"), self.project("b")
+        self.register(a, b)
+
+        def boom(jobs_dir, name, **kw):
+            self.notified.append(name)
+            if name == "a":
+                raise RuntimeError("https://hooks.example.com/SECRET")
+
+        self.sup.notifier = boom
+        report = self.sup.run_pass()
+        self.assertEqual(self.notified, ["a", "b"])
+        self.assertEqual(len(self.conductors()), 2)
+        self.assertIn("a", report["projects"])
+        log = (self.home / "watch.log").read_text(encoding="utf-8")
+        self.assertIn("no pude avisar de a (RuntimeError)", log)
+        self.assertNotIn("SECRET", log)
+        self.assertEqual(self.heartbeat()["passes"], 1)
+
+    def test_real_notifier_sends_through_the_system_channel_once(self):
+        from atta.spine import notify, store, config
+        p = self.project("a")
+        self.register(p)
+        jobs = store.JobStore(p / "atta" / "jobs")
+        job = jobs.create(5, "Algo", None, config.with_defaults({}))
+        job.update(stage="awaiting-merge", stage_since="2025-01-01T00:00:00Z")
+        jobs.save(job)
+        sent = []
+        channels = lambda settings: notify.Channels(  # noqa: E731
+            settings, runner=lambda argv, **kw: sent.append(argv) or mock.Mock(returncode=0),
+            which=lambda n: n, platform="linux")
+
+        def notifier(jobs_dir, name, settings=None, **kw):
+            return notify.notify_project(jobs_dir, name, settings=settings,
+                                         channels=channels(settings), **kw)
+
+        self.sup.notifier = notifier
+        self.sup.run_pass()
+        self.sup.run_pass()
+        self.assertEqual(len(sent), 1)
+        self.assertIn("a #5: PR listo para tu merge", sent[0][-1])
+
+
+    def test_a_bracket_webhook_keeps_the_last_good_config(self):  # B2
+        p = self.project("a")
+        self.register(p, notify={"remind_hours": 2})
+        self.sup.run_pass()
+        self.register(p, notify={"webhook": "https://[::1/x"})
+        self.sup.run_pass()
+        self.assertEqual(self.sup.passes, 2)
+        self.assertEqual(self.notified[-1][2]["settings"]["remind_hours"], 2)
+        self.assertIn("watch.json inválido", (self.home / "watch.log").read_text(encoding="utf-8"))
+
+    def test_the_supervisor_still_notifies_for_a_paused_conductor(self):
+        p = self.project("a")
+        self.register(p)
+        self.paused.add(str(p))
+        report = self.sup.run_pass()
+        self.assertEqual(report["projects"]["a"]["state"], "pausado")
+        self.assertEqual([n for _d, n, _k in self.notified], ["a"])
 
 
 if __name__ == "__main__":
