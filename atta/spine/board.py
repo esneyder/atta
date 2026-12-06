@@ -959,10 +959,14 @@ def conductor_notes(root: Path) -> dict[str, dict]:
     return notes
 
 
-def waiting_notes(root: Path, cfg: dict | None = None) -> dict[str, dict]:
+def waiting_notes(root: Path, cfg: dict | None = None,
+                  project_root: Path | None = None) -> dict[str, dict]:
     """C3 (S6): per job in build that waits now, who for: {job: {"reason", "blockers"}} with the
     same verdicts as `atta next` (BLOCKED-BY first, then the FILES: overlap unless
-    `scope.overlap` is warn or off). Read-only and fail-open: an unreadable job or spec is skipped."""
+    `scope.overlap` is warn or off). Read-only and fail-open: an unreadable job or spec is skipped.
+    The board never asks GitHub, so a BLOCKED-BY blocker with no job counts as resolved (it may be
+    a closed issue, which `atta next` lets through): only waits that are certain are shown.
+    `project_root` (default: two levels above the jobs folder) holds the `.worktrees/` folders."""
     raws = []
     try:
         folders = sorted(p for p in Path(root).iterdir() if p.is_dir())
@@ -982,14 +986,15 @@ def waiting_notes(root: Path, cfg: dict | None = None) -> dict[str, dict]:
     held = {}
     if mode == "wait":
         try:
-            held = overlap.verdicts(Path(root), raws, Path(root).parent.parent)
+            held = overlap.verdicts(Path(root), raws, project_root or Path(root).parent.parent)
         except Exception:  # display only: never break the board
             held = {}
     index = deps.by_issue([j for j in raws if isinstance(j.get("issue"), int)])
+    no_job = lambda number: number not in index  # noqa: E731 — see the docstring
     for job in raws:
         if job["stage"] != "build":
             continue
-        verdict = deps.check(job, index) if isinstance(job.get("issue"), int) else None
+        verdict = deps.check(job, index, no_job) if isinstance(job.get("issue"), int) else None
         if verdict is None:
             verdict = held.get(job["id"])
         if verdict is not None:
@@ -997,14 +1002,15 @@ def waiting_notes(root: Path, cfg: dict | None = None) -> dict[str, dict]:
     return out
 
 
-def jobs_payload(root: Path, now: datetime, config_file: str | Path | None = None) -> dict:
+def jobs_payload(root: Path, now: datetime, config_file: str | Path | None = None,
+                 project_root: Path | None = None) -> dict:
     cfg = _config(config_file)
     jobs, warnings = collect(root, now, cfg)
     notes = conductor_notes(root)
     for job in jobs:
         if job["id"] in notes:
             job["conductor_note"] = notes[job["id"]]
-    waits = waiting_notes(root, cfg)
+    waits = waiting_notes(root, cfg, project_root)
     for job in jobs:
         if job["id"] in waits:
             job["waiting"] = waits[job["id"]]
@@ -1054,7 +1060,7 @@ def machine_payload(now: datetime) -> dict:
                     ok_cfg = False
                 if not ok_cfg:
                     raise _Unhealthy("atta/config.json no es JSON válido.")
-            payload = jobs_payload(project.jobs_dir(root), now, project.config_path(root))
+            payload = jobs_payload(project.jobs_dir(root), now, project.config_path(root), root)
         except Exception as exc:  # one broken project must never break the others
             detail = (exc.args[0] if isinstance(exc, _Unhealthy)
                       else f"No pude leer el proyecto ({type(exc).__name__}).")
@@ -1569,7 +1575,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             if self.machine:
                 self._json(200, machine_payload(self.now()))
             else:
-                self._json(200, jobs_payload(self.jobs_dir, self.now(), self.config_file))
+                self._json(200, jobs_payload(self.jobs_dir, self.now(), self.config_file,
+                                             self.project_root))
         elif raw.startswith("/api/"):
             self._api(raw, parts.query)
         elif raw.startswith("/") and raw[1:] in self.static:

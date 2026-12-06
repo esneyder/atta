@@ -932,6 +932,33 @@ class WaitingOnTests(TempDirMixin, unittest.TestCase):
         for mode in ("warn", "off"):
             self.assertNotIn("waiting", self.jobs({"scope": {"overlap": mode}})[held], mode)
 
+    def test_claimed_higher_job_holds_the_lower_one(self):
+        self.job(61, "build", "calc.py", build_claimed_at="2025-06-06T11:00:00Z")
+        held = self.job(60, "build", "calc.py")
+        jobs = self.jobs()
+        self.assertEqual(jobs[held]["waiting"],
+                         {"reason": "espera a #61: comparte calc.py.", "blockers": [61]})
+        self.assertNotIn("waiting", jobs["61-tarea"])
+
+    def test_blocker_closed_without_a_merged_job_does_not_show_a_wait(self):  # m2'
+        # #9 has no job at all (its issue may be closed): `atta next` asks GitHub, the board
+        # cannot, so it shows only waits that are certain (a blocker with a non-terminal job).
+        job = self.job(61, "build", "b.py", intake={"blocked_by": [9]})
+        self.assertNotIn("waiting", self.jobs()[job])
+        self.job(9, "gate", "a.py", total_rounds=1)
+        self.assertEqual(self.jobs()[job]["waiting"],
+                         {"reason": "espera a #9: todavía no está mergeado.", "blockers": [9]})
+
+    def test_custom_jobs_dir_uses_the_worktree_folders_of_the_project(self):  # m3'
+        project = self.tmp / "proyecto"
+        (project / ".worktrees" / "61-tarea").mkdir(parents=True)
+        self.root = self.tmp / "fuera" / "jobs"
+        self.job(60, "gate", "calc.py", total_rounds=1)
+        started = self.job(61, "build", "calc.py")
+        payload = board.jobs_payload(self.root, NOW, self.cfg, project_root=project)
+        jobs = {j["id"]: j for j in payload["jobs"]}
+        self.assertNotIn("waiting", jobs[started])
+
     def test_blocked_by_wait_shows_too(self):
         self.job(60, "build", "a.py", total_rounds=1)
         job = self.job(61, "build", "b.py", intake={"blocked_by": [60]})
