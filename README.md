@@ -1546,8 +1546,12 @@ la regla). `harvest <job>` agrega las `PREVENTION:` de las revisiones del job co
 (`CHANGES`, o `PASS` con hallazgos menores) que conservan al menos un hallazgo que el Refutador no
 refutó; un `PASS` sin hallazgos no cuenta. Una lección parecida se actualiza en vez de repetirse, y
 cosechar dos veces el mismo job no agrega nada. «Parecida» (S4, G9) es: las mismas palabras
-significativas en al menos 60 % (sin mayúsculas, acentos, puntuación ni palabras vacías) **o** las
-mismas primeras 6 palabras (el caso que antes creaba `…-2` y `…-3`); la lección existente sube
+significativas en al menos 60 % (Jaccard ≥ 0,6, sin mayúsculas, acentos, puntuación ni palabras
+vacías) **o** las mismas primeras 6 palabras y al menos 40 % de palabras en común (el caso que antes
+creaba `…-2` y `…-3`); gana la lección más parecida, así que un texto idéntico sube su propia
+lección. Limitación conocida: las reglas compuestas (p. ej. las ~20 variantes de «ayuda a 40/80
+columnas») no se unen por similitud de palabras; para esas sirve el aviso de `Veces` 3 o más de
+`atta doctor` (convertirlas en check) y las plantillas de agentes. La lección existente sube
 `Veces` (cuenta jobs distintos) y suma el caso (máximo 5), sin crear otra. Las lecciones viejas
 duplicadas no se unen solas: `atta doctor` las cuenta (ver su tabla) y las unes a mano; versionar
 `atta/memory` en git es otra tarea (M2/J2). Los casos de cada lección son las rutas de los
@@ -2991,8 +2995,8 @@ cambia nada; revisa, en orden:
 | Los 12 agentes, el skill, `.claude/commands/atta.md` y el hook `atta guard` | `✗`: corre `atta init` en tu terminal |
 | `claude --version` | `⚠`: instala Claude Code |
 | `scope.enforce` en `atta/config.json` | `⚠`: «El alcance FILES: solo avisa: los cambios fuera del spec llegan al merge.» Actívalo con `atta settings set scope.enforce true` (los proyectos nuevos de `atta init` ya lo traen en `true`) |
-| Lecciones casi repetidas en `atta/memory/lessons.md` (mismo criterio que la cosecha) | `⚠`: «Hay N lecciones casi repetidas en atta/memory/lessons.md: la cosecha ya las agrupa; revisa y une las viejas.» N cuenta las que sobran de cada grupo; no cambia el código de salida |
-| Lecciones con `Veces` 3 o más | `⚠`: «N lecciones se repitieron 3 veces o más: conviértelas en un check o una regla ast-grep (atta/checks.json).» (una lección repetida debe volverse check) |
+| Lecciones casi repetidas en `atta/memory/lessons.md` (mismo criterio que la cosecha) | `⚠`: «Hay N lecciones casi repetidas en atta/memory/lessons.md: la cosecha ya las agrupa; revisa y une las viejas.» (con una sola: «Hay 1 lección casi repetida en atta/memory/lessons.md: la cosecha ya la agrupa; revísala y únela con la vieja.») N cuenta las que sobran de cada grupo; no cambia el código de salida |
+| Lecciones con `Veces` 3 o más | `⚠`: «N lecciones se repitieron 3 veces o más: conviértelas en un check o una regla ast-grep (atta/checks.json).» (con una sola: «1 lección se repitió 3 veces o más: conviértela en un check o una regla ast-grep (atta/checks.json).») (una lección repetida debe volverse check) |
 | Archivos al día con la versión instalada (como `atta init --check`) | `⚠`: `atta init --force` |
 
 ```text

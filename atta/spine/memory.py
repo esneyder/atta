@@ -19,8 +19,10 @@ Consolidation (S4, G9): the pure functions `stem`, `find_similar` and `near_dupl
 what is "the same lesson" from the rule text alone (no slugs, no file format), so they keep
 working if the lessons move to `atta/memory/lessons/<slug>.md` (PLAN §6.4.1, M2). Two rules are the
 same lesson when their token Jaccard is ≥ 0.6 or when they share the same *stem* (the first
-MAX_SLUG_WORDS tokens, at least MIN_STEM_TOKENS of them): the rule that used to get a `-2`
-slug is exactly the one with the same stem and a different tail. Versioning the memory in git is J2.
+MAX_SLUG_WORDS tokens, at least MIN_STEM_TOKENS of them) and Jaccard ≥ STEM_SIMILARITY (0.4): the
+rule that used to get a `-2` slug is the one with the same stem and a different tail, but a stem
+alone (a template head) never merges different rules. The best score wins, so an exact duplicate
+keeps its own lesson. Versioning the memory in git is J2.
 
 Ratchet (K1, F3.x T3): `ratchet(open_issue)` calls `open_issue(lesson)` once for every lesson that is
 mechanizable (`ast-grep` or `test`), seen in RATCHET_TIMES or more jobs and still without an issue,
@@ -54,6 +56,7 @@ HARVESTED_FILE = ".harvested"
 LESSONS_LABEL = "atta/memory/lessons.md"
 
 MERGE_SIMILARITY = 0.6
+STEM_SIMILARITY = 0.4  # a shared stem merges only rules at least this similar
 SAME_SIMILARITY = 0.9
 MAX_CASES = 5
 MAX_VARIANTS = 3
@@ -136,16 +139,21 @@ def stem(rule: str) -> str:
 
 
 def rules_match(a: str, b: str) -> float:
-    """1.0 when the rules share a stem, else their Jaccard similarity."""
+    """Jaccard similarity, raised to MERGE_SIMILARITY when the rules share a stem and are at
+    least STEM_SIMILARITY alike (a template head alone is not the same rule). Exact text keeps 1.0,
+    so it beats a stem-qualified match."""
+    score = similarity(a, b)
     sa = stem(a)
-    return 1.0 if sa and sa == stem(b) else similarity(a, b)
+    if sa and sa == stem(b) and STEM_SIMILARITY <= score < MERGE_SIMILARITY:
+        return MERGE_SIMILARITY
+    return score
 
 
 def find_similar(lessons: list, rule: str):
     """(lesson, score) of the existing lesson that `rule` restates, or (None, 0.0).
 
     Compares the rule with the rule and the variants of every lesson; the best score wins
-    (the first one on ties) and must reach MERGE_SIMILARITY (a shared stem counts as 1.0)."""
+    (the first one on ties) and must reach MERGE_SIMILARITY (see rules_match)."""
     best, best_score = None, 0.0
     for lesson in lessons:
         score = max(rules_match(rule, text) for text in [lesson.rule, *lesson.variants])

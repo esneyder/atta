@@ -307,8 +307,8 @@ class LessonsHealthTest(DoctorBase):
                   self.lesson("b", "alpha beta gamma epsilon")])
         code, out = self.run_doctor()
         self.assertEqual(self.warnings(out), [
-            "⚠ Hay 1 lección casi repetida en atta/memory/lessons.md: la cosecha ya las "
-            "agrupa; revisa y une las viejas."])
+            "⚠ Hay 1 lección casi repetida en atta/memory/lessons.md: la cosecha ya la "
+            "agrupa; revísala y únela con la vieja."])
 
     def test_lessons_seen_three_times_are_candidates_to_become_a_check(self):
         self.put([self.lesson("a", "alpha beta gamma delta", 3),

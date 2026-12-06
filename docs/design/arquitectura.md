@@ -330,7 +330,7 @@ El backlog completo está en [`docs/PLAN.md`](../PLAN.md) §6.1. En F3 entraron:
 | G4 | Refutador | Un `CHANGES` con hallazgos blocker o major pasa por el Refutador antes de abrir ronda. `REFUTED` → approve; `UPHELD` o `PARTIAL` → build; un archivo mal formado se pide una vez más y después va a `needs-human` |
 | G5 | Corrección acotada | Desde la ronda 2, el Filtro compara los cambios de la ronda con los hallazgos de la anterior (`## Alcance`). Es aviso; con `scope.enforce: true` falla |
 | G6 | Rastreador | Revisor adversarial T3, solo en riesgo alto (tabla `routing` de fábrica). `atta doctor` avisa si un `routing` propio no lo incluye en `high` |
-| G9 | Memoria como tema que evoluciona | La Cultivadora actualiza la lección más parecida (similitud ≥ 0,6) o crea una; la cosecha es idempotente |
+| G9 | Memoria como tema que evoluciona | La Cultivadora actualiza la lección más parecida (Jaccard ≥ 0,6, o las mismas primeras 6 palabras y al menos 40 % de palabras en común) o crea una; la cosecha es idempotente |
 | G10 | Reporte estructurado de la Cortadora | La espina valida `build.md` (`## Summary`, `## Changes`, `## Tests`, `## Acceptance` con ✓/✗, `## Risks`); si falta algo, un reintento en la misma ronda y después `needs-human` |
 | G11 | Criterios citados textualmente | La plantilla de la Guía copia tal cual los criterios del issue y exige `FILES:` |
 | G12 | Presupuesto de contexto | Los prompts de la Guía, la Cortadora y los revisores reciben solo las lecciones relevantes para las rutas del diff (o de `FILES:`), con un tope de 1.500 caracteres |

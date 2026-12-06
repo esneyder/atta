@@ -368,8 +368,12 @@ def _lessons(r: Report, root: Path) -> None:
         return
     extra = sum(len(g) - 1 for g in memory.near_duplicate_groups(lessons))
     if extra:
-        r.warn(f"Hay {extra} {'lección casi repetida' if extra == 1 else 'lecciones casi repetidas'}"
-               f" en {memory.LESSONS_LABEL}: la cosecha ya las agrupa; revisa y une las viejas.")
+        if extra == 1:
+            r.warn(f"Hay 1 lección casi repetida en {memory.LESSONS_LABEL}: la cosecha ya la "
+                   "agrupa; revísala y únela con la vieja.")
+        else:
+            r.warn(f"Hay {extra} lecciones casi repetidas en {memory.LESSONS_LABEL}: la cosecha "
+                   "ya las agrupa; revisa y une las viejas.")
     repeated = sum(1 for l in lessons if l.times >= memory.REPEATED_TIMES)
     if repeated:
         what = ("1 lección se repitió", "conviértela") if repeated == 1 else (

@@ -362,6 +362,46 @@ class ConsolidateTest(Base):
             "Actualizada: 2025-03-04",
             ""]))
 
+    def test_exact_duplicate_of_a_dash_n_copy_bumps_that_copy_not_the_first(self):  # B1
+        head = "toda descarga define tamaño máximo y plazo total; "
+        one = head + "los enlaces duros tienen respaldo o mensaje para sistemas sin soporte"
+        two = head + "tras publicar ningún paso posterior convierte el éxito en error"
+        self.lessons.path.parent.mkdir(parents=True)
+        self.path.write_text(memory.serialize([
+            memory.Lesson("toda-descarga-define-tamano-maximo-plazo", one, [("1-a", [])], 1, "2025-03-01"),
+            memory.Lesson("toda-descarga-define-tamano-maximo-plazo-2", two, [("2-b", [])], 1, "2025-03-01"),
+        ]), encoding="utf-8")
+        self.harvest("3-c", two)
+        self.assertEqual([(l.slug, l.times, l.variants) for l in self.lessons.load()], [
+            ("toda-descarga-define-tamano-maximo-plazo", 1, []),
+            ("toda-descarga-define-tamano-maximo-plazo-2", 2, [])])
+
+    def test_shared_template_head_with_a_different_rule_is_a_new_lesson(self):  # B2
+        a = ("checklist de CLI con texto de usuario: todo mensaje que incluya texto de una librería "
+             "se traduce o se reemplaza por el mensaje del proyecto")
+        b = ("checklist de CLI con texto de usuario: todo mensaje de ayuda se mide a 40 y 80 "
+             "columnas con un test que falle si una línea supera el ancho")
+        self.assertEqual(memory.stem(a), memory.stem(b))
+        self.harvest("1-a", a)
+        self.assertEqual(self.harvest("2-b", b)["created"], 1)
+        self.assertEqual([(l.times, l.variants) for l in self.lessons.load()], [(1, []), (1, [])])
+
+    def test_distinct_tails_on_one_stem_never_lose_their_text(self):  # B2, variant eviction
+        # Tails that share < STEM_SIMILARITY with each other are different rules: each keeps its
+        # own lesson, so none depends on the variants cap (3) to survive.
+        head = "toda descarga define tamaño máximo y plazo total; "
+        tails = ["los enlaces duros tienen respaldo o mensaje para sistemas sin soporte",
+                 "tras publicar ningún paso posterior convierte el éxito en error",
+                 "cada lectura parcial respeta el tiempo restante del plazo global",
+                 "se registra el hash del archivo descargado antes de moverlo al destino",
+                 "los reintentos usan espera exponencial con tope y variación aleatoria"]
+        for i, tail in enumerate(tails, 1):
+            self.harvest(f"{i}-j", head + tail, f"f{i}.py")
+        text = self.path.read_text(encoding="utf-8")
+        for tail in tails:
+            self.assertIn(tail, text)
+        self.assertEqual([(l.times, l.variants) for l in self.lessons.load()], [(1, [])] * 5)
+
     def test_existing_dash_n_copies_do_not_attract_a_third_copy(self):
         rule = "toda descarga define tamaño máximo y plazo total, version {}"
         self.lessons.path.parent.mkdir(parents=True)
