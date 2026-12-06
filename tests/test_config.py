@@ -179,9 +179,19 @@ class ConfigTests(TempDirMixin, unittest.TestCase):
 
     def test_scope_defaults_and_partial_section(self):
         self.assertEqual(config.load_config(self.write({}))["scope"],
-                         {"enforce": False, "max_files": 12})
+                         {"enforce": False, "max_files": 12, "overlap": "wait"})
         cfg = config.load_config(self.write({"scope": {"enforce": True}}))
-        self.assertEqual(cfg["scope"], {"enforce": True, "max_files": 12})
+        self.assertEqual(cfg["scope"], {"enforce": True, "max_files": 12, "overlap": "wait"})
+
+    def test_scope_overlap_modes(self):  # C3 (S3)
+        for mode in ("wait", "warn", "off"):
+            cfg = config.load_config(self.write({"scope": {"overlap": mode}}))
+            self.assertEqual(cfg["scope"]["overlap"], mode)
+        for bad in ("enforce", "", True, None):
+            with self.subTest(bad=bad), self.assertRaises(config.ConfigError) as ctx:
+                config.load_config(self.write({"scope": {"overlap": bad}}))
+            self.assertEqual(str(ctx.exception), f"config.json: scope.overlap «{bad}» no es "
+                                                 "válido (usa: wait, warn, off).")
 
     def test_rejects_invalid_scope(self):
         cases = [

@@ -18,6 +18,7 @@ KEYS = ("integration_branch", "forbidden_branches", "branch_prefix", "max_rounds
         "max_total_rounds", "concurrency", "merge_method", "labels.queue", "labels.needs_info",
         "labels.needs_human", "labels.needs_review", "labels.ratchet", "labels.bug", "protected_paths",
         "delivery.auto_merge_up_to", "scope.enforce", "scope.max_files",
+        "scope.overlap",
         "gate.baseline", "gate.bugfix_red", "journal_comment", "guard.deny_commands", "prices_usd_per_mtok", "routing", "risk_rules", "models",
         "profile")
 NOT_KEY = "La clave «foo» no existe; mira las claves con `atta settings`."
@@ -242,6 +243,13 @@ class SetTest(SettingsBase):
         self.assertEqual(self.stored()["scope"], {"enforce": True, "max_files": 20})
         self.assertEqual(self.ok("settings", "get", "scope.max_files"), "20\n")
         self.assertRegex(self.ok("settings"), r"(?m)^scope\.enforce\s+sí \*\s+no\s+\S")
+
+    def test_scope_overlap_is_an_enum_with_wait_by_default(self):  # C3 (S3)
+        by = {s.key: s for s in settings_registry.SETTINGS}
+        self.assertEqual((by["scope.overlap"].type, by["scope.overlap"].default,
+                          by["scope.overlap"].choices), ("enum", "wait", ("wait", "warn", "off")))
+        self.ok("settings", "set", "scope.overlap", "warn")
+        self.assertEqual(self.ok("settings", "get", "scope.overlap"), "warn\n")
 
     def test_set_keeps_unknown_keys_and_models(self):
         data = self.stored()

@@ -586,6 +586,11 @@ def _hubs(history) -> set[str]:
     return {f for f, n in named.items() if n >= HUB_MIN_JOBS and n * 3 > total}
 
 
+def hub_files(history) -> set[str]:
+    """Public name of `_hubs` (C3 reuses the rule: overlap ignores hub files)."""
+    return _hubs(history)
+
+
 def rework_history_hits(paths, history, min_rounds: int = REWORK_ROUNDS):
     """Pure: [(path, job_id, rounds)] for each of `paths` named by a literal file of a history
     entry `{id, rounds, files}` with at least `min_rounds` rounds (first entry per path).
