@@ -1493,6 +1493,45 @@ class EndToEndTests(FlowBase):
         self.assertTrue(before)
 
 
+class OverlapConductorTests(WorkBase):
+    """C3: the conductor passes through a job held for sharing FILES: with the real `atta next`;
+    the wait costs one line per pass, creates no worktree and keeps `blocked_since` stable."""
+
+    def spec(self, jid, files):
+        (self.store.job_dir(jid) / "spec.md").write_text(f"# Spec\n\nFILES: {files}\n",
+                                                          encoding="utf-8")
+
+    def test_the_higher_issue_waits_each_pass_without_a_worktree(self):
+        self.write_config(concurrency=1)
+        low = self.make_job(stage="build")
+        high = self.make_job(13, "Otra tarea", stage="build")
+        for jid in (low, high):
+            self.spec(jid, "calc.py, tests/test_calc.py")
+        rows = [{"action": "resume", "issue": n, "job": jid, "stage": "build", "reason": "x"}
+                for n, jid in ((12, low), (13, high))]
+        real = work.run_spine
+
+        def next_cmd(rest):  # #12 is scripted; #13 asks the real `atta next`
+            if rest[1] == low:
+                return nxt(WAIT)
+            return real(self.root, self.jobs_dir, rest)
+
+        script = Script(queue=[work.Proc(0, json.dumps(rows), "")], next=[next_cmd])
+        reason = "espera a #12: comparte calc.py, tests/test_calc.py."
+        line = f"{high} wait {reason}"
+        first = self.once(script)
+        self.assertEqual(first.count(line), 1, first)
+        after_first = self.job_bytes(high)
+        self.assertIn(b"blocked_since", after_first)
+        second = self.once(script)
+        self.assertEqual(second.count(line), 1, second)
+        self.assertEqual(self.job_bytes(high), after_first)  # blocked_since did not move
+        self.assertEqual(script.of("worktree"), [])
+        self.assertFalse((self.root / ".worktrees").exists())
+        self.assertEqual(self.claude_calls(), [])
+        self.assertNotIn("build_claimed_at", json.loads(after_first))
+
+
 class SpineChildIsolationTests(WorkBase):  # U10 S3: Ctrl+C no mata el paso de la espina
     def run_with_popen(self, windows):
         with mock.patch.object(runner, "_is_windows", return_value=windows), \

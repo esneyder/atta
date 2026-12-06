@@ -691,6 +691,23 @@ Reglas que aplica la espina:
 `needs-info`, `needs-human` o `awaiting-merge` no ocupan cupo. `atta queue` y `atta start` lo respetan, y también las dependencias «Depende de #n» del issue (§7.2); los jobs son
 independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
 
+**Jobs que comparten archivos (C3).** Un job que va a empezar a construir compara el `FILES:` de su
+`spec.md` con el de los jobs que ya tienen trabajo abierto (`build`, `gate`, `review`, `approve`,
+`merging`, `awaiting-merge` y `needs-human` si escaló desde `build` o después: su PR sigue abierto).
+Si comparten algún archivo (los tests cuentan; una carpeta o un glob chocan con lo que cubren;
+cualquier archivo compartido hace esperar, también un README o un módulo que muchos jobs tocan: en
+proyectos pequeños casi todo queda en serie, pero sin conflictos), espera como con `BLOCKED-BY`: `atta next` imprime `wait` con «espera a #61: comparte calc.py.» (varios:
+«espera a #60 y #61: comparten calc.py, tests/test_calc.py.»), no cuenta como corriendo para `atta queue` ni `atta start` (su
+fila muestra el motivo y el cupo queda libre; el conductor `atta work` solo toma el cupo un instante en
+cada pasada para preguntarle a `atta next`, sin lanzar ningún agente ni crear el worktree) y, cuando el otro job se mergea o se rechaza, arranca sobre la base nueva. Si dos
+jobs chocan a la vez, va primero el de número de issue más bajo. Un job que ya empezó (tiene worktree,
+la Cortadora ya corrió, ya hubo una ronda de build o `atta next` ya lo aprobó: `build_claimed_at` en
+`job.json`, que se escribe con los candados de los jobs en `build` antes de pedir el worktree, así dos
+jobs que llegan casi juntos no construyen a la vez) nunca se frena; la marca sigue hasta que el job
+termina (si escala a `needs-human` desde `build` sigue bloqueando a los demás, y `merged` o `rejected`
+los libera). Un job que espera por `BLOCKED-BY` (directo o en cadena) a otro job con el que comparte archivos no es
+socio de ese otro, esté empezado o no: el que es esperado avanza y el otro sigue en su `BLOCKED-BY`. El tablero (`/api/jobs`) trae `waiting` `{reason, blockers}` en el job retenido (sin consultar GitHub: un bloqueador sin job no se muestra) y el hormiguero lo muestra («⏳ espera a #60: …» en la tarjeta y la fila, «Espera: …» en el detalle). Se configura con `scope.overlap`.
+
 **Reanudar** es correr otra vez `/atta run`: todo el estado vive en la espina, no en la conversación.
 
 ### 5.3 Cuando un job te necesita
@@ -1443,7 +1460,7 @@ no hace nada. Ver sección 8. Sale `3` si otra sesión tiene el lock de la rama 
 
 #### `next <job>`
 
-Decide la siguiente acción del job e imprime una línea JSON (sección 5.2). Sale `0`. Si el job está
+Decide la siguiente acción del job e imprime una línea JSON (sección 5.2). Sale `0`. Un job en `build` que aún no empezó y comparte `FILES:` con un job con trabajo abierto también imprime `wait` («espera a #61: comparte calc.py.», `scope.overlap`, sección 5.2) y solo escribe `blocked_since`; con `warn` avisa una vez por stderr y sigue. Si el job está
 en una etapa activa y su `BLOCKED-BY` (el que guarda `atta route`) tiene un bloqueante sin mergear, imprime `wait`
 con el motivo («espera a #7: todavía no está mergeado.»; con un bloqueante rechazado o una
 dependencia circular, «decide una persona»), igual que `atta queue` y `atta start`. Espera por los dos orígenes: el `BLOCKED-BY` de la Exploradora y el «Depende de #n» del cuerpo del issue (que `atta start` guarda en el job como `depends_on`); de esa espera
@@ -2548,6 +2565,7 @@ Sin la label, o con la regla en `off`, el Filtro no cambia nada (no crea ningún
 | `gate.bugfix_red` | `"off"` | `off` o `enforce`: con `enforce`, el Filtro exige que un bugfix traiga tests que fallen en la base (sección 9) |
 | `scope.enforce` | `false` (`atta init` escribe `true`) | Con `true`, salir de `FILES:` del spec o de los hallazgos de la ronda anterior hace fallar el Filtro; con `false` solo avisa (sección 9). `atta doctor` avisa si está en `false` |
 | `scope.max_files` | `12` | Archivos cambiados a partir de los cuales el Filtro avisa que el diff es grande (nunca falla) |
+| `scope.overlap` | `"wait"` | Qué hace un job en `build` que aún no empezó si su `FILES:` comparte archivos con un job con trabajo abierto (C3, sección 5.2): `wait` espera a que se mergee, con «espera a #61: comparte calc.py.» (no cuenta como corriendo para `atta queue` ni `atta start`; el conductor solo toma el cupo un instante por pasada para preguntarle a `atta next`); `warn` no espera y avisa una vez por stderr (`overlap_warned` en `job.json`); `off` no lo comprueba |
 
 Las claves editables se cambian con `atta settings` y los modelos con `atta models` (sección 7.3);
 `routing`, `risk_rules` y `prices_usd_per_mtok` se editan a mano. La configuración se valida al
@@ -2629,6 +2647,7 @@ muestran el dashboard y el PR.
 | `build_retry` | El reintento del contrato de `build.md`: `{round, since, mtime}` (sección 2.5) |
 | `pending_agent` | Lo que `atta next` decidió al lanzar agentes en la etapa actual: `{stage, role, agent, model, tier, at}`, o una lista de esos para los reviewers en paralelo. Lo consume y borra la siguiente transición. `tier` es el del modelo con el que corre el agente (F4.x): un modelo propio del rol (`models set --role`) registra el tier de ese modelo y recorre la cadena de fallback de ese tier; en un modelo de fallback se agrega `chain_tier`, el tier de la cadena que recorre (`atta model-failed` y `model_fallback` usan ese). Un modelo propio del rol no cambia el tier mínimo del Refutador |
 | `blocked_since`, `blocked_s` | Espera por un bloqueante de `BLOCKED-BY` en la etapa actual (F4.x): `atta next` escribe `blocked_since` la primera vez que espera y, al desbloquearse, suma esa espera a `blocked_s`. La siguiente transición la pasa al evento y borra los dos; faltan si el job nunca esperó |
+| `build_claimed_at`, `overlap_warned` | C3: `build_claimed_at` lo escribe `atta next` cuando aprueba que un job con `FILES:` empiece a construir (cuenta como «ya empezó» para los demás hasta que el job termina); `overlap_warned` marca que ya imprimió el aviso de `scope.overlap: warn`. `build_claimed_at` falta con `scope.overlap` en `warn` u `off` o si el spec no tiene `FILES:`; `overlap_warned`, salvo en `warn` |
 | `model_failures` | Los modelos en que cada agente falló por cuota, rate limit o red (`atta model-failed`): `{stage, since, agents: {agente: [modelos]}}`. Solo cuenta en la entrada a la etapa que nombra (sección 5.4) |
 | `stage_timeouts` | Los timeouts de etapa ya reportados por agente (`atta next`): `{stage, since, agents: {agente: n}}`. 1 = reintentado, 2 = dejado a una persona; solo cuenta en la entrada a la etapa que nombra |
 

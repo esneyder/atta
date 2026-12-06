@@ -73,7 +73,7 @@ DEFAULTS = {
     "risk_rules": risk.DEFAULT_RULES,
     # K8/G5 (F3 T5): the Filtro compares the diff with the spec's FILES: and the findings of
     # the previous round; `enforce` turns those warnings into failures (see scope.py).
-    "scope": {"enforce": False, "max_files": 12},
+    "scope": {"enforce": False, "max_files": 12, "overlap": "wait"},
     # H3: what Atta does when the checks already fail on the base (origin/<integration>)
     # before a job starts: `off`, `warn` (default) or `enforce` (see baseline.py).
     "gate": {"baseline": "warn"},
@@ -97,6 +97,8 @@ OPTIONAL_LABELS = {"needs_review": "atta:needs-review", "ratchet": "atta:ratchet
 
 MERGE_METHODS = ("merge", "squash", "rebase")
 BASELINE_MODES = ("off", "warn", "enforce")
+# C3: what a job does when its FILES: meet those of a job with open work (see overlap.py).
+OVERLAP_MODES = ("wait", "warn", "off")
 BUGFIX_RED_MODES = ("off", "enforce")
 RISK_LEVELS = ("none", "low", "medium", "high")
 
@@ -205,6 +207,9 @@ def validate(cfg: dict) -> dict:
     max_files = scope.get("max_files")
     if isinstance(max_files, bool) or not isinstance(max_files, int) or max_files < 1:
         raise _err("scope.max_files debe ser un entero mayor que 0.")
+    if scope.get("overlap", "wait") not in OVERLAP_MODES:
+        raise _err(f"scope.overlap «{scope.get('overlap')}» no es válido "
+                   f"(usa: {', '.join(OVERLAP_MODES)}).")
     gate = cfg["gate"]
     if not isinstance(gate, dict):
         raise _err("gate debe ser un objeto.")

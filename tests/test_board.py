@@ -888,6 +888,92 @@ class ConductorBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
         self.assertEqual(len(ids), 5)
 
 
+class WaitingOnTests(TempDirMixin, unittest.TestCase):
+    """C3 (S6, M2): /api/jobs says that a job in build waits for an overlapping job, and on whom."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / "atta" / "jobs"
+        self.cfg = self.tmp / "config.json"
+
+    def job(self, issue, stage, files, **extra):
+        jid = f"{issue}-tarea"
+        folder = self.root / jid
+        folder.mkdir(parents=True)
+        data = {"id": jid, "issue": issue, "title": f"Tarea {issue}", "stage": stage,
+                "stage_since": "2025-06-06T11:00:00Z", "started": "2025-06-06T10:00:00Z",
+                "total_rounds": 0, **extra}
+        (folder / "job.json").write_text(json.dumps(data), encoding="utf-8")
+        (folder / "spec.md").write_text(f"# Spec\n\nFILES: {files}\n", encoding="utf-8")
+        return jid
+
+    def jobs(self, cfg=None):
+        if cfg is not None:
+            self.cfg.write_text(json.dumps(cfg), encoding="utf-8")
+        payload = board.jobs_payload(self.root, NOW, self.cfg)
+        return {j["id"]: j for j in payload["jobs"]}
+
+    def test_held_job_shows_who_it_waits_for(self):
+        self.job(60, "gate", "calc.py, tests/test_calc.py", total_rounds=1)
+        held = self.job(61, "build", "calc.py, tests/test_calc.py")
+        jobs = self.jobs()
+        self.assertEqual(jobs[held]["waiting"], {
+            "reason": "espera a #60: comparte calc.py, tests/test_calc.py.", "blockers": [60]})
+        self.assertNotIn("waiting", jobs["60-tarea"])
+
+    def test_no_overlap_started_job_or_other_mode_has_no_key(self):
+        self.job(60, "gate", "calc.py", total_rounds=1)
+        free = self.job(62, "build", "other.py")
+        started = self.job(61, "build", "calc.py", total_rounds=1)
+        held = self.job(63, "build", "calc.py")
+        jobs = self.jobs()
+        self.assertTrue(all("waiting" not in jobs[j] for j in (free, started)))
+        self.assertIn("waiting", jobs[held])
+        for mode in ("warn", "off"):
+            self.assertNotIn("waiting", self.jobs({"scope": {"overlap": mode}})[held], mode)
+
+    def test_claimed_higher_job_holds_the_lower_one(self):
+        self.job(61, "build", "calc.py", build_claimed_at="2025-06-06T11:00:00Z")
+        held = self.job(60, "build", "calc.py")
+        jobs = self.jobs()
+        self.assertEqual(jobs[held]["waiting"],
+                         {"reason": "espera a #61: comparte calc.py.", "blockers": [61]})
+        self.assertNotIn("waiting", jobs["61-tarea"])
+
+    def test_blocker_closed_without_a_merged_job_does_not_show_a_wait(self):  # m2'
+        # #9 has no job at all (its issue may be closed): `atta next` asks GitHub, the board
+        # cannot, so it shows only waits that are certain (a blocker with a non-terminal job).
+        job = self.job(61, "build", "b.py", intake={"blocked_by": [9]})
+        self.assertNotIn("waiting", self.jobs()[job])
+        self.job(9, "gate", "a.py", total_rounds=1)
+        self.assertEqual(self.jobs()[job]["waiting"],
+                         {"reason": "espera a #9: todavía no está mergeado.", "blockers": [9]})
+
+    def test_custom_jobs_dir_uses_the_worktree_folders_of_the_project(self):  # m3'
+        project = self.tmp / "proyecto"
+        (project / ".worktrees" / "61-tarea").mkdir(parents=True)
+        self.root = self.tmp / "fuera" / "jobs"
+        self.job(60, "gate", "calc.py", total_rounds=1)
+        started = self.job(61, "build", "calc.py")
+        payload = board.jobs_payload(self.root, NOW, self.cfg, project_root=project)
+        jobs = {j["id"]: j for j in payload["jobs"]}
+        self.assertNotIn("waiting", jobs[started])
+
+    def test_blocked_by_wait_shows_too(self):
+        self.job(60, "build", "a.py", total_rounds=1)
+        job = self.job(61, "build", "b.py", intake={"blocked_by": [60]})
+        self.assertEqual(self.jobs()[job]["waiting"],
+                         {"reason": "espera a #60: todavía no está mergeado.", "blockers": [60]})
+
+    def test_unreadable_jobs_or_specs_do_not_break_the_payload(self):
+        self.job(60, "gate", "calc.py")
+        (self.root / "70-roto").mkdir()
+        (self.root / "70-roto" / "job.json").write_text("{no", encoding="utf-8")
+        held = self.job(61, "build", "calc.py")
+        (self.root / held / "spec.md").write_bytes(b"\xff\xfe")
+        self.assertNotIn("waiting", self.jobs()[held])
+
+
 class ConductorNoteTests(ServerMixin, TempDirMixin, unittest.TestCase):
     """U7 S2: /api/jobs exposes `conductor_note` per job only when status.json has it."""
 
@@ -957,6 +1043,29 @@ class ConductorNoteTests(ServerMixin, TempDirMixin, unittest.TestCase):
         self.assertIn("Para retomarlo, reinicia atta work o mueve el job.", js)
         self.assertIn("El guard negó un comando: ", js)
         rules = re.findall(r"\.cnote[^{]*\{[^}]*\}", css)
+        self.assertTrue(rules)
+        self.assertNotIn("--culona", "".join(rules))
+
+
+class WaitingViewTests(unittest.TestCase):
+    """C3 (S6, M2): the view shows `waiting.reason` (card, row and detail) as plain text."""
+
+    def setUp(self):
+        self.js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
+        self.css = (BOARD_DIR / "board.css").read_text(encoding="utf-8")
+
+    def test_view_renders_waiting_in_row_card_and_detail(self):
+        self.assertIn("function waitingNote(", self.js)
+        self.assertIn("j.waiting", self.js)
+        self.assertIn("cnote-wait", self.js)
+        self.assertEqual(self.js.count("waitingNote(j"), 4)  # the definition, row, card and detail
+        self.assertIn("Espera: ", self.js)
+
+    def test_waiting_text_goes_through_text_nodes_and_css_has_its_rule(self):
+        body = self.js[self.js.index("function waitingNote("):]
+        body = body[:body.index("\n  }\n")]
+        self.assertNotIn("innerHTML", body)
+        rules = re.findall(r"\.cnote-wait[^{]*\{[^}]*\}", self.css)
         self.assertTrue(rules)
         self.assertNotIn("--culona", "".join(rules))
 
