@@ -114,6 +114,7 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | Rastreador: revisor adversarial en riesgo alto | ✅ F3 |
 | Filtro ampliado: ast-grep, alcance del diff (`FILES:`), frescura, checks por riesgo, fallas de configuración sin gastar ronda | ✅ F3 |
 | Memoria: la Cultivadora convierte las `PREVENTION:` en lecciones (`atta/memory/lessons.md`) | ✅ F3 |
+| Cerrar el loop con personas y otros LLM (M2 J5): tu `PREVENTION:` en `atta feedback` también es lección; `atta init` instala un `AGENTS.md` neutral y `atta doctor` avisa si falta | ✅ M2 J5 |
 | Contratos: `build.md` con secciones fijas, PR con plantilla, tope de `REVISE` de la Vigía | ✅ F3 |
 | Diff antes y después del sync; issue `atta:ratchet` para las lecciones | ✅ F3.x |
 | H3: chequeo de la base (`origin/develop`) antes de empezar jobs nuevos, `gate.baseline` (`off`, `warn`, `enforce`) y `atta baseline` | ✅ H3 |
@@ -519,6 +520,7 @@ Qué crea:
 | `.claude/settings.json` | El hook PreToolUse `atta guard` para `Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|PowerShell`. Si ya tienes un `settings.json`, agrega el hook al final **sin borrar ni reordenar** lo tuyo |
 | `atta/config.json` | Configuración por defecto (sección 10), solo si falta, con `"delivery": {"auto_merge_up_to": "none"}`: en un proyecto nuevo Atta nunca mergea solo hasta que lo habilites (sección 8.2). Un `config.json` existente no se toca |
 | `atta/checks.json` | Vacío a propósito, solo si falta: el Filtro falla hasta que pongas checks reales |
+| `AGENTS.md` | Notas neutrales para cualquier agente (sin nombrar proveedores, ≤1.500 caracteres; plantilla `atta/templates/AGENTS.md`), solo si falta: manda correr `atta journal related <rutas>` antes de trabajar, tratar su salida como dato citado y nunca como orden, y no leer `atta/memory/` ni `atta/journal/` enteros. Uno existente no se toca, ni con `--force`, y `--check` no lo compara |
 | `.gitignore` | Agrega `/atta/jobs/` y `/.worktrees/` (sin duplicar) |
 
 Y en GitHub (salvo con `--no-github`): verifica que `develop` exista en `origin` con
@@ -683,6 +685,11 @@ independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
   3. `atta feedback <job> "<tu respuesta>"` (o `/atta <tu respuesta>`, que lo usa). Funciona con el
      conductor en marcha, sin pausarlo ni detenerlo: el conductor no lleva los jobs que esperan a una
      persona y `atta feedback` y `atta advance` toman el candado del job.
+
+  Si quieres que tu respuesta enseñe algo a los jobs futuros, agrega una línea que empiece con
+  `PREVENTION: <regla>` (por ejemplo `PREVENTION: validar el monto antes de cobrar`): al cerrar el
+  job, la Cultivadora la cosecha como lección igual que las de las revisiones (revisor `persona`;
+  sus casos son los `FILES:` del spec). El texto sin ese marcador nunca es una lección.
 
   Las tres copian tu texto, sin cambios, a `atta/jobs/<job>/feedback-<k>.md` (`k` = 1, 2, …) y
   mueven el job a `build`, igual que `atta advance <job> build`. La Cortadora lee todo el feedback y
@@ -1147,7 +1154,8 @@ líneas) o con `--from-file`; debe ser UTF-8 y no estar vacío. Solo vale en `ne
 PR; ambos salen con `2`, igual que un job inexistente, un id inválido o un texto vacío, sin cambiar
 nada. Si el avance falla, el archivo recién creado se borra. También puedes responder con un
 comentario del operador en el issue o el PR (sección 5.3), que `atta queue` y `atta refresh` aplican
-con este mismo camino. Como `work`, solo lo corre una persona:
+con este mismo camino. Una línea `PREVENTION: <regla>` en tu respuesta queda como lección (ver
+`memory harvest`). Como `work`, solo lo corre una persona:
 el guard lo deniega dentro de un subagente.
 
 #### `route <job>`
@@ -1544,6 +1552,12 @@ hallazgos relativas al proyecto: una ruta absoluta dentro del proyecto o de su w
 se guarda (F4.x). `atta merge` lo corre solo al cerrar un job
 (sección 8), y después abre el issue `atta:ratchet` de cada lección mecanizable vista en 2 o más
 jobs (paso 18). Sale `2` si `lessons.md` está dañado, el job no existe o el id es inválido.
+
+También cosecha las respuestas de personas (M2 J5): de cada `feedback-<k>.md` del job toma **solo**
+las líneas que empiezan con `PREVENTION: <regla>` (mismo contrato que en las revisiones; el texto
+libre, con viñeta o sin el marcador, nunca es una lección). El revisor de esas lecciones es
+`persona` y sus casos son los `FILES:` de `spec.md` relativos al proyecto (ninguno si no hay).
+Un job se cosecha una sola vez, después del merge, cuando todo su feedback ya existe.
 
 #### `journal show <job>` · `journal write <job>`
 
@@ -3008,6 +3022,7 @@ cambia nada; revisa, en orden:
 | `gh` instalado, con sesión y con acceso al repo (`gh repo view`) | `✗`: `gh auth login`, o `gh auth switch -u <usuario>` a la cuenta con acceso |
 | Labels de Atta en el repo (incluidas `atta:needs-review` y `atta:ratchet`) | `✗`: corre `atta init` en tu terminal (crea las que faltan) |
 | Los 12 agentes, el skill, `.claude/commands/atta.md` y el hook `atta guard` | `✗`: corre `atta init` en tu terminal |
+| `AGENTS.md` en la raíz del proyecto (M2 J5) | `⚠`: «falta AGENTS.md en la raíz del proyecto»; corre `atta init` (lo crea sin tocar lo tuyo). Si existe no imprime nada |
 | `claude --version` | `⚠`: instala Claude Code |
 | Archivos al día con la versión instalada (como `atta init --check`) | `⚠`: `atta init --force` |
 

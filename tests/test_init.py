@@ -207,6 +207,51 @@ class FreshInitTest(InitBase):
         self.assertNotIn("ya existe", out)
 
 
+class AgentsMdTest(InitBase):
+    """J5 (S6): a neutral AGENTS.md at the project root, never overwritten."""
+
+    PROVIDERS = ("claude", "anthropic", "openai", "gpt", "chatgpt", "gemini", "google", "codex",
+                 "copilot", "cursor", "llama", "mistral", "deepseek", "grok")
+
+    def agents_md(self):
+        return self.root / "AGENTS.md"
+
+    def test_init_installs_agents_md_from_the_packaged_template(self):
+        code, out, err = self.run_init(templates=project.TEMPLATES_DIR)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.agents_md().read_bytes(),
+                         (project.TEMPLATES_DIR / "AGENTS.md").read_bytes())
+        self.assertIn("creé: AGENTS.md", out)
+        self.assertNotIn(b"\r", self.agents_md().read_bytes())
+
+    def test_existing_agents_md_is_untouched_even_with_force(self):
+        self.agents_md().write_text("lo mío\n", encoding="utf-8")
+        for force in (False, True):
+            code, out, err = self.run_init(templates=project.TEMPLATES_DIR, force=force)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(self.agents_md().read_text(encoding="utf-8"), "lo mío\n")
+            self.assertIn("ya existe, la dejé igual: AGENTS.md", out)
+
+    def test_template_is_short_neutral_and_points_to_journal_related(self):
+        text = (project.TEMPLATES_DIR / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(text), 1500)
+        low = text.lower()
+        for name in self.PROVIDERS:
+            self.assertNotIn(name, low)
+        self.assertIn("atta journal related", text)
+        for whole in ("read atta/memory", "read atta/journal", "lee atta/memory",
+                      "lee atta/journal", "read the atta/memory", "read the atta/journal"):
+            self.assertNotIn(whole, low)
+        self.assertIn("never", low)  # tells agents what NOT to read whole
+        self.assertIn("data", low)
+
+    def test_check_does_not_report_agents_md(self):
+        self.run_init(templates=project.TEMPLATES_DIR)
+        self.agents_md().write_text("otro\n", encoding="utf-8")
+        diff, _ = initcmd.outdated(self.root, templates_dir=project.TEMPLATES_DIR)
+        self.assertNotIn("AGENTS.md", [rel for rel, _ in diff])
+
+
 class ExistingFilesTest(InitBase):
     def test_existing_agent_kept_without_force(self):
         target = self.root / ".claude" / "agents" / "atta-uno.md"

@@ -1,6 +1,7 @@
 """Memoria cultivada (F3 T4, S6; arquitectura §8 K1 y §10; PLAN §6.1 G9 y G12).
 
-The Cultivadora as deterministic code. `collect(job_dir)` reads every `round-*/review-*.md` and
+The Cultivadora as deterministic code. A person's `feedback-<k>.md` also counts: only its
+`PREVENTION: <rule>` lines (J5). `collect(job_dir)` reads every `round-*/review-*.md` and
 `round-*/refute*.md` of a job and keeps each `PREVENTION:` line of a review with findings (`CHANGES`, or a `PASS` with
 minors) that still has at least one finding the Refutador did not refute (a finding with any UPHELD line
 stands, as in next.py; a clean PASS never counts). `Lessons(root)` owns
@@ -179,7 +180,9 @@ def _refute_reviewer(token: str) -> str:
 
 
 def collect(job_dir: str | Path, root: str | Path | None = None) -> list[dict]:
-    """Preventions of one job: [{rule, job, reviewer, paths}] in round and reviewer order.
+    """Preventions of one job: [{rule, job, reviewer, paths}] in round and reviewer order,
+    then the `PREVENTION:` lines of a person's `feedback-<k>.md` (reviewer `persona`, paths =
+    the spec's `FILES:`; J5).
 
     Skips malformed reviews, reviews without findings (a clean PASS) and reviews whose every
     finding was REFUTED in a
@@ -219,6 +222,38 @@ def collect(job_dir: str | Path, root: str | Path | None = None) -> list[dict]:
                 if rule:
                     out.append({"rule": rule, "job": jid, "reviewer": reviewer,
                                 "paths": list(paths)})
+    out.extend(_feedback_preventions(job_dir, root))
+    return out
+
+
+_FEEDBACK = re.compile(r"feedback-\d+\.md\Z")
+FEEDBACK_REVIEWER = "persona"
+
+
+def _feedback_preventions(job_dir: Path, root) -> list[dict]:
+    """J5 (S6): `PREVENTION: <rule>` lines of the job's `feedback-<k>.md` (a person's answer
+    to `needs-human`), in file order. Same contract as a review: the marker starts the line
+    (indentation allowed); free text and bulleted mentions are never lessons. The paths are the `FILES:` of
+    the job's spec.md, relative to the project (none without spec or `FILES:`)."""
+    from . import scope  # lazy: keeps memory importable without the gate's modules
+    try:
+        names = sorted(p.name for p in job_dir.iterdir() if _FEEDBACK.match(p.name)) \
+            if job_dir.is_dir() else []
+    except OSError:
+        return []
+    names.sort(key=lambda n: int(re.search(r"\d+", n).group()))
+    paths = []
+    for entry in scope.parse_files(_read(job_dir / "spec.md")) or []:
+        path = project_rel(entry, root)
+        if path and path not in paths:
+            paths.append(path)
+    out = []
+    for name in names:
+        for m in _PREVENTION.finditer(_read(job_dir / name)):
+            rule = generalize(m.group(1))
+            if rule:
+                out.append({"rule": rule, "job": job_dir.name, "reviewer": FEEDBACK_REVIEWER,
+                            "paths": list(paths)})
     return out
 
 

@@ -154,6 +154,49 @@ class UpsertTest(Base):
         self.assertEqual(snapshot(self.path), before)
 
 
+class FeedbackHarvestTest(Base):
+    """J5 (S6): `PREVENTION:` lines of a person's `feedback-<k>.md` become lessons."""
+
+    def feedback_job(self, texts, spec="# Spec\n\nFILES: src/a.py, src/b/\n"):
+        d = self.job("5-persona")
+        if spec is not None:
+            write(d / "spec.md", spec)
+        for k, text in enumerate(texts, 1):
+            write(d / f"feedback-{k}.md", text)
+        return d
+
+    def test_feedback_prevention_is_harvested_with_spec_files(self):
+        d = self.feedback_job(["Usa otro enfoque.\nPREVENTION: validar el monto antes de cobrar\n"])
+        self.assertEqual(memory.collect(d), [
+            {"rule": "validar el monto antes de cobrar", "job": "5-persona",
+             "reviewer": "persona", "paths": ["src/a.py", "src/b/"]}])
+        result = self.lessons.harvest("5-persona", jobs_dir=self.jobs_dir, now=NOW)
+        self.assertEqual(result, {"created": 1, "updated": 0, "already": False})
+        [lesson] = self.lessons.load()
+        self.assertEqual(lesson.cases, [("5-persona", ["src/a.py", "src/b/"])])
+
+    def test_feedback_without_spec_files_has_no_paths(self):
+        d = self.feedback_job(["PREVENTION: nunca cobrar dos veces\n"], spec=None)
+        self.assertEqual(memory.collect(d)[0]["paths"], [])
+
+    def test_feedback_free_text_is_never_a_lesson(self):
+        d = self.feedback_job(["Hazlo distinto, por favor.\nCreo que prevention: no cuenta.\n"
+                               "- PREVENTION: con viñeta tampoco\n"])
+        self.assertEqual(memory.collect(d), [])
+        self.lessons.harvest("5-persona", jobs_dir=self.jobs_dir, now=NOW)
+        self.assertEqual(self.lessons.load(), [])
+
+    def test_reviews_are_collected_as_before_next_to_feedback(self):
+        d = self.feedback_job(["PREVENTION: regla de la persona\n"])
+        write(d / "round-1" / "review-code.md", review(
+            "CHANGES", [("major", "src/a.py:1")], ["regla del revisor"]))
+        self.assertEqual(memory.collect(d), [
+            {"rule": "regla del revisor", "job": "5-persona", "reviewer": "code",
+             "paths": ["src/a.py"]},
+            {"rule": "regla de la persona", "job": "5-persona", "reviewer": "persona",
+             "paths": ["src/a.py", "src/b/"]}])
+
+
 class CollectHarvestTest(Base):
     def make_job(self):
         d = self.job("7-cifrar-tokens")

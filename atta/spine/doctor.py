@@ -469,6 +469,14 @@ def _claude(r: Report, root: Path, cfg: dict) -> None:
                "Corre atta init --force en tu terminal (atta init --check muestra la lista).")
     else:
         r.ok("archivos de Claude Code al día con esta versión de Atta")
+    _agents_md(r, root)
+
+
+def _agents_md(r: Report, root: Path) -> None:
+    """J5: the neutral AGENTS.md at the project root (a warning, never a failure)."""
+    if not (root / "AGENTS.md").is_file():  # present: no line, the report stays as it was
+        r.warn("falta AGENTS.md en la raíz del proyecto: los agentes no saben consultar la "
+               "bitácora", "Corre atta init en tu terminal (lo crea sin tocar lo tuyo).")
 
 
 def collect(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> Report:

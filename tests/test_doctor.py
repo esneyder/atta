@@ -546,6 +546,26 @@ class FailureTest(DoctorBase):
         self.assert_line(out, "⚠ archivos de Atta desactualizados: .claude/agents/atta-guia.md")
 
 
+class AgentsMdTest(DoctorBase):
+    def test_missing_agents_md_is_a_warning_with_the_fix(self):
+        (self.root / "AGENTS.md").unlink()
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        lines = out.splitlines()
+        line = ("⚠ falta AGENTS.md en la raíz del proyecto: los agentes no saben consultar la "
+                "bitácora")
+        self.assertIn(line, lines, out)
+        self.assertEqual(lines[lines.index(line) + 1],
+                         "    → Corre atta init en tu terminal (lo crea sin tocar lo tuyo).")
+        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", lines)
+
+    def test_present_agents_md_has_no_warning(self):
+        code, out = self.run_doctor(no_github=True)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("falta AGENTS.md", out)
+        self.assertNotIn("AGENTS.md", out)
+
+
 class NotARepoTest(TempDirMixin, unittest.TestCase):
     def test_folder_without_git_fails(self):
         root = (self.tmp / "suelto").resolve()

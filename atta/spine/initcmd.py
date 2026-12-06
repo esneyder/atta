@@ -15,6 +15,9 @@ What it does, on the project root:
 - `atta/config.json` and `atta/checks.json` from the packaged defaults, only when missing. A new
   config.json also gets `"delivery": {"auto_merge_up_to": "none"}` (S13: «pr, más seguro», Atta
   never merges by itself until you enable it); an existing one is never modified.
+- `AGENTS.md` at the project root from `atta/templates/AGENTS.md` (J5: neutral, ≤1,500 characters,
+  points agents to `atta journal related <paths>`), only when missing: an existing one is kept
+  even with `--force`.
 - `/atta/jobs/` and `/.worktrees/` in `.gitignore` (appended, no duplicates).
 - Unless `--no-github`: checks `origin/<integration_branch>` with `git ls-remote` and creates the
   config labels with `gh label create ... --force` (`gh` is `github.command()`, like every other
@@ -227,6 +230,12 @@ def _plan(root: Path, templates: Path, runtime: str, force: bool,
             merged, changed = _merge_settings(user, template)
             data = (json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
             plan.update(dst, data if changed else None, False, owned=True)
+
+    # J5: a neutral AGENTS.md for any agent; never replaced (not even with --force) and not
+    # part of `--check`/doctor's "outdated" list: the project owns it once it exists.
+    agents_md = templates / "AGENTS.md"
+    if agents_md.is_file():
+        plan.file(root / "AGENTS.md", agents_md.read_bytes(), replaceable=False)
 
     plan.file(project.config_path(root), new_config_bytes(), replaceable=False)
     plan.file(project.checks_path(root), project.CHECKS_TEMPLATE.read_bytes(), replaceable=False)
