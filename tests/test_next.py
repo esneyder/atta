@@ -2743,13 +2743,18 @@ class OverlapInNextTest(NextBase):
             "espera a #60: comparte calc.py, tests/test_calc.py."))
 
     def test_two_unstarted_jobs_the_lower_issue_goes_first(self):  # S2
-        self.partner(20, "build")  # higher number: yields to job 12
-        self.jobs.save(self.job)
-        self.assertEqual(json.loads(self.call("next", JID)[1]), self.run_action("worktree", JID))
         lower = self.partner(5, "build")
+        self.jobs.save(self.job)
         self.assertEqual(json.loads(self.call("next", JID)[1]),
                          self.wait("espera a #5: comparte calc.py, tests/test_calc.py."))
         self.assertEqual(json.loads(self.call("next", lower)[1]), self.run_action("worktree", lower))
+        # the higher one waited and wrote no claim
+        self.assertNotIn("build_claimed_at", self.jobs.load(JID))
+
+    def test_the_higher_unstarted_partner_yields(self):  # S2
+        self.partner(20, "build")  # higher number: yields to job 12
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", JID)[1]), self.run_action("worktree", JID))
 
     def test_a_started_build_partner_blocks_even_with_a_higher_issue(self):
         self.partner(20, "build", total_rounds=1)
@@ -2800,6 +2805,88 @@ class OverlapInNextTest(NextBase):
         code, out, err = self.call("next", JID)
         self.assertEqual((code, err, json.loads(out)), (0, "", self.run_action("worktree", JID)))
         self.assertNotIn("overlap_warned", self.jobs.load(JID))
+
+    def test_claim_makes_a_later_lower_issue_wait_for_the_job_that_got_the_worktree(self):  # M1
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", JID)[1]), self.run_action("worktree", JID))
+        self.assertIn("build_claimed_at", self.jobs.load(JID))
+        lower = self.partner(5, "build")  # reaches build seconds later, before the worktree exists
+        code, out, err = self.call("next", lower)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), self.wait(
+            "espera a #12: comparte calc.py, tests/test_calc.py."))
+
+    def test_the_claim_never_holds_its_own_job_and_repeats_the_same_action(self):  # M1
+        self.jobs.save(self.job)
+        first = self.call("next", JID)
+        self.partner(5, "build")
+        self.assertEqual(self.call("next", JID), first)
+
+    def test_claim_is_written_only_when_there_is_something_to_protect(self):  # M1
+        self.spec(JID, "other.py")
+        self.partner(7, "gate", files="calc.py")
+        self.jobs.save(self.job)
+        self.call("next", JID)
+        self.assertIn("build_claimed_at", self.jobs.load(JID))  # FILES: known: claims for others
+        job2 = self.partner(9, "build", files=None)
+        self.call("next", job2)
+        self.assertNotIn("build_claimed_at", self.jobs.load(job2))
+
+    def test_warn_and_off_do_not_claim(self):  # M1
+        for mode in ("warn", "off"):
+            self.mode(mode)
+            self.jobs.save(self.job)
+            self.call("next", JID)
+            self.assertNotIn("build_claimed_at", self.jobs.load(JID), mode)
+
+    def test_a_claimer_that_escalates_from_build_keeps_blocking_and_rejected_frees(self):  # M1, S6
+        self.jobs.save(self.job)
+        self.call("next", JID)
+        job = self.jobs.load(JID)
+        job.update(stage="needs-human", escalated_from="build")
+        self.jobs.save(job)
+        lower = self.partner(5, "build")
+        self.assertEqual(json.loads(self.call("next", lower)[1])["action"], "wait")
+        job["stage"] = "rejected"
+        self.jobs.save(job)
+        self.assertEqual(json.loads(self.call("next", lower)[1]), self.run_action("worktree", lower))
+
+    def test_unstarted_partner_that_waits_on_this_job_does_not_hold_it(self):  # m1
+        # #12 (BLOCKED-BY #20) and #20 share files, both unstarted in build: #20 goes first.
+        self.job["intake"]["blocked_by"] = [20]
+        other = self.partner(20, "build")
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", other)[1]), self.run_action("worktree", other))
+        self.assertEqual(json.loads(self.call("next", JID)[1]),
+                         self.wait("espera a #20: todavía no está mergeado."))
+
+    def test_started_job_and_its_waiting_partner_never_wait_on_each_other(self):  # L5 probe
+        other = self.partner(5, "build", total_rounds=1)  # lower, already building
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", JID)[1])["action"], "wait")
+        self.assertEqual(json.loads(self.call("next", other)[1]), self.run_action("worktree", other))
+
+    def test_needs_human_without_escalated_from_blocks(self):  # L5 probe
+        self.partner(7, "needs-human")
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", JID)[1])["action"], "wait")
+
+    def test_job_without_readable_files_is_not_held(self):  # L5 probe
+        (self.dir / "spec.md").write_text("# Spec\n\nSin FILES.\n", encoding="utf-8")
+        self.partner(7, "gate")
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", JID)[1]), self.run_action("worktree", JID))
+        (self.dir / "spec.md").unlink()
+        self.assertEqual(json.loads(self.call("next", JID)[1]), self.run_action("worktree", JID))
+
+    def test_repeated_wait_leaves_job_json_identical(self):  # L5 probe
+        self.partner(7, "gate")
+        self.jobs.save(self.job)
+        self.call_at("2020-01-01T00:01:00Z", "next", JID)
+        stored = (self.dir / "job.json").read_bytes()
+        for when in ("2020-01-01T00:02:00Z", "2020-01-01T00:09:00Z"):
+            self.call_at(when, "next", JID)
+            self.assertEqual((self.dir / "job.json").read_bytes(), stored)
 
     def test_build_without_partners_starts_as_before(self):  # PRESERVE
         self.partner(7, "gate", files="other.py")

@@ -95,6 +95,22 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(got, {"action": "wait", "blockers": [7, 8], "files": ["a.py", "b.py"],
                                "reason": "espera a #7 y #8: comparten a.py, b.py."})
 
+    def test_a_claim_counts_as_started(self):  # M1
+        files = {"20-x": ["a.py"], "5-x": ["a.py"]}
+        self.assertIsNone(verdict(job(20, build_claimed_at="2020-01-01T00:00:00Z"),
+                                  [job(5)], files))
+        self.assertEqual(verdict(job(5), [job(20, build_claimed_at="t")], files)["blockers"], [20])
+
+    def test_a_lower_partner_that_waits_for_this_job_does_not_hold_it(self):  # m1
+        files = {"20-x": ["a.py"], "5-x": ["a.py"], "9-x": ["b.py"]}
+        direct = job(5, intake={"blocked_by": [20]})
+        self.assertIsNone(verdict(job(20), [direct], files))
+        mid = job(9, intake={"blocked_by": [20]})
+        chain = job(5, intake={"blocked_by": [9]})  # #5 waits for #9 which waits for #20
+        self.assertIsNone(verdict(job(20), [chain, mid], files))
+        other = job(5, intake={"blocked_by": [99]})  # waits for somebody else: still a partner
+        self.assertEqual(verdict(job(20), [other], files)["blockers"], [5])
+
     def test_the_job_never_blocks_itself(self):
         me = job(20)
         self.assertIsNone(overlap.check(me, [me], {"20-x": ["a.py"]}))

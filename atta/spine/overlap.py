@@ -18,10 +18,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import machine, risk, scope
+from . import deps, machine, risk, scope
 from .paths import WORKTREES_DIR
 
 BUILD = "build"
+CLAIM = "build_claimed_at"  # job.json: `atta next` decided this job builds (see next._overlap)
 PARTNER_STAGES = frozenset({"build", "gate", "review", "approve", "merging", "awaiting-merge"})
 
 
@@ -32,8 +33,10 @@ def mode_of(cfg: dict) -> str:
 
 def started(job: dict, has_worktree: bool = False) -> bool:
     """True when the job already began building: it has a worktree, the Cortadora was launched,
-    or a build round already ran (rework or human return to build)."""
-    if has_worktree or job.get("worktree"):
+    or a build round already ran (rework or human return to build). A claim (`build_claimed_at`,
+    written by `atta next` in the same critical section that approved the start, before it hands
+    out the worktree step) counts too: the worktree may not exist yet."""
+    if has_worktree or job.get("worktree") or job.get(CLAIM):
         return True
     rounds = job.get("total_rounds")
     if isinstance(rounds, int) and not isinstance(rounds, bool) and rounds > 0:
@@ -49,8 +52,24 @@ def _order(job: dict) -> tuple:
             job.get("id") or "")
 
 
-def is_partner(job: dict, partner: dict, partner_started: bool) -> bool:
-    """True when `partner`'s open work stops `job` (see the module doc)."""
+def _waits_on(partner: dict, job: dict, index: dict) -> bool:
+    """True when `partner` waits (BLOCKED-BY, directly or through other pending jobs) for `job`:
+    holding `job` back for it would be a wait in both directions."""
+    target, seen, todo = job.get("issue"), set(), [partner]
+    while todo:
+        for n in deps.blocked_by(todo.pop()):
+            if n == target:
+                return True
+            nxt = index.get(n)
+            if n not in seen and nxt is not None and deps.state(n, index) == deps.PENDING:
+                seen.add(n)
+                todo.append(nxt)
+    return False
+
+
+def is_partner(job: dict, partner: dict, partner_started: bool, index: dict | None = None) -> bool:
+    """True when `partner`'s open work stops `job` (see the module doc). An unstarted partner in
+    build that waits for `job` itself through BLOCKED-BY never does (no mutual wait)."""
     if partner.get("id") == job.get("id"):
         return False
     stage = partner.get("stage")
@@ -59,7 +78,8 @@ def is_partner(job: dict, partner: dict, partner_started: bool) -> bool:
     if stage not in PARTNER_STAGES:
         return False
     if stage == BUILD and not partner_started:
-        return _order(partner) < _order(job)  # two unstarted jobs: the lower issue goes first
+        # two unstarted jobs: the lower issue goes first, unless it waits for this one
+        return _order(partner) < _order(job) and not _waits_on(partner, job, index or {})
     return True
 
 
@@ -116,8 +136,9 @@ def check(job: dict, job_list: list[dict], files_of: dict, worktrees=frozenset()
         return None
     blockers: list[int] = []
     found: list[str] = []
+    index = deps.by_issue(job_list)
     for partner in sorted(job_list, key=_order):
-        if not is_partner(job, partner, started(partner, partner.get("id") in worktrees)):
+        if not is_partner(job, partner, started(partner, partner.get("id") in worktrees), index):
             continue
         hit = shared(mine, files_of.get(partner.get("id")) or [])
         if not hit:

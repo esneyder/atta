@@ -1710,28 +1710,70 @@ def _overlap(jobs, job: dict, root, cfg: dict) -> dict | None:
     """C3: the `wait` action of a job in build that has not started and shares FILES: with a job
     that has open work (`scope.overlap` wait), else None. With `warn` it never waits: the first
     time it prints one warning on stderr and remembers it in job.json (`overlap_warned`). Nothing
-    else is written; the worktree and the Cortadora come only after this passes."""
+    else is written on a wait; the worktree and the Cortadora come only after this passes.
+
+    In `wait` mode the approval is atomic across jobs (M1): the job locks of every job in build are
+    taken in id order (one rank, one order: no deadlock), the verdict is recomputed from fresh
+    job.json files and, if the job is free, it is claimed (`build_claimed_at`) before this returns,
+    so a partner that reaches build next sees it as started. The claim stays until the job ends
+    (an escalation from build keeps blocking by S6; merged or rejected frees)."""
     mode = overlap.mode_of(cfg)
     if job["stage"] != "build" or mode == "off":
         return None
     if mode == "warn" and job.get(OVERLAP_WARNED):
         return None
-    everyone = []
-    for jid in jobs.list_ids():
-        try:
-            everyone.append(job if jid == job["id"] else jobs.load(jid))
-        except (StoreError, OSError, ValueError):
-            continue
+    everyone = _all_jobs(jobs, job)
     verdict = overlap.verdicts(jobs.root, everyone, root, only={job["id"]}).get(job["id"])
+    if mode == "wait":
+        if verdict is not None:
+            return {"action": "wait", "reason": verdict["reason"]}
+        return _claim(jobs, job, root)
     if verdict is None:
         return None
-    if mode == "wait":
-        return {"action": "wait", "reason": verdict["reason"]}
     print(overlap.warning(job, verdict["blockers"], verdict["files"]), file=sys.stderr)
     with job_lock(jobs.job_dir(job["id"])):
         fresh_job = jobs.load(job["id"])
         fresh_job[OVERLAP_WARNED] = True
         jobs.save(fresh_job)
+    return None
+
+
+def _all_jobs(jobs, job: dict) -> list[dict]:
+    out = []
+    for jid in jobs.list_ids():
+        try:
+            out.append(job if jid == job["id"] else jobs.load(jid))
+        except (StoreError, OSError, ValueError):  # an unreadable job is no partner
+            continue
+    return out
+
+
+def _claim(jobs, job: dict, root) -> dict | None:
+    """Decide and claim under the job locks of every job in build (see `_overlap`); the `wait`
+    action when a partner won the race, else None with `build_claimed_at` written. A job without
+    FILES:, or one that already started, has nothing to claim."""
+    from contextlib import ExitStack
+    if overlap.started(job, _worktree(job, Path(root)) is not None):
+        return None
+    if not scope.parse_files(_read_text(jobs.job_dir(job["id"]) / SPEC_FILE)):
+        return None
+    ids = sorted({job["id"], *(j["id"] for j in _all_jobs(jobs, job) if j.get("stage") == "build")})
+    try:
+        with ExitStack() as stack:
+            for jid in ids:
+                stack.enter_context(job_lock(jobs.job_dir(jid)))
+            fresh_job = jobs.load(job["id"])
+            if fresh_job["stage"] != "build":
+                return None
+            verdict = overlap.verdicts(jobs.root, _all_jobs(jobs, fresh_job), root,
+                                       only={job["id"]}).get(job["id"])
+            if verdict is not None:
+                return {"action": "wait", "reason": verdict["reason"]}
+            if not fresh_job.get(overlap.CLAIM):
+                fresh_job[overlap.CLAIM] = to_iso(utcnow())
+                jobs.save(fresh_job)
+    except LockTimeout:
+        return {"action": "wait", "reason": "espera: otro job está decidiendo si construye."}
     return None
 
 
