@@ -86,9 +86,8 @@ funciona igual: los issues son las hojas, el repositorio es el hormiguero y el c
 ## 1. Estado actual
 
 Atta se construye por fases (ver [`docs/PLAN.md`](docs/PLAN.md)). **F1**, **F2**, **F2.x**, **F2.y**,
-**F3**, **F3.x** y **F4** están terminadas: la colonia corrió de punta a punta en el repo de prueba
-(`esneyder/atta-sandbox`). **F4.x** (pendientes de las corridas F4 y F3.x) está en curso: el código
-está hecho y falta validarlo en el sandbox. Sobre eso ya están el conductor `atta work`, el
+**F3**, **F3.x**, **F4** y **F4.x** están terminadas: la colonia corrió de punta a punta en el repo de prueba
+(`esneyder/atta-sandbox`). Sobre eso ya están el conductor `atta work`, el
 hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (U5-U8, U12, sección
 17), y la máquina lista con dos comandos: el servicio `atta watch` y el hormiguero unificado (U1 y U2). Sigue F5 (Pi como segundo runtime) y el resto del backlog de uso (U3 y U11, a revisar en
 [`docs/PLAN.md`](docs/PLAN.md) §6.8).
@@ -120,7 +119,7 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | Contratos: `build.md` con secciones fijas, PR con plantilla, tope de `REVISE` de la Vigía | ✅ F3 |
 | Diff antes y después del sync; issue `atta:ratchet` para las lecciones | ✅ F3.x |
 | H3: chequeo de la base (`origin/develop`) antes de empezar jobs nuevos, `gate.baseline` (`off`, `warn`, `enforce`) y `atta baseline` | ✅ H3 |
-| Pendientes de F4: `untested` sin falsos positivos por comentarios, espera por `BLOCKED-BY` aparte, criterios del spec tal cual, comando faltante como falla de configuración | ⏳ F4.x (falta el sandbox) |
+| Pendientes de F4: `untested` sin falsos positivos por comentarios, espera por `BLOCKED-BY` aparte, criterios del spec tal cual, comando faltante como falla de configuración | ✅ F4.x |
 | Configuración interactiva (menús `/atta:*` en Claude Code) | ⏳ F2.y |
 | Ruteo de modelos por etapa e intento, Reina determinista en riesgo bajo | ⏳ F4 |
 | Conductor `atta work` (la fábrica corre sola, sin sesión de `/atta run`) y aviso «sin avance» | ✅ A1, A3 (sin correr aún en Windows ni con errores reales de cuota o red de `claude`) |

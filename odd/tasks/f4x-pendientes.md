@@ -25,7 +25,7 @@ Rama: `feat/f4x-pendientes` (desde `main` en 100d1a2; `develop` está atrás de 
 | T5 | S5, S8 | Reproducir y corregir el tier del evento vs modelo (`next._Ctx.tier`) | hecho (L10) | bd57bc3 |
 | T6 | S6, S8 | Preflight `which` del primer comando de cada check → falla de configuración | hecho (L7) | 1cac75e |
 | T7 | S7, S8 | SKILL.md: archivo de respuesta en `$TMPDIR`/`%TEMP%` de entrada | hecho (L11) | ver git log |
-| T8 | S1-S8 | README, PLAN, arquitectura y corrida en el sandbox | docs y aviso de doctor hechos (L11); corrida en el sandbox pendiente | ver git log |
+| T8 | S1-S8 | README, PLAN, arquitectura y corrida en el sandbox | hecho: docs (L11); sandbox S1, S3-S6 PASS, S2 y S7 por tests (L12, L13) | ver git log |
 
 ## Log
 
