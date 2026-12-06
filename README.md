@@ -524,7 +524,7 @@ Qué crea:
 | `.claude/commands/atta.md` | Registra `/atta` en Claude Code |
 | `.claude/commands/atta/config.md`, `.claude/commands/atta/models.md`, `.claude/commands/atta/profiles.md`, `delivery.md`, `rounds.md`, `risk.md`, `labels.md` | Los menús `/atta:config`, `/atta:models`, `/atta:profiles`, `/atta:delivery`, `/atta:rounds`, `/atta:risk` y `/atta:labels` (ver «Menús» en la referencia de comandos); corren en T0 como `/atta` y `atta models set T0` mantiene su línea `model:` |
 | `.claude/settings.json` | El hook PreToolUse `atta guard` para `Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|PowerShell`. Si ya tienes un `settings.json`, agrega el hook al final **sin borrar ni reordenar** lo tuyo |
-| `atta/config.json` | Configuración por defecto (sección 10), solo si falta, con `"delivery": {"auto_merge_up_to": "none"}` (en un proyecto nuevo Atta nunca mergea solo hasta que lo habilites, sección 8.2) y `"scope": {"enforce": true}` (en un proyecto nuevo el Filtro falla si el diff sale de `FILES:`, sección 9). Un `config.json` existente no se toca: sigue con `scope.enforce` en `false` hasta que lo actives |
+| `atta/config.json` | Configuración por defecto (sección 10), solo si falta, con `"delivery": {"auto_merge_up_to": "none"}` (en un proyecto nuevo Atta nunca mergea solo hasta que lo habilites, sección 8.2) y `"scope": {"enforce": true}` (en un proyecto nuevo el Filtro falla si el diff sale de `FILES:`, sección 9). Un `config.json` existente no se toca: conserva el `scope.enforce` que tenga (`false` si no lo define) hasta que lo cambies |
 | `atta/checks.json` | Vacío a propósito, solo si falta: el Filtro falla hasta que pongas checks reales |
 | `.gitignore` | Agrega `/atta/jobs/` y `/.worktrees/` (sin duplicar) |
 
@@ -2094,7 +2094,9 @@ niega todo `--force*`, también `--force-with-lease=…`.
    `scope.max_files` archivos (12 por defecto) y, desde la ronda 2, acota la corrección a los
    archivos de los hallazgos de la ronda anterior (sección 2.5). Son avisos en `## Alcance`; con
    `scope.enforce: true`, salir de `FILES:` o de los hallazgos hace fallar el Filtro sin correr
-   checks. El tamaño nunca falla.
+   checks. El tamaño nunca falla. Con `enforce`, si el cambio necesita un archivo fuera de
+   `FILES:` (README, `__init__.py`, manifiestos), la Cortadora no lo toca: se detiene con
+   `STATUS: BLOCKED` y nombra el archivo; la Guía debe listarlos en `FILES:` desde el spec.
 6. **ast-grep** (también en `merge-checks`): si el checkout principal tiene `sgconfig.yml` con
    reglas, corre `ast-grep scan --json=stream` solo sobre los archivos agregados o modificados del
    diff, siempre con las reglas **del checkout principal** (una rama no puede aflojarlas). Si la

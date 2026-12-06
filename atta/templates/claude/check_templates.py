@@ -80,7 +80,8 @@ AGENTS = {
                    "## Blocked", "build.md", "checks.md", "review-*.md", "feedback-*.md",
                    "is not evidence", "verbatim", "«ninguno»", "red → green",
                    "ONLY with the Write tool", "heredoc, `>`, `tee`, `cp`, python",
-                   "do not reply `STATUS: DONE`"),
+                   "do not reply `STATUS: DONE`",
+                   "write `STATUS: BLOCKED` naming the file and why"),
         "artifact": ("Summary", "Changes", "Tests", "Acceptance", "Risks", "Blocked"),
     },
     "atta-jardinera-code": {
@@ -148,6 +149,10 @@ FORBIDDEN_TOOLS = {
 for _name in AGENTS:
     if _name.startswith("atta-jardinera-"):
         FORBIDDEN_TOOLS[_name] = ("Edit",)
+
+FORBIDDEN_PHRASES = {
+    "atta-cortadora": ("touch it and explain why",),
+}
 
 URL = re.compile(r"\b(?:https?|ftp)://|\bwww\.", re.IGNORECASE)
 FOREIGN = re.compile(r"\b(?:kernia|gentle(?:-ai)?|engram|opencode|openspec|kamal|"
@@ -271,6 +276,9 @@ def check_agent(path: Path, tiers: tuple[str, ...], problems: list[str]) -> None
     for token in COMMON_TOKENS + rule["tokens"]:
         if token not in body:
             problems.append(f"{label}: el prompt no contiene «{token}».")
+    for phrase in FORBIDDEN_PHRASES.get(name, ()):
+        if phrase in body:
+            problems.append(f"{label}: el prompt no debe contener «{phrase}».")
     expected = rule.get("artifact")
     if expected:
         found_sections = _artifact_sections(body)

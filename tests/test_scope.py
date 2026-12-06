@@ -151,6 +151,33 @@ class ScopeGateTests(GateFixture, unittest.TestCase):
                       self.section("Alcance"))
         self.assertIn("Avisos en checks.md: tamaño.", result.summary)
 
+    def test_enforce_without_files_line_never_fails(self):
+        self.enforce()
+        result = self.run_gate()
+        self.assertTrue(result.passed, result.summary)
+        self.assertIn("spec.md no tiene `FILES:`", self.section("Alcance"))
+
+    def test_enforce_readme_outside_files_fails_with_the_exact_message(self):
+        self.enforce()
+        self.spec("FILES: src/feature.py")
+        write(self.wt / "README.md", "# docs\n")
+        self.commit_wt()
+        result = self.run_gate()
+        self.assertFalse(result.passed)
+        self.assertEqual(result.summary,
+                         "El Filtro no pasó: el diff sale del alcance de FILES: (`README.md`).")
+
+    def test_enforce_size_only_warns(self):
+        self.enforce()
+        self.spec("FILES: src/**")
+        for n in range(13):
+            write(self.wt / "src" / f"m{n}.py", "x = 1\n")
+        self.commit_wt()
+        result = self.run_gate()
+        self.assertTrue(result.passed, result.summary)
+        self.assertIn("Avisos en checks.md: tamaño.", result.summary)
+        self.assertNotIn("alcance", result.summary)
+
     def test_default_max_files_is_twelve(self):
         result = self.run_gate()
         self.assertIn("Tamaño: 1 de 12 archivos como máximo.", self.section("Alcance"))

@@ -182,6 +182,28 @@ class StructuredContractTests(TempDirMixin, unittest.TestCase):
             out = self.check("atta-cortadora", needle, "x")
             self.assertIn(f"agents/atta-cortadora.md: el prompt no contiene «{needle}».", out)
 
+    def test_cortadora_stops_instead_of_leaving_files_under_enforce(self):
+        # S3: with scope.enforce the Filtro fails a file outside FILES:, so the Cortadora
+        # must stop with BLOCKED instead of «touch it and explain why».
+        text = (TEMPLATES / "agents" / "atta-cortadora.md").read_text(encoding="utf-8")
+        needle = "write `STATUS: BLOCKED` naming the file and why"
+        self.assertIn(needle, text)
+        self.assertNotIn("touch it and explain why", text)
+        out = self.check("atta-cortadora", needle, "x")
+        self.assertIn(f"agents/atta-cortadora.md: el prompt no contiene «{needle}».", out)
+
+    def test_cortadora_rejects_touch_it_and_explain_why(self):
+        out = self.check("atta-cortadora", "do not touch it:",
+                         "do not touch it, or touch it and explain why:")
+        self.assertIn("agents/atta-cortadora.md: el prompt no debe contener "
+                      "«touch it and explain why».", out)
+
+    def test_guia_files_lists_docs_manifests_and_fixtures(self):
+        text = (TEMPLATES / "agents" / "atta-guia.md").read_text(encoding="utf-8")
+        for needle in ("README/docs", "package `__init__.py`", "pyproject.toml",
+                       "shared fixtures"):
+            self.assertIn(needle, text)
+
     def test_guia_copies_criteria_verbatim(self):
         out = self.check("atta-guia", "verbatim", "loosely")
         self.assertIn("agents/atta-guia.md: el prompt no contiene «verbatim».", out)

@@ -418,6 +418,14 @@ class FailureTest(DoctorBase):
         self.assertEqual(code, 0, out)
         self.assertNotIn("El alcance FILES:", out)
 
+    def test_invalid_config_emits_no_scope_warning(self):
+        (self.root / "atta" / "config.json").write_text(
+            json.dumps({"scope": {"enforce": "no"}}), encoding="utf-8")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 1, out)
+        self.assertIn("scope.enforce debe ser true o false.", out)
+        self.assertNotIn("El alcance FILES:", out)
+
     def test_routing_matrix_true_or_false_is_silent(self):
         for value in (True, False):
             with self.subTest(value=value):
