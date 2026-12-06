@@ -19,6 +19,12 @@ Checks, in order (each one catches a stumble of the real runs, odd/tasks/f2-colo
   pylint, eslint, biome, golangci, clippy, rubocop, lint) and the sgconfig.yml has no rule files;
 - ⚠ when `atta/checks.json` or `atta/config.json` is modified or untracked in the main checkout
   (`git status --porcelain`): jobs run the files of `origin/<integration_branch>`, not these;
+- no CI (S8 / D4): ⚠ without `.github/workflows/*.yml|*.yaml` («atta init --ci» generates one);
+- the audit (S8): ⚠ when, of the last AUDIT_COMMITS first-parent commits of
+  `origin/<integration_branch>` (root commit ignored), some are not a merge of a
+  `<branch_prefix>*` branch (`Merge pull request #n from <owner>/atta/<job>`, or
+  `Merge branch 'atta/<job>'`): work done outside Atta. One `git log`; silent without the branch.
+  A squash or rebase merge leaves no branch name, so it counts as outside (default is `merge`);
 - remote `origin`, `origin/<integration_branch>` (`git ls-remote --heads`), the main checkout is
   on that branch (✗ otherwise, T9: on `main` the Filtro reads an empty checks.json; same hint as
   the Filtro: «Atta lee checks.json y las reglas desde develop. Corre: git switch develop») and
@@ -63,6 +69,7 @@ ASCII = {"ok": "[ok]", "warn": "[!]", "fail": "[x]", "arrow": "->", "sign": "-- 
 RUN_INIT = "Corre atta init en tu terminal."
 # S5: a check counts as lint when its name or command mentions one of these tools.
 LINT_LIKE = re.compile(r"ruff|flake8|pylint|eslint|biome|golangci|clippy|rubocop|lint", re.I)
+AUDIT_COMMITS = 50
 LOCAL_FILES = ("atta/checks.json", "atta/config.json")
 PATH_HINT = ("Agrega al PATH la carpeta Scripts del Python donde instalaste Atta "
              "(p. ej. …\\Python311\\Scripts) o corre pipx ensurepath, y abre una terminal nueva.")
@@ -325,6 +332,50 @@ def _uncommitted(r: Report, root: Path, is_repo: bool, branch: str) -> None:
                "los mismos checks.")
 
 
+def _ci(r: Report, root: Path) -> None:
+    """S8 / D4: without a workflow, quality depends only on the local Filtro."""
+    folder = root / ".github" / "workflows"
+    try:
+        found = any(p.is_file() for pattern in ("*.yml", "*.yaml") for p in folder.glob(pattern))
+    except OSError:
+        found = False
+    if not found:
+        r.warn("No hay CI: la calidad depende solo del Filtro local.",
+               "Genera uno con atta init --ci.")
+
+
+def _outside(root: Path, branch: str, prefix: str) -> list[str] | None:
+    """`<sha7>\t<subject>` of the recent first-parent commits of origin/<branch> that are not
+    merges of a `prefix*` branch, newest first; None when the log cannot be read."""
+    proc = _proc(["git", "log", "--first-parent", "--format=%h%x09%P%x09%s",
+                  "-n", str(AUDIT_COMMITS), f"refs/remotes/origin/{branch}", "--"], root)
+    if proc is None or proc.returncode != 0:
+        return None
+    job = re.compile(rf"(?:from \S*|Merge branch '(?:\S*/)?){re.escape(prefix)}\S")
+    rows = []
+    for line in proc.stdout.splitlines():
+        sha, _, rest = line.partition("\t")
+        parents, _, subject = rest.partition("\t")
+        if parents.strip() and not job.search(subject):  # no parents: the root commit
+            rows.append(f"{sha}\t{subject}")
+    return rows
+
+
+def _audit(r: Report, root: Path, is_repo: bool, cfg: dict) -> None:
+    """S8: commits on the integration branch that no Atta job made (work done by hand)."""
+    if not is_repo:
+        return
+    branch = cfg["integration_branch"]
+    rows = _outside(root, branch, str(cfg.get("branch_prefix") or "atta/"))
+    if not rows:
+        return
+    sha, _, subject = rows[0].partition("\t")
+    many = len(rows) != 1
+    r.warn(f"{len(rows)} commit{'s' if many else ''} en {branch} no "
+           f"{'vienen' if many else 'viene'} de un job de Atta (el último: {sha} {subject}).",
+           "Pasa los cambios por un issue con la etiqueta atta para que la colonia los revise.")
+
+
 def _git(r: Report, root: Path, is_repo: bool, branch: str) -> None:
     remote = f"origin/{branch}"
     checkout = "checkout principal"
@@ -560,6 +611,8 @@ def collect(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> Repo
     is_repo, cfg = _project(r, root)
     _git(r, root, is_repo, cfg["integration_branch"])
     _uncommitted(r, root, is_repo, cfg["integration_branch"])
+    _ci(r, root)
+    _audit(r, root, is_repo, cfg)
     _baseline(r, root, cfg, is_repo, jobs_dir)
     _stalled(r, root, cfg, jobs_dir)
     _lessons(r, root)

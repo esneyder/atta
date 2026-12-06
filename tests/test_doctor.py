@@ -60,6 +60,9 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
             self.assertEqual(initcmd.run(self.root, no_github=True,
                                          templates_dir=project.TEMPLATES_DIR), 0)
         self.write_checks(CHECKS)
+        workflow = self.root / ".github" / "workflows" / "ci.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("name: ci\n", encoding="utf-8")  # S8: a project that has CI
         self.set_matrix(True)  # a project that already took a side on the F4 routing matrix
         git("add", "-A", cwd=self.root)
         git("commit", "-q", "-m", "atta init", cwd=self.root)
@@ -313,6 +316,112 @@ class FiltroConfigTest(DoctorBase):
         self.assertEqual(code, 1, out)
         self.assertIn(f"✗ {self.root} no es un repo git", out)
         self.assertNotIn("sin commitear", out)
+
+
+class CIAuditTest(DoctorBase):
+    """S8 / D4: ⚠ when there is no CI workflow; ⚠ for commits on origin/<integration> that no Atta
+    job made. Neither changes the exit code."""
+
+    NO_CI = "⚠ No hay CI: la calidad depende solo del Filtro local."
+    NO_CI_HINT = "    → Genera uno con atta init --ci."
+    AUDIT_HINT = ("    → Pasa los cambios por un issue con la etiqueta atta para que la colonia "
+                  "los revise.")
+
+    def remove_workflow(self):
+        os.remove(self.root / ".github" / "workflows" / "ci.yml")
+
+    def commit_on_develop(self, subject, *, merge_branch=None):
+        """A first-parent commit on develop (a merge of `merge_branch` when given), then push."""
+        if merge_branch:
+            git("checkout", "-q", "-b", merge_branch, cwd=self.root)
+            (self.root / f"{merge_branch.replace('/', '_')}.txt").write_text("x", encoding="utf-8")
+            git("add", "-A", cwd=self.root)
+            git("commit", "-q", "-m", "trabajo del job", cwd=self.root)
+            git("checkout", "-q", "develop", cwd=self.root)
+            git("merge", "-q", "--no-ff", merge_branch, "-m", subject, cwd=self.root)
+        else:
+            git("commit", "-q", "--allow-empty", "-m", subject, cwd=self.root)
+        git("push", "-q", "origin", "HEAD:develop", cwd=self.root)
+
+    def sha7(self):
+        return self.base_sha()[:7]
+
+    def test_missing_workflow_is_a_warning_with_the_init_hint_and_exit_0(self):
+        self.remove_workflow()
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        lines = out.splitlines()
+        at = lines.index(self.NO_CI)
+        self.assertEqual(lines[at + 1], self.NO_CI_HINT)
+        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", lines)
+
+    def test_yaml_extension_counts_and_a_workflow_silences_the_warning(self):
+        os.rename(self.root / ".github" / "workflows" / "ci.yml",
+                  self.root / ".github" / "workflows" / "build.yaml")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn(self.NO_CI, out.splitlines())
+
+    def test_a_workflows_folder_without_yaml_still_warns(self):
+        self.remove_workflow()
+        (self.root / ".github" / "workflows" / "README.md").write_text("x", encoding="utf-8")
+        _, out = self.run_doctor()
+        self.assertIn(self.NO_CI, out.splitlines())
+
+    def test_manual_commit_on_develop_is_audited(self):
+        self.commit_on_develop("Merge pull request #1 from dueno/atta/1", merge_branch="atta/1")
+        self.commit_on_develop("arreglo a mano")
+        self.commit_on_develop("otro arreglo")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        lines = out.splitlines()
+        want = (f"⚠ 2 commits en develop no vienen de un job de Atta (el último: "
+                f"{self.sha7()} otro arreglo).")
+        self.assertIn(want, lines)
+        self.assertEqual(lines[lines.index(want) + 1], self.AUDIT_HINT)
+
+    def test_a_single_manual_commit_uses_the_singular(self):
+        self.commit_on_develop("arreglo a mano")
+        _, out = self.run_doctor()
+        self.assertIn(f"⚠ 1 commit en develop no viene de un job de Atta (el último: "
+                      f"{self.sha7()} arreglo a mano).", out.splitlines())
+
+    def test_only_atta_merges_and_the_root_commit_are_silent(self):
+        self.commit_on_develop("Merge pull request #1 from dueno/atta/1", merge_branch="atta/1")
+        self.commit_on_develop("Merge pull request #2 from dueno/atta/2", merge_branch="atta/2")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines()[:len(self.healthy_lines())][1:3],
+                         self.healthy_lines()[1:3])
+        self.assertNotIn("no vienen de un job de Atta", out)
+        self.assertNotIn("no viene de un job de Atta", out)
+        self.assertIn("Resumen: 20 bien, 0 avisos, 0 fallas.", out.splitlines())
+
+    def test_uses_the_configured_branch_prefix(self):
+        path = self.root / "atta" / "config.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["branch_prefix"] = "fabrica/"
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        git("commit", "-q", "-am", "prefijo", cwd=self.root)
+        git("push", "-q", "origin", "HEAD:develop", cwd=self.root)
+        self.commit_on_develop("Merge pull request #1 from dueno/fabrica/1",
+                               merge_branch="fabrica/1")
+        _, out = self.run_doctor()
+        self.assertIn(f"⚠ 1 commit en develop no viene de un job de Atta (el último: "
+                      f"{git('rev-parse', '--short', 'origin/develop~1', cwd=self.root).stdout.strip()} "
+                      "prefijo).", out.splitlines())
+
+    def test_only_the_last_50_first_parent_commits_are_audited(self):
+        self.commit_on_develop("viejo a mano")
+        for i in range(50):
+            self.commit_on_develop(f"Merge pull request #{i} from dueno/atta/{i}")
+        _, out = self.run_doctor()
+        self.assertNotIn("no viene de un job de Atta", out)
+
+    def test_silent_without_origin_branch(self):
+        git("update-ref", "-d", "refs/remotes/origin/develop", cwd=self.root)
+        _, out = self.run_doctor(no_github=True)
+        self.assertNotIn("de un job de Atta", out)
 
 
 class StalledJobsTest(DoctorBase):

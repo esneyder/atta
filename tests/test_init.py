@@ -14,7 +14,7 @@ from unittest import mock
 
 from support import TempDirMixin, snapshot
 
-from atta.spine import config, initcmd, project
+from atta.spine import cli, config, initcmd, project
 
 HAS_GIT = shutil.which("git") is not None
 FAKEGH = Path(__file__).resolve().parent / "fakegh" / "fakegh.py"
@@ -106,7 +106,7 @@ class InitBase(TempDirMixin, unittest.TestCase):
         self.root.mkdir()
         self.tdir = make_templates(self.tmp)
 
-    def run_init(self, *, force=False, no_github=True, templates=None, environ=None):
+    def run_init(self, *, force=False, no_github=True, templates=None, environ=None, ci=False):
         """Run init with exactly `environ`'s ATTA_GH/FAKEGH_STATE in os.environ (gh reads it)."""
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, {}), contextlib.redirect_stdout(out), \
@@ -115,7 +115,7 @@ class InitBase(TempDirMixin, unittest.TestCase):
                 os.environ.pop(key, None)
             os.environ.update(environ or {})
             code = initcmd.run(self.root, force=force, no_github=no_github,
-                               templates_dir=templates or self.tdir)
+                               templates_dir=templates or self.tdir, ci=ci)
         return code, out.getvalue(), err.getvalue()
 
     def agent(self, name):
@@ -206,6 +206,121 @@ class FreshInitTest(InitBase):
         self.assertEqual(tree(self.root), before)
         self.assertNotIn("creé:", out)
         self.assertNotIn("ya existe", out)
+
+
+WORKFLOW = ".github/workflows/atta-checks.yml"
+
+
+class CITest(InitBase):
+    """S8 / D4: `--ci` writes a workflow that runs atta/checks.json; without it init never
+    touches `.github/`."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(project.TEMPLATES_DIR / "ci", self.tdir / "ci")
+
+    def workflow(self):
+        return (self.root / WORKFLOW).read_text(encoding="utf-8")
+
+    def script(self):
+        """The inline Python of the workflow, dedented."""
+        if not (self.root / WORKFLOW).exists():
+            self.assertEqual(self.run_init(ci=True)[0], 0)
+        lines = self.workflow().splitlines()
+        start = next(i for i, line in enumerate(lines) if line.strip() == "python3 - <<'PY'")
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "PY")
+        body = lines[start + 1:end]
+        indent = len(body[0]) - len(body[0].lstrip())
+        return "\n".join(line[indent:] for line in body) + "\n"
+
+    def run_script(self, checks):
+        work = self.tmp / "ci-work"
+        (work / "atta").mkdir(parents=True, exist_ok=True)
+        (work / "atta" / "checks.json").write_text(json.dumps(checks), encoding="utf-8")
+        return subprocess.run([sys.executable, "-c", self.script()], cwd=str(work),
+                              capture_output=True, text=True, encoding="utf-8")
+
+    def test_ci_creates_the_workflow_for_the_integration_branch(self):
+        code, out, err = self.run_init(ci=True)
+        self.assertEqual(code, 0, err)
+        text = self.workflow()
+        self.assertIn(f"  creé: {WORKFLOW}", out.splitlines())
+        for line in ("name: atta-checks", "  pull_request:", "  push:",
+                     '    branches: ["develop"]', "    runs-on: ubuntu-latest",
+                     "      - uses: actions/checkout@v4"):
+            self.assertIn(line, text.splitlines())
+        self.assertEqual(text.count('branches: ["develop"]'), 2)
+        self.assertIn('with open("atta/checks.json"', text)
+        self.assertNotIn("{{", text)
+
+    def test_ci_uses_the_configured_integration_branch(self):
+        (self.root / "atta").mkdir()
+        (self.root / "atta" / "config.json").write_text(
+            json.dumps({"integration_branch": "trunk"}), encoding="utf-8")
+        code, _, err = self.run_init(ci=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.workflow().count('branches: ["trunk"]'), 2)
+        self.assertNotIn("develop", self.workflow().replace("atta/checks.json", ""))
+
+    def test_without_ci_init_never_creates_github(self):
+        code, out, err = self.run_init()
+        self.assertEqual(code, 0, err)
+        self.assertFalse((self.root / ".github").exists())
+        self.assertNotIn(".github", out)
+
+    def test_existing_workflow_is_left_untouched_with_and_without_force(self):
+        wf = self.root / WORKFLOW
+        wf.parent.mkdir(parents=True)
+        wf.write_text("name: mio\n", encoding="utf-8")
+        for force in (False, True):
+            code, out, err = self.run_init(ci=True, force=force)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(wf.read_text(encoding="utf-8"), "name: mio\n")
+            self.assertIn(f"  ya existe, la dejé igual: {WORKFLOW}", out.splitlines())
+
+    def test_rerun_with_ci_changes_nothing(self):
+        self.run_init(ci=True)
+        before = tree(self.root)
+        code, out, err = self.run_init(ci=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(tree(self.root), before)
+        self.assertNotIn("creé:", out)
+
+    def test_cli_registers_the_ci_option(self):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {}), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["--project", str(self.root), "init", "--ci", "--no-github",
+                             "--no-watch"])
+        self.assertEqual(code, 0)
+        self.assertTrue((self.root / WORKFLOW).is_file())
+        self.assertIn(f"creé: {WORKFLOW}", out.getvalue())
+
+    def test_script_passes_when_every_check_passes_and_runs_in_order(self):
+        proc = self.run_script({"checks": [
+            {"name": "uno", "run": "echo uno"},
+            {"name": "dos", "run": "echo dos", "shell": {"default": "sh"}}]})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), [
+            "==> uno: echo uno", "uno", "==> dos: echo dos", "dos", "Todos los checks pasaron."])
+
+    def test_script_fails_fast_on_the_first_failing_check(self):
+        proc = self.run_script({"checks": [
+            {"name": "roto", "run": "exit 3"}, {"name": "despues", "run": "echo no"}]})
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stderr.strip(), "roto: falló (código 3).")
+        self.assertNotIn("despues", proc.stdout)
+
+    def test_script_fails_without_checks(self):
+        proc = self.run_script({"checks": []})
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stderr.strip(),
+                         "atta/checks.json no tiene checks: el CI siempre falla sin checks.")
+
+    def test_script_reads_checks_json_when_it_runs_not_when_generated(self):
+        self.run_init(ci=True)
+        self.assertEqual(self.run_script({"checks": [{"name": "a", "run": "true"}]}).returncode, 0)
+        self.assertEqual(self.run_script({"checks": [{"name": "a", "run": "false"}]}).returncode, 1)
 
 
 class SuggestedChecksTest(InitBase):

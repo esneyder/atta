@@ -18,6 +18,10 @@ What it does, on the project root:
   outside FILES: fails the Filtro); an existing one is never modified.
   A fresh checks.json also gets, in its `_comment`, a suggested lint check for the detected
   language (S5: pyproject.toml/setup.py, package.json, go.mod, Cargo.toml), never an active one.
+- Only with `--ci` (S8 / D4): `.github/workflows/atta-checks.yml` from `templates/ci/`, a workflow
+  that runs atta/checks.json (read when the CI runs, no Atta needed) on pull requests to and
+  pushes on the integration branch. Never replaced, not even with `--force`. Without `--ci`,
+  init never touches `.github/`.
 - `/atta/jobs/` and `/.worktrees/` in `.gitignore` (appended, no duplicates).
 - Unless `--no-github`: checks `origin/<integration_branch>` with `git ls-remote` and creates the
   config labels with `gh label create ... --force` (`gh` is `github.command()`, like every other
@@ -189,6 +193,9 @@ def new_checks_bytes(root: Path) -> bytes:
     return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+CI_WORKFLOW = ".github/workflows/atta-checks.yml"
+CI_TEMPLATE = "atta-checks.yml"
+
 MISSING, DIFFERS = "falta", "distinto"
 
 
@@ -234,8 +241,20 @@ class _Plan:
         self.lines.append(f"{'creé' if created else 'actualicé'}: {rel}")
 
 
+def ci_workflow_bytes(templates: Path, cfg: dict) -> bytes:
+    """The CI workflow template with `{{integration_branch}}` filled in (a quoted YAML scalar)."""
+    src = templates / "ci" / CI_TEMPLATE
+    try:
+        text = _read_text(src)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InitError(f"No se pudo leer la plantilla de CI {src.name}: {exc}. "
+                        "No cambié nada.") from exc
+    branch = json.dumps(cfg["integration_branch"], ensure_ascii=False)
+    return text.replace("{{integration_branch}}", branch).encode("utf-8")
+
+
 def _plan(root: Path, templates: Path, runtime: str, force: bool,
-          cfg: dict | None = None) -> _Plan:
+          cfg: dict | None = None, ci: bool = False) -> _Plan:
     plan = _Plan(root, force)
     claude_t = templates / "claude"
     table = _table(templates, runtime, cfg)
@@ -276,6 +295,9 @@ def _plan(root: Path, templates: Path, runtime: str, force: bool,
     plan.file(project.checks_path(root), new_checks_bytes(root), replaceable=False)
     found = None if project.checks_path(root).exists() else lint_suggestion(root)
     plan.suggestion = None if found is None else f"Sugerencia de lint para {found[1]}: {found[2]}"
+    if ci:
+        plan.file(root / CI_WORKFLOW, ci_workflow_bytes(templates, cfg or project.load_config(root)),
+                  replaceable=False)
     gi = root / ".gitignore"
     plan.update(gi, *_gitignore(gi))
     return plan
@@ -353,14 +375,15 @@ def _github(root: Path, cfg: dict) -> tuple[list[str], list[str]]:
 
 def run(root: str | Path, *, force: bool = False, no_github: bool = False,
         runtime: str = "claude-code", cfg: dict | None = None,
-        templates_dir: str | Path | None = None, register_watch: bool = False) -> int:
+        templates_dir: str | Path | None = None, register_watch: bool = False,
+        ci: bool = False) -> int:
     """Prepare `root`; print the summary (stdout) and warnings/errors (stderr); return exit code.
     With `register_watch`, also list the project in the machine's watch.json (S2 of U1)."""
     root = Path(root).resolve()
     templates = Path(templates_dir) if templates_dir is not None else project.TEMPLATES_DIR
     try:
         cfg = cfg if cfg is not None else project.load_config(root)
-        plan = _plan(root, templates, runtime, force, cfg)
+        plan = _plan(root, templates, runtime, force, cfg, ci)
         for path, data in plan.writes:
             _write(path, data)
     except InitError as exc:
@@ -401,11 +424,15 @@ def run(root: str | Path, *, force: bool = False, no_github: bool = False,
     if watch_line:
         out.append(f"  {watch_line}")
     queue = cfg["labels"]["queue"]
+    ci_note = ("" if not ci else
+               f" El CI ({CI_WORKFLOW}) corre estos checks en cada PR y push a "
+               f"{cfg['integration_branch']}; ábrelo y agrega los pasos de instalación que "
+               "necesiten.")
     out += [
         "Siguientes pasos:",
         "  1. Llena atta/checks.json con los checks reales del proyecto "
         "(sin checks el Filtro siempre falla)."
-        + (f" {plan.suggestion}" if plan.suggestion else ""),
+        + (f" {plan.suggestion}" if plan.suggestion else "") + ci_note,
         f"  2. Ponle la label «{queue}» a un issue.",
         "  3. En Claude Code, corre /atta run.",
         "— Atta",
@@ -457,7 +484,7 @@ def cmd_init(args, cfg, jobs) -> int:
     if getattr(args, "check", False):
         return check(args.root, runtime=args.runtime, cfg=cfg)
     return run(args.root, force=args.force, no_github=args.no_github, runtime=args.runtime,
-               cfg=cfg, register_watch=not args.no_watch)
+               cfg=cfg, register_watch=not args.no_watch, ci=getattr(args, "ci", False))
 
 
 def register(subparsers) -> None:
@@ -466,7 +493,7 @@ def register(subparsers) -> None:
         "init", help="Prepara el proyecto para Atta (agentes, skill, config, labels).",
         description="Prepara el proyecto: agentes y skill de Claude Code, hooks en "
                     ".claude/settings.json, atta/config.json y atta/checks.json si faltan, "
-                    ".gitignore, verifica develop en origin y las labels con gh, y registra el "
+                    ".gitignore, con --ci también el workflow de CI, verifica develop en origin y las labels con gh, y registra el "
                     "proyecto en la lista de la máquina (watch.json; --no-watch lo evita). Nunca "
                     "sobrescribe archivos existentes sin --force.",
         epilog="Códigos de salida: 0 ok, 1 aviso de GitHub (falta develop o una label), "
@@ -483,6 +510,10 @@ def register(subparsers) -> None:
                    help="no verifica origin/develop ni crea labels (sin red)")
     p.add_argument("--no-watch", action="store_true",
                    help="no registra el proyecto en la lista de la máquina (watch.json)")
+    p.add_argument("--ci", action="store_true",
+                   help="crea .github/workflows/atta-checks.yml: un workflow de GitHub Actions que "
+                        "corre atta/checks.json en cada PR y push a la rama de integración "
+                        "(nunca reemplaza uno existente; sin esta opción init no toca .github/)")
     p.add_argument("--runtime", choices=RUNTIMES, default="claude-code",
                    help="runtime de los agentes (por defecto: claude-code)")
     p.set_defaults(func=cmd_init)
