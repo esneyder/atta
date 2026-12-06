@@ -14,18 +14,34 @@ MAX_CHARS; when it does not fit, lists and summaries shrink step by step.
 `write(root, jobs_dir, job)` stores it in `<root>/atta/journal/<job>.md`, outside the job folder
 (so the Reina's whole-folder read and the Cortadora's earlier rounds never pull it in).
 
+J3 (jobs that are not merged): `publish(store, job, frm, to)` is the post-advance hook that
+`machine.advance` calls after it released the job lock, when a job enters `needs-human` or
+`rejected`. It refreshes the local copy and publishes the journal as ONE marked comment on the
+job's issue, edited (not duplicated) while the episode lasts. Episode = one stay in `needs-human`,
+named by the `stage_since` of its entry; `rejected` reached from `needs-human` closes that same
+episode (the comment is edited), `rejected` from anywhere else (Exploradora) is its own episode,
+and a new entry into `needs-human` is a new episode with a new comment. The comment id, episode
+and last outcome live in `journal-comment.json` of the job folder (never in events.jsonl: `atta
+handoff` reads the last event as the transition). A failing `gh` or write never blocks the
+transition: it is recorded there (`ok: false`, `error`) and the move stands. The comment only
+quotes the journal (title and summary of the issue, S4). `"journal_comment": false` in
+atta/config.json turns the comment off; the local copy is always written.
+
 CLI (wired by cli.py): `atta journal show <job>` prints it; `atta journal write <job>` writes it.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
+from . import github, lock
 from .ids import sanitize_id
 from .paths import project_rel
 from .scope import parse_files
@@ -54,6 +70,11 @@ _FINDING = re.compile(r"^- \[(blocker|major|minor)\] `?([^\s`]+)`?[ \t]*(?:[—�
                       re.M)
 _REFUTE_LINE = re.compile(r"^- (UPHELD|REFUTED) `?([^\s`]+)`? `?([^\s`]+)`?(?:\s|$)", re.M)
 _FEEDBACK = re.compile(r"feedback-([0-9]+)\.md\Z")
+
+
+PUBLISH_STAGES = ("needs-human", "rejected")
+COMMENT_FILE = "journal-comment.json"
+ERROR_CHARS = 300
 
 
 class JournalError(RuntimeError):
@@ -318,6 +339,150 @@ def write(root, jobs_dir, job: str) -> Path:
             pass
         raise
     return target
+
+
+# ---------------------------------------------------------------- J3: publish
+
+def _comment_state(job_dir: Path) -> dict:
+    try:
+        data = json.loads(_read(job_dir / COMMENT_FILE) or "{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_state(job_dir: Path, state: dict) -> None:
+    target = job_dir / COMMENT_FILE
+    fd, tmp = tempfile.mkstemp(prefix=".journal-comment.", suffix=".tmp", dir=job_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _episode(prev: dict, frm: str, to: str, job: dict) -> str:
+    """The episode this entry belongs to (see the module docstring)."""
+    if to == "rejected" and frm == "needs-human" and prev.get("episode"):
+        return str(prev["episode"])
+    return str(job.get("stage_since") or "")
+
+
+def _body(jid: str, episode: str, to: str, text: str) -> str:
+    head = f"{github.JOURNAL_MARKER} job={jid} episode={episode} -->\n**Bitácora de `{jid}`** · {to}"
+    return github.sign("espina", f"{head}\n\n{text}")
+
+
+LOCK_NAME = ".journal.lock"
+LOCK_TIMEOUT_S = 60.0
+
+
+@contextlib.contextmanager
+def _publish_lock(job_dir: Path, timeout: float | None = None):
+    """One publisher per job at a time (state read, post/edit, state write). A file of its own,
+    never the job's `.lock`: the job lock is not held while talking to GitHub."""
+    timeout = LOCK_TIMEOUT_S if timeout is None else timeout
+    fh = open(job_dir / LOCK_NAME, "a+b")
+    try:
+        deadline = time.monotonic() + timeout
+        while not lock._try_lock(fh):
+            if time.monotonic() >= deadline:
+                raise lock.LockTimeout("la bitácora de este job se está publicando en otro proceso")
+            time.sleep(0.05)
+        try:
+            yield
+        finally:
+            lock._unlock(fh)
+    finally:
+        fh.close()
+
+
+def _deleted(exc: Exception) -> bool:
+    """gh reports a missing comment as `HTTP 404` / `Not Found` (never match the id's digits)."""
+    text = str(exc)
+    return "HTTP 404" in text or "Not Found" in text
+
+
+def _post_or_edit(prev: dict, episode: str, body: str, number: int, root,
+                  repo: str | None = None) -> tuple[str, object]:
+    """(action, comment id): edit the episode's comment, or post a new one."""
+    if prev.get("episode") == episode and prev.get("id"):
+        try:
+            github.edit_comment(prev["id"], body, cwd=root, repo=repo)
+            return "updated", prev["id"]
+        except github.GhError as exc:
+            if not _deleted(exc):
+                raise  # not a deleted comment: do not risk a duplicate
+    return "created", github.post_comment("issue", number, body, cwd=root)
+
+
+def _comment_enabled(root) -> bool:
+    from . import project  # lazy: project imports config
+    try:
+        return project.load_config(root).get("journal_comment", True) is not False
+    except Exception:  # an unreadable config must not stop the local copy or the move
+        return True
+
+
+def publish(store, job: dict, frm: str, to: str) -> None:
+    """Post-advance hook (J3): local copy in atta/journal/ and ONE issue comment per episode.
+    Needs `store.project_root` (set by cli.main and the board); without it, nothing happens.
+    Never raises: a failure is recorded in the job's journal-comment.json and the move stands."""
+    root = getattr(store, "project_root", None)
+    if root is None or to not in PUBLISH_STAGES:
+        return
+    jid = job["id"]
+    job_dir = Path(store.job_dir(jid))
+    try:
+        with _publish_lock(job_dir):
+            _publish_locked(store, job, frm, to, root, jid, job_dir)
+    except Exception as exc:  # lock timeout or anything else: record it, never raise
+        try:
+            _save_state(job_dir, {**_comment_state(job_dir), "ok": False,
+                                  "error": _field(f"comentario: {exc}", ERROR_CHARS)})
+        except Exception:
+            pass
+
+
+def _publish_locked(store, job: dict, frm: str, to: str, root, jid: str, job_dir: Path) -> None:
+    try:
+        if store.load(jid).get("stage") != to:
+            return  # the job moved on while this hook waited: the later transition publishes
+    except Exception:
+        pass
+    state = _comment_state(job_dir)
+    problems = []
+    try:
+        write(root, store.root, jid)
+    except Exception as exc:
+        problems.append(f"copia local: {exc}")
+    number = job.get("issue")
+    posted = None
+    if isinstance(number, int) and not isinstance(number, bool) and _comment_enabled(root):
+        episode = _episode(state, frm, to, job)
+        try:
+            body = _body(jid, episode, to, render(job_dir, root))
+            action, cid = _post_or_edit(state, episode, body, number, root,
+                                        github.repo_of(job.get("issue_url")))
+            posted = {"id": cid, "episode": episode, "stage": to, "action": action}
+        except Exception as exc:
+            problems.append(f"comentario: {exc}")
+            if state.get("episode") != episode:  # never keep the previous episode's comment
+                state = {**state, "episode": episode, "id": None}
+    if posted is None and not problems:
+        return
+    result = {**state, **(posted or {})}
+    result["ok"] = not problems
+    result["error"] = _field("; ".join(problems), ERROR_CHARS) if problems else None
+    try:
+        _save_state(job_dir, result)
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------- CLI

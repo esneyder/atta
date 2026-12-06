@@ -71,7 +71,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import branches, feedback, github, machine, project, registry, stall, voice, work
 from .ids import InvalidId, sanitize_id
 from .lock import LockTimeout
-from .store import JobStore, StoreError
+from .store import JobStore, StoreError, same_dir
 from .timeutil import from_iso, to_iso, utcnow
 
 ATTA_DIR = project.PACKAGE_DIR
@@ -1218,6 +1218,14 @@ def _next_pass_hint(jobs_dir: Path, jid: str) -> str:
             f"corras `atta next {jid}`.")
 
 
+def _own_root(root, jobs_dir) -> Path | None:
+    """The project root for the journal hook (J3), only when `jobs_dir` is that project's own
+    `atta/jobs`: a board that serves another jobs folder must not write or comment for it."""
+    if root is None or not same_dir(jobs_dir, project.jobs_dir(root)):
+        return None
+    return Path(root)
+
+
 def act_on_job(jobs: JobStore, jobs_dir: Path, jid: str, action: str, *,
                project_root: Path | None = None,
                runner: Callable = run_handoff) -> tuple[int, object]:
@@ -1487,7 +1495,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             self._error(400, "Falta la confirmación: el cuerpo debe ser {\"confirm\": true}.")
             return
         root, jobs_dir, _ = self.scope
-        status, payload = act_on_job(JobStore(jobs_dir), jobs_dir, job_dir.name,
+        status, payload = act_on_job(JobStore(jobs_dir, project_root=_own_root(root, jobs_dir)),
+                                     jobs_dir, job_dir.name,
                                      action, project_root=root,
                                      runner=self.handoff_runner)
         if isinstance(payload, dict):

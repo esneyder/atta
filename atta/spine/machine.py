@@ -261,4 +261,18 @@ def advance(store: JobStore, jid: str, to: str, *, now: datetime | None = None,
         )
         append_event(job_dir, event)
         store.save(new)
-        return new
+        frm = job["stage"]
+    _after_advance(store, new, frm, to)
+    return new
+
+
+def _after_advance(store: JobStore, job: dict, frm: str, to: str) -> None:
+    """J3 hook, run once the job lock is released (it talks to GitHub): the journal copy and
+    comment of a job that entered needs-human or rejected. Every caller of `advance` reaches it;
+    it never raises, so it cannot undo or fail the transition."""
+    from . import journal  # lazy: journal.py reads the job's artifacts
+    if to in journal.PUBLISH_STAGES:
+        try:
+            journal.publish(store, job, frm, to)
+        except Exception:  # pragma: no cover - publish already catches; belt and braces
+            pass

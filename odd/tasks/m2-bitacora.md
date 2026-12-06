@@ -8,11 +8,50 @@ Diseño en `docs/PLAN.md` §6.4.1 (PR #90 y #93). Rama: `feat/m2-bitacora`, desd
 - **S2** (presupuesto de contexto, decisión del usuario) «Bitácora por job con secciones fijas y cada campo truncado (resumen 300, hallazgos ≤5 de 160, archivos ≤10 y luego «+N», como `scope.MAX_LISTED`) | ≤2.000 caracteres por archivo». Tope del bloque inyectado por prompt: «2.000 caracteres (~500 tokens) (Recomendada)».
 - **S3** «La bitácora (y la copia de J3) vive en `atta/journal/`, fuera de la carpeta del job, para que la lectura completa de la Reina y las rondas previas de la Cortadora no la arrastren»
 - **S4** (riesgos, PLAN) «Datos del issue en un repo que puede ser público: solo título y resumen citado, nunca logs ni salida de checks.» «Inyección entre jobs: bitácoras y lecciones entran citadas y con tope.»
-- **S5** (J3) Fila J3 de PLAN §6.4.1, citada al empezar T2.
-- **S6** (J5) Fila J5 de PLAN §6.4.1 y la regla de `AGENTS.md` ≤1.500 caracteres del presupuesto de contexto.
-- **S7** (C7) Decisión 4 de «Decisiones de J2 y C7»: «Un lock por rama base (Recomendada)».
-- **S8** (J2) Fila J2 y decisiones 1-3 de «Decisiones de J2 y C7».
-- **S9** (J4) Fila J4 y las reglas del presupuesto de contexto («≤3 resúmenes de ≤250 caracteres», «Sin relleno», `context_injected`).
+- **S5** (J3, PLAN §6.4.1) «| J3 | **Jobs que no se mergean** | Al llegar a `rejected` (Exploradora, tablero o `atta advance`) o al escalar a `needs-human`, la bitácora se publica como comentario en el issue (marcado, una vez por episodio, actualizable) y queda la copia local en `atta/journal/` (fuera de la carpeta del job, ver presupuesto de contexto). Un único gancho en `machine.advance` al entrar a un estado terminal o a `needs-human`, para no depender de cada llamador | Script |»
+- **S6** (J5, PLAN §6.4.1) «| J5 | **Cerrar el loop con personas y otros LLM** | Los `feedback-<k>.md` de `needs-human` se cosechan como lecciones igual que los `PREVENTION:`. `atta init` instala un `AGENTS.md` neutral (sin nombrar proveedores, ≤1.500 caracteres) que manda usar `atta journal related <rutas>` antes de trabajar, nunca leer `atta/memory/` ni `atta/journal/` enteros; `atta doctor` avisa si falta | Script + plantilla |»
+- **S7** (C7, PLAN §6.5) «| C7 | Bordes menores: `atta merge` largo sin lock (segunda sesión reanuda en el mismo worktree), `_apply_rework` escribe `events.jsonl` sin lock, `fetch`/`worktree add` concurrentes en el checkout principal dependen de los locks de git | `flow.py:1416`, `flow.py:928`, `flow.py:504-506` | Lock de merge por rama base (decidido en §6.4.1, antes de J2), append bajo lock y un lock corto para operaciones de git en el checkout principal | Script |» Decisión del usuario: «Un lock por rama base (Recomendada)».
+- **S8** (J2, PLAN §6.4.1) «| J2 | **La memoria viaja en el PR del job** | Tras el APPROVE de la Reina y antes del merge, la espina cosecha las lecciones y escribe la bitácora en el worktree del job y las commitea en `atta/<id>`: llegan a `develop` con el código, revisadas en el mismo PR. Versiona también `lessons.md` y deja limpio el checkout principal. Ese commit de la espina **no cuenta** para el alcance `FILES:` (K8) ni para «el diff cambió → otra revisión» (K7). Decisiones en «Decisiones de J2 y C7» abajo | Script |» y «Decisiones de J2 y C7» (PLAN §6.4.1), al pie de la letra:
+
+  1. **Commit de la espina exento, solo él.** La espina hace su commit en `atta/<id>` con el trailer
+     `Atta-Spine: journal` y guarda su SHA en `job.json`. El gate lo excluye de `protected_paths`, de
+     `FILES:` (K8) y de K7 solo si se cumplen las tres cosas: el SHA coincide con el registrado por la
+     espina, el commit lleva el trailer y toca únicamente `atta/journal/**` y `atta/memory/lessons/**`.
+     El trailer por sí solo no exime: un agente puede escribirlo. Un commit que no cumple las tres
+     cosas pasa por el gate normal y falla como hoy. Los merge-checks corren sobre el SHA final y el
+     merge sigue en el SHA exacto (K6 intacto). Cubre también `cmd_handoff` y la reanudación del merge.
+  2. **Un archivo por lección.** Las lecciones pasan de `atta/memory/lessons.md` a
+     `atta/memory/lessons/<slug>.md`, y la bitácora es `atta/journal/<job>.md`: cada job escribe
+     archivos distintos, así que dos jobs en paralelo casi nunca chocan. Si al sincronizar el único
+     conflicto está en archivos de la espina (mismo `<slug>`), la espina los regenera sobre la versión
+     nueva sin LLM y no devuelve el job a build. `memory.Lessons` (cosecha, `relevant`, ratchet) lee y
+     escribe el formato nuevo.
+  3. **Migración automática + aviso en `atta doctor`.** La primera vez, la espina convierte el
+     `lessons.md` sin versionar en archivos `lessons/<slug>.md` en un commit propio y lo saca del
+     checkout principal; `atta doctor` detecta el `lessons.md` viejo y explica cómo arreglarlo.
+  4. **C7 con lock por rama base.** Los merges, `_apply_rework` y la sincronización hacia una misma base
+     (por ejemplo `develop`) van de uno en uno; hacia bases distintas pueden ir en paralelo. Se suman el
+     append de `events.jsonl` bajo lock y un lock corto para `fetch`/`worktree add` en el checkout
+     principal. C7 va antes que J2 o junto con él.
+  
+  **Presupuesto de contexto (dic-2026).** La memoria no debe llenar el contexto de los agentes. Hoy los
+  prompts pasan rutas, no contenido (`next.py`), y lo único pegado son las lecciones (`memory.relevant`:
+  5 lecciones, 1.500 caracteres, regla cortada a 300). Un prompt pesa ~100-575 tokens, cada plantilla
+  0,9-1,7 mil y una carpeta de job ~3-4 mil. M2 suma como máximo ~500 tokens por agente, sin importar
+  cuántos jobs o lecciones tenga el repo:
+  
+  | Regla | Tope |
+  |---|---|
+  | Ningún agente lee directorios de memoria: la espina inyecta el contexto. `AGENTS.md` solo nombra `atta journal related` | `AGENTS.md` ≤1.500 caracteres |
+  | Bitácora por job con secciones fijas y cada campo truncado (resumen 300, hallazgos ≤5 de 160, archivos ≤10 y luego «+N», como `scope.MAX_LISTED`) | ≤2.000 caracteres por archivo |
+  | Lección por archivo: regla ≤300, casos ≤5 con rutas relativas al repo (hoy se guardan algunas absolutas, que no coinciden en la búsqueda) | ≤800 caracteres por archivo |
+  | J4 no inyecta bitácoras enteras: resumen de una línea por job (job, título, decisión, archivos, ruta); el agente abre como mucho una completa si la necesita | ≤3 resúmenes de ≤250 caracteres |
+  | Bloque «Contexto previo» por prompt (lecciones + resúmenes), citado como dato | **≤2.000 caracteres (~500 tokens) en total** |
+  | Sin relleno: solo entra lo que coincide por rutas o palabras; si nada coincide, una línea «sin contexto relacionado». Se quita también el relleno por `Veces` de `memory.relevant` | — |
+  | La bitácora (y la copia de J3) vive en `atta/journal/`, fuera de la carpeta del job, para que la lectura completa de la Reina y las rondas previas de la Cortadora no la arrastren | — |
+  | `context_injected` registra los caracteres por rol; un test fija los topes y `atta doctor` avisa si un archivo de memoria los excede | — |
+
+- **S9** (J4, PLAN §6.4.1) «| J4 | **Recuperación** `atta journal related <rutas\|texto>` | Stdlib: archivos en común con el diff o con `FILES:`, y palabras del título del issue; tope de entradas y caracteres. Se inyecta a la **Exploradora** (jobs y lecciones relacionados: detecta repetidos), a la **Guía** (no contradecir decisiones previas) y a la **Reina**; la Exploradora y la Reina pasan a recibir lecciones. Todo entra citado como dato, nunca como orden (§2.10). Evento `context_injected` en `events.jsonl` con las lecciones y bitácoras que recibió cada rol (M3) | Script + prompt |» y la tabla «Presupuesto de contexto» de PLAN §6.4.1 (tope del bloque «Contexto previo»: 2.000 caracteres en total).
 - **S10** Regla del usuario: «manten la documentacion al dia con todas las capacidades que se vayan agregando».
 
 ## Tasks
@@ -31,3 +70,4 @@ Diseño en `docs/PLAN.md` §6.4.1 (PR #90 y #93). Rama: `feat/m2-bitacora`, desd
 - **L1** (usuario) «listo ya quedo, comienza con j1» (tras fusionar #93).
 - **L2** (usuario) «analizar que los archivos aue se vayan a dedicar a estos proceso de memoria no sean tan grandes para aque no gasten contexto, hay que ser cuidado con el paso del contexto al los demas agentes para no llenar el contexto»
 - **L3** Decisiones técnicas de J1 (agente): el «enfoque» sale de `## Summary` del spec (si no, `## Goal`), porque el spec no tiene sección de enfoque; el costo es `job.json cost_usd` (el de los eventos suele venir vacío); «por qué escaló» = estado de origen del último paso a `needs-human` + `## Summary` de `decision.md` si es ESCALATE; «qué respondió» = el `feedback-<k>.md` más reciente. Cada campo se reduce a una línea para que el texto citado no pueda abrir secciones.
+- **L4** (usuario) «dale continue con toda la implementacuon» (tras J1). Orden: J3 → J5 → C7 → J2 → J4; cada unidad por un worker (context backstop del padre), commit por unidad.

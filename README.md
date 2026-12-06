@@ -1561,6 +1561,23 @@ caracteres, hasta 5 hallazgos de 160 y 10 archivos (luego `+N más`), y **a lo s
 en total**; si no cabe, las listas y los resúmenes se achican. Sale `2` si el job no existe o el id
 es inválido.
 
+**Jobs que no se mergean (M2 J3).** Cuando un job llega a `rejected` (la Exploradora, el botón
+«Rechazar» del hormiguero o `atta advance`) o escala a `needs-human` (cualquier camino: `atta next`,
+`atta merge`, `atta handoff`, el tablero), Atta refresca la copia local `atta/journal/<job>.md` y
+publica la bitácora como **un** comentario del issue, marcado (`<!-- atta -->` y
+`<!-- atta:journal job=<id> episode=<marca> -->`) y firmado por «La Espina». Solo cita el título y el
+resumen del issue; nunca logs ni salida de checks. Una vez por episodio y actualizable: un episodio es
+una estadía en `needs-human` y se nombra con el instante en que el job entró; si ese job se rechaza
+desde `needs-human`, el mismo comentario se **edita** (no se duplica) y pasa a decir `rejected`; si
+la persona responde, el job vuelve a build y escala otra vez, es un episodio nuevo y lleva un
+comentario nuevo; un rechazo desde otra etapa es su propio episodio. Si el comentario se borró a
+mano, se publica uno nuevo. Corre cuando el job ya soltó su lock, así que un `gh` lento nunca lo
+traba, y un fallo (sin red, sin permisos, disco) **nunca frena ni deshace** la transición: queda en
+`journal-comment.json` de la carpeta del job (`ok: false` y `error`). El comentario no cuenta como
+respuesta de la persona (lleva la marca de Atta) y `atta start` / `atta refresh` lo dejan fuera de `issue.md` (la bitácora nunca entra en la carpeta del job). Dos publicaciones a la vez del mismo job se turnan con un lock propio (`.journal.lock`). Para no comentar, `atta settings set
+journal_comment no` (la copia local se escribe siempre). Solo actúa en el `atta/jobs/` del propio
+proyecto: con un `--jobs-dir` ajeno no escribe ni comenta.
+
 #### `settings` · `settings get <clave>` · `settings set <clave> <valor>` · `settings reset <clave>`
 
 Muestra o cambia la configuración del proyecto (`atta/config.json`, sección 10). Sin acción
@@ -2332,6 +2349,7 @@ Sin la label, o con la regla en `off`, el Filtro no cambia nada (no crea ningún
 | `guard.deny_commands` | lista interna (opcional) | Comandos de despliegue que el guard bloquea. **Reemplaza** la lista por defecto (sección 14.2) |
 | `risk_rules` | tabla de fábrica (`atta/spine/risk.py`) | Reglas que suben el riesgo según el diff (sección 2.6): `source` y `tests` (globs) y `categories` (`data`, `security`, `contracts`, `concurrency`, `delivery`, `untested`), cada una con `risk` y, salvo `untested`, `paths`, `added` y `removed`. La tabla del proyecto **reemplaza** entera la de fábrica |
 | `gate.baseline` | `"warn"` | Qué hace Atta con la base en rojo antes de empezar un job (H3, sección 9): `off` (no chequea), `warn` (avisa y no frena) o `enforce` (no empieza jobs nuevos sobre ella). Solo una persona la cambia (`atta settings set gate.baseline enforce`; el guard lo bloquea a los agentes) |
+| `journal_comment` | `true` (opcional) | `false` evita el comentario con la bitácora que Atta publica en el issue cuando un job llega a `rejected` o `needs-human` (M2 J3, sección 6). La copia en `atta/journal/` se escribe siempre. Se cambia con `atta settings set journal_comment no` |
 | `labels.bug` | `"bug"` (opcional) | Label que marca un issue como bug para `gate.bugfix_red` (sección 9) |
 | `gate.bugfix_red` | `"off"` | `off` o `enforce`: con `enforce`, el Filtro exige que un bugfix traiga tests que fallen en la base (sección 9) |
 | `scope.enforce` | `false` | Con `true`, salir de `FILES:` del spec o de los hallazgos de la ronda anterior hace fallar el Filtro; con `false` solo avisa (sección 9) |
@@ -2369,6 +2387,7 @@ atta/jobs/36-cifrar-tokens-de-sesion/
 ├── review-missing.md     un reviewer terminó dos veces sin escribir su revisión (needs-human)
 ├── decision.md           Reina
 ├── decision-1.md         una decisión anterior, retirada al escalar el merge
+├── journal-comment.json  id, episodio y último resultado del comentario de la bitácora en el issue (J3)
 ├── handoff.md            entrega por riesgo: HANDOFF: READY|FAIL (sección 8.2)
 └── merge.md              resultado del merge: MERGE: DONE|FAIL
 ```
@@ -2385,6 +2404,7 @@ muestran el dashboard y el PR.
 | `round-N/refute.md` | Refutador | `REFUTE: UPHELD\|REFUTED\|PARTIAL`, `## Summary` y una línea `- UPHELD\|REFUTED <reviewer> <path:line> — motivo` por cada hallazgo blocker o major (en la duda, `UPHELD`); `refute-retry.md` es su único reintento (sección 2.5) |
 | `handoff.md` | `atta handoff` | `HANDOFF: READY` + `COMMIT` y `PR`, o `HANDOFF: FAIL` + el motivo; `## Avisos` lista lo que no era esencial y falló |
 | `decision-<k>.md` | `atta merge` | `decision.md` retirado al escalar: una aprobación nueva necesita una decisión nueva |
+| `journal-comment.json` | La espina (gancho tras `machine.advance`) | `id` del comentario de GitHub, `episode`, `stage`, `action` (`created`/`updated`), `ok` y `error` (nulo si salió bien). Solo existe si el job llegó a `needs-human` o `rejected` |
 | `merge.md` | `atta merge` | `MERGE: DONE` + `COMMIT: <sha>` o `MERGE: FAIL` + el motivo en `## Summary`; `## Avisos` lista lo que falló después del merge (cerrar el issue, quitar la label, borrar ramas o el worktree) |
 
 ### `job.json`

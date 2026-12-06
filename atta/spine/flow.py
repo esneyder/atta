@@ -739,8 +739,8 @@ def _start_prepare(args, cfg, jobs: JobStore, job_list: list[dict]) -> dict:
                                 f"todavía no {'están mergeados' if many else 'está mergeado'}: "
                                 "no lo arranco.")
             raise FlowError(f"#{number}: {verdict['reason']}")
-    comments = github.filter_comments(data.get("comments"), github.login_of(data.get("author")),
-                                      github.operator())
+    comments = github.drop_journal(github.filter_comments(
+        data.get("comments"), github.login_of(data.get("author")), github.operator()))
     title = data.get("title") or ""
     # H3: the base is checked before a NEW job exists (nothing is stored when `enforce` refuses).
     base = _check_base(args, cfg, jobs)
@@ -901,8 +901,8 @@ def cmd_refresh(args, cfg, jobs: JobStore) -> int:
     if queue_label not in github.labels_of(data):
         raise FlowError(f"El issue #{number} ya no tiene la label {queue_label}: salió de la "
                         f"cola; no actualicé {jid}.")
-    comments = github.filter_comments(data.get("comments"), github.login_of(data.get("author")),
-                                      github.operator())
+    comments = github.drop_journal(github.filter_comments(
+        data.get("comments"), github.login_of(data.get("author")), github.operator()))
     text = issue.render(number, data.get("title") or job.get("title") or "", data.get("body"),
                         comments, allowed_authors={c["author"] for c in comments})
     job_dir = jobs.job_dir(jid)

@@ -392,7 +392,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise
             cfg = None
         jobs_dir = args.jobs_dir or project.jobs_dir(args.root)
-        jobs = store.JobStore(jobs_dir)
+        # J3: the journal hook acts only on the project's own job folder, never on a `--jobs-dir`
+        # that points elsewhere (it would write atta/journal/ and comment for foreign jobs).
+        own = store.same_dir(jobs_dir, project.jobs_dir(args.root))
+        jobs = store.JobStore(jobs_dir, project_root=args.root if own else None)
         if _mutates_jobs(args) and not _own_error_applies(args, jobs):
             from . import flow
             try:

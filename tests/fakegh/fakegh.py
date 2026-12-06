@@ -2,7 +2,8 @@
 
 State keys: "user" (login), "issues" ({number: issue}), "prs" ([pr]; `pr merge` sets "state"
 MERGED and "headRefOid" from --match-head-commit), "fail" ({"<cmd> <sub>": "stderr text"} makes
-that command exit 1), "calls" (appended: {"argv": [...], "stdin": text|null}), "repo_labels"
+that command exit 1), "comments" (issue/PR comments; the id of one is its 1-based position; `api
+.../issues/comments/<id> --method PATCH --input -` edits its body and counts it in "edits"), "calls" (appended: {"argv": [...], "stdin": text|null}), "repo_labels"
 (optional list of label names that exist in the repository: when present, `issue edit
 --add-label X` fails like GitHub if X is not in it, and `label create X` adds it).
 `issue create` adds an OPEN issue (next free number) with its --label and prints its URL; with
@@ -64,7 +65,8 @@ def main(argv):
     state.setdefault("calls", [])
     state.setdefault("issues", {})
     state.setdefault("prs", [])
-    stdin = sys.stdin.read() if "-" in argv and _opt(argv, "--body-file") == "-" else None
+    stdin = (sys.stdin.read() if "-" in argv and (_opt(argv, "--body-file") == "-"
+                                                  or _opt(argv, "--input") == "-") else None)
     state["calls"].append({"argv": argv, "stdin": stdin})
     _save(path, state)
 
@@ -112,7 +114,17 @@ def main(argv):
     elif key in ("issue comment", "pr comment"):
         state["comments"] = state.get("comments", [])
         state["comments"].append({"on": argv[0], "number": argv[2], "body": stdin})
-        sys.stdout.write(f"https://github.com/o/r/issues/{argv[2]}#issuecomment-1\n")
+        cid = len(state["comments"])  # the id of a comment is its position (1-based)
+        sys.stdout.write(f"https://github.com/o/r/issues/{argv[2]}#issuecomment-{cid}\n")
+    elif argv[0] == "api" and len(argv) > 1 and "/issues/comments/" in argv[1]:
+        # `gh api repos/{owner}/{repo}/issues/comments/<id> --method PATCH --input -` (body JSON)
+        cid = int(argv[1].rsplit("/", 1)[1])
+        if not 1 <= cid <= len(state.get("comments", [])):
+            sys.stderr.write("gh: Not Found (HTTP 404)\n")
+            return 1
+        state["comments"][cid - 1]["body"] = json.loads(stdin)["body"]
+        edits = state.setdefault("edits", {})
+        edits[str(cid)] = edits.get(str(cid), 0) + 1
     elif key == "issue close":
         issue = state["issues"].get(str(argv[2]))
         if issue is None:
