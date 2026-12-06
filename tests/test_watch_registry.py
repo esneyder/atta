@@ -58,7 +58,8 @@ class HomeTests(Base):
 
 class ParseTests(Base):
     def test_missing_file_is_an_empty_registry(self):
-        self.assertEqual(registry.load(), {"interval_s": 60, "board_port": 8765, "projects": []})
+        self.assertEqual(registry.load(), {"interval_s": 60, "board_port": 8765, "projects": [],
+                          "notify": {"system": True, "webhook": None, "remind_hours": 4}})
 
     def test_bare_path_takes_the_folder_name(self):
         p = self.project("kerni app")

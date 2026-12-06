@@ -71,6 +71,9 @@ class Script:
         return [c for c in self.calls if c[0] == cmd]
 
 
+REAL_NOTIFY_PASS = work._notify_pass
+
+
 class WorkBase(TempDirMixin, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -87,6 +90,10 @@ class WorkBase(TempDirMixin, unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.set_plan()
+        # U11: a conductor test never sends a real notice (test_notify covers the real path)
+        patcher = mock.patch.object(work, "_notify_pass")
+        self.notify_pass = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def set_plan(self, default=None, **agents):
         plan = {"agents": agents}
@@ -1575,6 +1582,56 @@ class SpineChildIsolationTests(WorkBase):  # U10 S3: Ctrl+C no mata el paso de l
             except ProcessLookupError:
                 alive = False
         self.assertFalse(alive, "grandchild survived the timeout")
+
+
+class NotifyTests(WorkBase):
+    """U11 S5: without a live supervisor the conductor announces waiting jobs, once per pass."""
+
+    def run_once(self, alive):
+        calls = []
+        patches = [
+            mock.patch.object(work, "_notify_pass", REAL_NOTIFY_PASS),
+            mock.patch("atta.spine.supervisor.read_status",
+                       lambda *a, **k: (alive, {"pid": 1}, "")),
+            mock.patch("atta.spine.notify.notify_project",
+                       lambda *a, **k: calls.append((a, k)) or []),
+        ]
+        with contextlib.ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            self.once(Script())
+        return calls
+
+    def test_conductor_notifies_once_per_pass_without_a_supervisor(self):
+        (self.root / "atta").mkdir(exist_ok=True)
+        calls = self.run_once(alive=False)
+        self.assertEqual(len(calls), 1)
+        args, kw = calls[0]
+        self.assertEqual(Path(args[0]), self.jobs_dir)
+        self.assertEqual(args[1], self.root.name)
+        self.assertEqual(kw["settings"]["remind_hours"], 4)
+        self.assertEqual(kw["board_port"], 8765)
+
+    def test_conductor_does_not_notify_with_a_live_supervisor(self):
+        self.assertEqual(self.run_once(alive=True), [])
+
+    def test_a_notify_failure_is_logged_and_does_not_stop_the_conductor(self):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(work, "_notify_pass", REAL_NOTIFY_PASS))
+            stack.enter_context(mock.patch("atta.spine.supervisor.read_status",
+                                           lambda *a, **k: (False, None, "")))
+            stack.enter_context(mock.patch("atta.spine.notify.notify_project",
+                                           mock.Mock(side_effect=RuntimeError("SECRET-URL"))))
+            self.once(Script())
+        log = self.log_text()
+        self.assertIn("no pude avisar (RuntimeError)", log)
+        self.assertNotIn("SECRET-URL", log)
+
+    def test_a_paused_conductor_does_not_notify(self):
+        wd = self.jobs_dir / ".work"
+        wd.mkdir(parents=True)
+        (wd / work.PAUSE_FILE).write_text("", encoding="utf-8")
+        self.assertEqual(self.run_once(alive=False), [])
 
 
 if __name__ == "__main__":

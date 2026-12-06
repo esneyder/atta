@@ -7,7 +7,11 @@ working and the unified board (`atta-board --machine`) shows. Its folder is `$AT
 Format (a bare path string is also accepted as a project; its name is the folder's):
 
     {"interval_s": 60, "board_port": 8765,
-     "projects": [{"path": "/abs/checkout", "name": "checkout"}]}
+     "projects": [{"path": "/abs/checkout", "name": "checkout"}],
+     "notify": {"system": true, "webhook": null, "remind_hours": 4}}
+
+`notify` (U11) says how a job waiting for a person is announced; `webhook` may hold a secret URL,
+so watch.json is written readable by its owner only (0600 on POSIX).
 
 Names are unique: they identify a project on the board and in `atta watch`.
 """
@@ -15,10 +19,12 @@ Names are unique: they identify a project on the board and in `atta watch`.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .lock import LockTimeout, job_lock
 
@@ -27,7 +33,9 @@ WATCH_NAME = "watch.json"
 DEFAULT_INTERVAL_S = 60
 MIN_INTERVAL_S = 10
 DEFAULT_BOARD_PORT = 8765
+DEFAULT_REMIND_HOURS = 4
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
 
 class RegistryError(ValueError):
@@ -76,6 +84,49 @@ def _int(data: dict, field: str, default: int, low: int, high: int, where: Path)
     return value
 
 
+def default_notify() -> dict:
+    return {"system": True, "webhook": None, "remind_hours": DEFAULT_REMIND_HOURS}
+
+
+def check_webhook(url, where) -> str | None:
+    """The URL when it is a valid webhook (https, or http on this machine), None for none."""
+    if url is None:
+        return None
+    parts = host = None
+    try:
+        parts = urlsplit(url) if isinstance(url, str) else None
+        host = parts.hostname if parts else None
+    except ValueError:                 # e.g. «https://[::1/x»
+        parts = host = None
+    ok = parts is not None and host and not any(c.isspace() for c in url) and (
+        parts.scheme == "https" or (parts.scheme == "http" and host in LOCAL_HOSTS))
+    if not ok:
+        raise RegistryError(f"{where}: «notify.webhook» debe ser una URL https:// (o null para "
+                            "apagarlo).")
+    return url
+
+
+def parse_notify(data, where: Path) -> dict:
+    """Normalized `notify` block; defaults when absent, RegistryError when invalid."""
+    if data is None:
+        return default_notify()
+    if not isinstance(data, dict):
+        raise RegistryError(f"{where}: «notify» debe ser un objeto.")
+    unknown = sorted(set(data) - {"system", "webhook", "remind_hours"})
+    if unknown:
+        raise RegistryError(f"{where}: «notify» no conoce «{unknown[0]}».")
+    system = data.get("system", True)
+    if not isinstance(system, bool):
+        raise RegistryError(f"{where}: «notify.system» debe ser true o false.")
+    hours = data.get("remind_hours", DEFAULT_REMIND_HOURS)
+    if isinstance(hours, bool) or not isinstance(hours, (int, float)) \
+            or not math.isfinite(hours) or hours < 0:
+        raise RegistryError(f"{where}: «notify.remind_hours» debe ser un número de horas "
+                            "mayor o igual a 0 (0 = no repetir).")
+    return {"system": system, "webhook": check_webhook(data.get("webhook"), where),
+            "remind_hours": hours}
+
+
 def parse(data, where: Path | None = None) -> dict:
     """Normalized registry from the decoded JSON; RegistryError when invalid."""
     where = where or watch_file()
@@ -107,6 +158,7 @@ def parse(data, where: Path | None = None) -> dict:
         "interval_s": _int(data, "interval_s", DEFAULT_INTERVAL_S, MIN_INTERVAL_S, 86400, where),
         "board_port": _int(data, "board_port", DEFAULT_BOARD_PORT, 1, 65535, where),
         "projects": projects,
+        "notify": parse_notify(data.get("notify"), where),
     }
 
 
@@ -133,7 +185,11 @@ def load() -> dict:
 def _save(reg: dict) -> None:
     path = watch_file()
     tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(reg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    text = json.dumps(reg, ensure_ascii=False, indent=2) + "\n"
+    # The webhook URL is a secret: the file is born readable by its owner only (POSIX).
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:  # newlines as write_text did
+        fh.write(text)
     os.replace(tmp, path)
 
 
@@ -197,6 +253,29 @@ def add(path: str | Path, name: str | None = None) -> tuple[dict, str]:
         entry = {"path": str(path), "name": chosen}
         reg["projects"].append(entry)
         return (entry, "added"), True
+
+    return _locked(change)
+
+
+def update_notify(*, system: bool | None = None, webhook: str | None = None,
+                  clear_webhook: bool = False, remind_hours: float | None = None) -> dict:
+    """Change the `notify` settings under the machine lock; returns the new block. A refused
+    value raises RegistryError and changes nothing."""
+    where = watch_file()
+
+    def change(reg):
+        new = dict(reg["notify"])
+        if system is not None:
+            new["system"] = system
+        if clear_webhook:
+            new["webhook"] = None
+        if webhook is not None:
+            new["webhook"] = webhook
+        if remind_hours is not None:
+            new["remind_hours"] = int(remind_hours) if float(remind_hours).is_integer() \
+                else remind_hours
+        reg["notify"] = parse_notify(new, where)
+        return reg["notify"], True
 
     return _locked(change)
 

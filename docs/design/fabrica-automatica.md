@@ -281,6 +281,13 @@ checkouts:
   conductor que ya corra por otro lado (el lock manda) y, si un conductor propio falla tres veces
   seguidas al arrancar, marca el proyecto «falla» y reintenta cada 10 vueltas. Un proyecto quitado de
   `watch.json` se detiene con la parada propia del conductor (`atta work --stop`: su archivo de parada), nunca a mitad de un agente.
+- Al final de cada vuelta, el supervisor avisa de los jobs que esperan a una persona (`needs-human`,
+  `needs-info`, `awaiting-merge`) en cada proyecto sano (U11): notificación del sistema y/o webhook,
+  un aviso al entrar en espera y un recordatorio cada `remind_hours` (4 por defecto; 0 = no repetir).
+  La configuración es el bloque `notify` de `watch.json` (`atta watch notify`). El estado de avisos
+  vive en `<jobs>/.notify/state.json` por canal, con su propio lock (se toma solo para reclamar y anotar, no durante el envío), de modo que un conductor sin supervisor
+  (`atta work`) puede avisar por su proyecto sin duplicar. Un canal que falla se registra y no
+  detiene la vuelta.
 - Los límites son los de cada repositorio: su `concurrency` y la cuenta de modelos que use (la
   misma o distinta por repositorio). El supervisor no agrega un tope de máquina.
 - Un checkout que falla (ruta inexistente, `gh` sin acceso, configuración inválida) se salta con

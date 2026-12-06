@@ -796,6 +796,24 @@ def _watch_stop_file(work: Path, conductor, done: threading.Event) -> None:
             return
 
 
+def _notify_pass(conductor) -> None:
+    """U11 (S5): announce the jobs of this project that wait for a person, once per pass, only
+    when no machine supervisor is alive (it announces for every project). The notify state lock
+    stops a double notice even if both run. A failure is logged, never raised."""
+    from . import notify, registry, supervisor
+    try:
+        if supervisor.read_status()[0]:
+            return
+        reg = registry.load()
+        entry = registry.find(reg, str(conductor.root))
+        name = entry["name"] if entry else registry.default_name(conductor.root)
+        notify.notify_project(conductor.jobs.root, name, settings=reg["notify"],
+                              board_port=reg["board_port"],
+                              log=lambda msg: conductor.log(None, "aviso", msg))
+    except Exception as exc:
+        conductor.log(None, "aviso", f"no pude avisar ({type(exc).__name__})")
+
+
 def _serve(args, jobs, work) -> int:
     _reset_closing()  # a new serve is a new lifecycle (tests run several in one process)
     started = to_iso(utcnow())
@@ -840,6 +858,7 @@ def _serve(args, jobs, work) -> int:
             else:
                 was_paused = False
                 conductor.run_pass()
+                _notify_pass(conductor)
             if args.once:
                 break
             deadline = time.monotonic() + args.interval

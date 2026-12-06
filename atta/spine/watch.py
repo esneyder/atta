@@ -2,7 +2,9 @@
 
 Subcommands: `add [ruta] [--name X]`, `remove <nombre|ruta>`, `list`, `run [--once]` (the
 supervisor, what the service runs), `status`, `install [--no-start] [--dry-run]`,
-`uninstall [--dry-run]`, `print-service`.
+`uninstall [--dry-run]`, `print-service`, `notify [--system on|off] [--webhook URL |
+--no-webhook] [--remind-hours N] [--test [--name X]]` (U11: how a job waiting for a person is
+announced).
 """
 
 from __future__ import annotations
@@ -10,7 +12,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from . import registry, service, supervisor
+from . import notify, registry, service, supervisor
 
 OK, NEGATIVE, REFUSED = 0, 1, 2
 
@@ -104,6 +106,81 @@ def cmd_status(args, cfg, jobs) -> int:
     return OK if alive else NEGATIVE
 
 
+def _remind_text(hours) -> str:
+    return "nunca (solo el aviso al entrar en espera)" if not hours else f"cada {hours:g} h"
+
+
+def _notify_summary(cfg: dict, port: int) -> str:
+    system = "activada" if cfg["system"] else "apagada"
+    hook = notify.mask_url(cfg["webhook"]) if cfg["webhook"] else "apagado"
+    return "\n".join([f"Avisos de esta máquina ({registry.watch_file()}):",
+                       f"  Notificación del sistema: {system}",
+                       f"  Webhook: {hook}",
+                       f"  Recordatorio: {_remind_text(cfg['remind_hours'])}",
+                       f"  Hormiguero en el aviso: {notify.board_url(port)}"])
+
+
+def _parse_hours(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = float("nan")
+    if not value >= 0 or value == float("inf"):
+        raise registry.RegistryError(
+            "--remind-hours debe ser un número de horas mayor o igual a 0 (0 = no repetir).")
+    return value
+
+
+def cmd_notify(args, cfg, jobs, runner=None, opener=None) -> int:
+    changes = {}
+    try:
+        if args.webhook is not None and args.no_webhook:
+            raise registry.RegistryError("Usa --webhook o --no-webhook, no los dos.")
+        if args.system is not None:
+            changes["system"] = args.system == "on"
+        if args.webhook is not None:
+            registry.check_webhook(args.webhook, "--webhook")
+            changes["webhook"] = args.webhook
+        if args.no_webhook:
+            changes["clear_webhook"] = True
+        if args.remind_hours is not None:
+            changes["remind_hours"] = _parse_hours(args.remind_hours)
+        if args.name and not args.test:
+            raise registry.RegistryError("--name solo se usa con --test.")
+        if args.test and changes:
+            raise registry.RegistryError("--test no se combina con cambios: configura y luego "
+                                         "prueba.")
+        reg = registry.load()
+        project = "Atta"
+        if args.name:
+            entry = registry.find(reg, args.name)
+            if entry is None:
+                raise registry.RegistryError(f"«{args.name}» no está registrado en "
+                                             f"{registry.watch_file()}.")
+            project = entry["name"]
+        if changes:
+            new = registry.update_notify(**changes)
+            print(f"Guardé los avisos.\n{_notify_summary(new, reg['board_port'])}\n— Atta")
+            return OK
+    except registry.RegistryError as exc:
+        return _err(str(exc))
+    if not args.test:
+        print(f"{_notify_summary(reg['notify'], reg['board_port'])}\n— Atta")
+        return OK
+    world = {k: v for k, v in (("runner", runner), ("opener", opener)) if v is not None}
+    channels = notify.Channels(reg["notify"], **world)
+    if not channels.names():
+        print("No hay canales activos: enciende la notificación del sistema "
+              "(--system on) o pon un webhook (--webhook URL).\n— Atta")
+        return NEGATIVE
+    results = notify.send_test(reg["notify"], project, notify.board_url(reg["board_port"]), **world)
+    lines = ["Prueba de aviso:"]
+    for channel, (ok, detail) in results.items():
+        lines.append(f"  {channel}: {'ok' if ok else 'falló — ' + detail}")
+    print("\n".join([*lines, "— Atta"]))
+    return OK if all(ok for ok, _ in results.values()) else NEGATIVE
+
+
 def _register_current(root: Path) -> str:
     if not (Path(root) / "atta").is_dir():
         return f"{root} no es un proyecto Atta (no tiene atta/); no lo registré."
@@ -176,8 +253,10 @@ def register(subparsers) -> None:
                     "`atta watch install`.",
         epilog="Subcomandos: add, remove, list (la lista); run (el supervisor, lo que corre el "
                "servicio), status (latido), install, uninstall, print-service (servicio de "
-               "usuario: LaunchAgent, systemd --user o tarea de Windows). "
-               "Códigos de salida: 0 ok, 1 `status`: supervisor detenido, 2 rechazado.")
+               "usuario: LaunchAgent, systemd --user o tarea de Windows), notify (avisos cuando "
+               "un job espera a una persona). "
+               "Códigos de salida: 0 ok, 1 `status`: supervisor detenido o `notify --test`: "
+               "un canal falló, 2 rechazado.")
     p.set_defaults(tolerates_bad_config=True)
     sub = p.add_subparsers(dest="watch_command", metavar="<subcomando>", required=True)
 
@@ -233,3 +312,27 @@ def register(subparsers) -> None:
                         description="Imprime la definición del servicio para este sistema con las "
                                     "rutas de esta máquina y los comandos para instalarla a mano.")
     ps.set_defaults(func=cmd_print_service, tolerates_bad_config=True)
+
+    nt = sub.add_parser(
+        "notify", help="Avisos cuando un job espera a una persona (ver, cambiar, probar).",
+        description="Muestra o cambia cómo te avisa Atta cuando un job espera a una persona "
+                    "(needs-human, needs-info o un PR listo para tu merge). Canales: la "
+                    "notificación del sistema (activada por defecto; no sale nada de la máquina) "
+                    "y un webhook compatible con Slack (apagado hasta que pongas la URL; recibe "
+                    "el proyecto, el issue, la causa y un enlace, nunca archivos). Hay un aviso "
+                    "al entrar en espera y un recordatorio cada --remind-hours horas (0 = no "
+                    "repetir). La URL del webhook es un secreto: watch.json queda legible solo "
+                    "para ti y la URL nunca se imprime completa. Avisa el supervisor; sin "
+                    "servicio, `atta work`.",
+        epilog="Sin opciones muestra la configuración. --test manda un aviso de prueba por "
+               "cada canal activo (--name elige el proyecto registrado que lleva el aviso). Códigos de salida: 0 "
+               "ok, 1 --test con algún canal que falló o sin canales, 2 rechazado (nada cambia).")
+    nt.add_argument("--system", choices=("on", "off"), help="activa o apaga la notificación del sistema")
+    nt.add_argument("--webhook", metavar="URL", help="URL del webhook (https://, estilo Slack)")
+    nt.add_argument("--no-webhook", action="store_true", help="apaga el webhook")
+    nt.add_argument("--remind-hours", metavar="N",
+                    help="horas entre recordatorios mientras el job espera (0 = no repetir)")
+    nt.add_argument("--test", action="store_true", help="manda un aviso de prueba por cada canal activo")
+    nt.add_argument("--name", metavar="NOMBRE",
+                    help="con --test: nombre del proyecto registrado que lleva el aviso")
+    nt.set_defaults(func=cmd_notify, tolerates_bad_config=True)
