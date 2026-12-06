@@ -13,7 +13,7 @@ T1 es corta (plantillas); T2-T4 son P1 (Filtro compartido por todos los jobs: Ri
 
 | ID | Specs | Route | Estado | Commit |
 |---|---|---|---|---|
-| T1 | S1, S3 | Plantilla de la Cortadora: scripts en archivo (nunca heredoc a python) y leer config con Read (nunca nombrarla en un comando); tokens en `check_templates.py`; tests y README | worker | pendiente | — |
+| T1 | S1, S3 | Plantilla de la Cortadora: scripts en archivo (nunca heredoc a python) y leer config con Read (nunca nombrarla en un comando); tokens en `check_templates.py`; tests y README | worker | hecho (L3) | 43d2c78 |
 | T2 | S2 | Mapa: qué hace hoy el Filtro con la base (H3/U8, regla «bugfix empieza en rojo» de backlog T4) y diseño de P1 con decisiones abiertas | explore | pendiente | — |
 | T3 | S2, S3 | Implementar P1 según las decisiones de T2. Risk: item 3 (Filtro compartido) → verify | pendiente | pendiente | — |
 | T4 | S1-S3 | Corrida en el sandbox | usuario | pendiente | — |
@@ -22,3 +22,4 @@ T1 es corta (plantillas); T2-T4 son P1 (Filtro compartido por todos los jobs: Ri
 
 - **L1** (usuario) «perfecto, demosle a esos 2 puntos» (sobre la propuesta: 1. que la Cortadora no pierda intentos con el guard; 2. P1, correr los tests nuevos del job contra la base).
 - **L2** Medición en `atta-sandbox/atta/jobs/.work/work.log`: 18 `guard-deny`, todos `atta-cortadora`; 9 por nombrar config en un comando, 9 por heredoc a python/python3.
+- **L3** T1 (S1, S3), commit `43d2c78`. Plantilla `atta-cortadora.md`: dos reglas nuevas en «Hard rules» (nunca nombrar `.claude/`, `atta/config.json` ni `atta/checks.json` en un comando, se leen con Read; nunca código a `python`/`python3` por heredoc, el script se escribe con Write en la carpeta temporal del sistema, que el guard permite, y se ejecuta ese archivo). Cuatro tokens nuevos en `atta/templates/claude/check_templates.py` (el checker vive ahí; `scripts/check_templates.py` no existe) y dos tests en `tests/test_templates.py`; README §2.2 documenta la regla y que `atta init --check`/`--force` la lleva a proyectos existentes. Solo la Cortadora: es la única con denegaciones en L2. RED observado: los 2 tests nuevos fallaron (41 tests, failures=2) antes de tocar la plantilla; después `test_templates*`: 41 OK; `check_templates.py`: «OK: 12 plantillas válidas.»; `python3 -m tests.run_parallel`: 2768 tests OK (skipped=9).
