@@ -4,15 +4,15 @@ import unittest
 
 import support  # noqa: F401
 
-from atta.spine import overlap, risk
+from atta.spine import overlap
 
 
 def job(issue, stage="build", **fields):
     return {"id": f"{issue}-x", "issue": issue, "stage": stage, "total_rounds": 0, **fields}
 
 
-def verdict(me, jobs, files, hubs=(), worktrees=frozenset()):
-    return overlap.check(me, [me, *jobs], files, hubs, worktrees)
+def verdict(me, jobs, files, worktrees=frozenset()):
+    return overlap.check(me, [me, *jobs], files, worktrees)
 
 
 class SharedTest(unittest.TestCase):
@@ -26,8 +26,7 @@ class SharedTest(unittest.TestCase):
         self.assertEqual(overlap.shared(["src/*.py"], ["src/a.py"]), ["src/a.py"])
         self.assertEqual(overlap.shared(["a.py"], ["b.py"]), [])
 
-    def test_hubs_are_skipped_and_nothing_shared_is_empty(self):
-        self.assertEqual(overlap.shared(["a.py", "b.py"], ["a.py", "b.py"], {"a.py"}), ["b.py"])
+    def test_nothing_shared_is_empty(self):
         self.assertEqual(overlap.shared(None, ["a.py"]), [])
 
 
@@ -84,11 +83,11 @@ class CheckTest(unittest.TestCase):
         self.assertIsNone(verdict(job(20), [job(7, "gate")], {"7-x": ["a.py"]}))
         self.assertIsNone(verdict(job(20), [job(7, "gate")], {"20-x": ["a.py"]}))
 
-    def test_hubs_are_ignored(self):  # S5
-        files = {"20-x": ["calc.py", "b.py"], "7-x": ["calc.py", "b.py"]}
-        self.assertEqual(verdict(job(20), [job(7, "gate")], files, {"calc.py"})["files"], ["b.py"])
-        self.assertIsNone(verdict(job(20), [job(7, "gate")], {"20-x": ["calc.py"],
-                                                              "7-x": ["calc.py"]}, {"calc.py"}))
+    def test_every_shared_file_counts_even_when_many_jobs_name_it(self):  # S5 (L6)
+        files = {"20-x": ["README.md"], "7-x": ["README.md"],
+                 **{f"{n}-x": ["README.md"] for n in range(30, 40)}}
+        got = verdict(job(20), [job(7, "gate"), *[job(n, "merged") for n in range(30, 40)]], files)
+        self.assertEqual(got["files"], ["README.md"])
 
     def test_union_of_blockers_and_the_verdict_shape(self):
         files = {"20-x": ["a.py", "b.py"], "7-x": ["b.py"], "8-x": ["a.py"]}
@@ -99,20 +98,6 @@ class CheckTest(unittest.TestCase):
     def test_the_job_never_blocks_itself(self):
         me = job(20)
         self.assertIsNone(overlap.check(me, [me], {"20-x": ["a.py"]}))
-
-
-class HubTest(unittest.TestCase):
-    def test_hub_files_is_the_risk_rule(self):  # PRESERVE: risk's _hubs behaviour
-        history = [{"id": str(n), "files": ["README.md", f"f{n}.py"]} for n in range(5)]
-        history += [{"id": "x", "files": ["README.md"]}]
-        self.assertEqual(risk.hub_files(history), risk._hubs(history))
-        self.assertEqual(risk.hub_files(history), {"README.md"})
-        self.assertEqual(risk.hub_files(history[:4]), set())  # 4 jobs: not yet a hub
-
-    def test_overlap_hubs_exclude_the_job_itself(self):
-        history = [{"id": str(n), "files": ["a.py"]} for n in range(5)]
-        self.assertEqual(overlap.hub_files(history), {"a.py"})
-        self.assertEqual(overlap.hub_files(history, "0"), set())
 
 
 class ModeTest(unittest.TestCase):

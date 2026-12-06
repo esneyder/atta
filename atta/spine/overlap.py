@@ -8,9 +8,9 @@ Partners of a job: non-terminal jobs in build, gate, review, approve, merging or
 and needs-human ones that escalated from build or later (their PR is still open). A partner in
 build that has not started building yields to the lower issue number (a tie goes to the first
 one); a job that already started building is never held, so a rework round never gets stuck.
-Test files count. Hub files (named by many sibling jobs, `risk.hub_files`) are ignored.
+Test files count and so does every other shared file (no hub exception, S5).
 
-    verdict = overlap.check(job, job_list, files_of, hubs)   # None: free to build
+    verdict = overlap.check(job, job_list, files_of)   # None: free to build
     # else {"action": "wait", "reason": "<Spanish>", "blockers": [issue numbers], "files": [...]}
 """
 
@@ -72,19 +72,14 @@ def _both(mine: str, other: str) -> str | None:
     return None
 
 
-def shared(files, other_files, hubs=()) -> list[str]:
+def shared(files, other_files) -> list[str]:
     """Entries of `files` (in order, no repeats) that meet an entry of `other_files`: equal
-    paths, or a glob or `folder/` on either side (conservative). Hub files never count."""
+    paths, or a glob or `folder/` on either side (conservative)."""
     out: list[str] = []
-    skip = set(hubs)
     for mine in files or []:
         mine = mine.strip()
-        if mine in skip:
-            continue
         for other in other_files or []:
             other = other.strip()
-            if other in skip:
-                continue
             hit = _both(mine, other)
             if hit and hit not in out:
                 out.append(hit)
@@ -111,13 +106,7 @@ def warning(job: dict, blockers: list[int], files: list[str]) -> str:
             "no espera y puede haber conflicto al sincronizar.")
 
 
-def hub_files(history, exclude_id=None) -> set[str]:
-    """Hub files of the history entries `{id, files}` without `exclude_id` (risk's rule)."""
-    return risk.hub_files([e for e in history or [] if e.get("id") != exclude_id])
-
-
-def check(job: dict, job_list: list[dict], files_of: dict, hubs=(),
-          worktrees=frozenset()) -> dict | None:
+def check(job: dict, job_list: list[dict], files_of: dict, worktrees=frozenset()) -> dict | None:
     """The verdict for `job` (None: free). `files_of`: {job id: FILES entries}; `worktrees`: ids
     of jobs with a worktree folder. Only a job in build that has not started can be held."""
     if job.get("stage") != BUILD or started(job, job.get("id") in worktrees):
@@ -130,7 +119,7 @@ def check(job: dict, job_list: list[dict], files_of: dict, hubs=(),
     for partner in sorted(job_list, key=_order):
         if not is_partner(job, partner, started(partner, partner.get("id") in worktrees)):
             continue
-        hit = shared(mine, files_of.get(partner.get("id")) or [], hubs)
+        hit = shared(mine, files_of.get(partner.get("id")) or [])
         if not hit:
             continue
         if isinstance(partner.get("issue"), int) and partner["issue"] not in blockers:
@@ -155,7 +144,7 @@ def verdicts(jobs_root, job_list: list[dict], project_root, only=None) -> dict[s
     trees = frozenset(j["id"] for j in job_list if (base / j["id"]).is_dir())
     out = {}
     for job in candidates:
-        verdict = check(job, job_list, files_of, hub_files(history, job["id"]), trees)
+        verdict = check(job, job_list, files_of, trees)
         if verdict is not None:
             out[job["id"]] = verdict
     return out

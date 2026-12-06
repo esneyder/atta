@@ -694,9 +694,9 @@ independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
 **Jobs que comparten archivos (C3).** Un job que va a empezar a construir compara el `FILES:` de su
 `spec.md` con el de los jobs que ya tienen trabajo abierto (`build`, `gate`, `review`, `approve`,
 `merging`, `awaiting-merge` y `needs-human` si escaló desde `build` o después: su PR sigue abierto).
-Si comparten algún archivo (los tests cuentan; una carpeta o un glob chocan con lo que cubren; un
-archivo que nombran 5 o más jobs, como un README, se ignora, la misma regla del cálculo de riesgo),
-espera como con `BLOCKED-BY`: `atta next` imprime `wait` con «espera a #61: comparte calc.py.» (varios:
+Si comparten algún archivo (los tests cuentan; una carpeta o un glob chocan con lo que cubren;
+cualquier archivo compartido hace esperar, también un README o un módulo que muchos jobs tocan: en
+proyectos pequeños casi todo queda en serie, pero sin conflictos), espera como con `BLOCKED-BY`: `atta next` imprime `wait` con «espera a #61: comparte calc.py.» (varios:
 «espera a #60 y #61: comparten calc.py, tests/test_calc.py.»), no ocupa cupo en `atta queue` (el motivo
 sale en su fila) y, cuando el otro job se mergea o se rechaza, arranca sobre la base nueva. Si dos
 jobs chocan a la vez, va primero el de número de issue más bajo. Un job que ya empezó (tiene worktree,

@@ -2731,20 +2731,16 @@ class OverlapInNextTest(NextBase):
         self.jobs.save(partner)
         self.assertEqual(json.loads(self.call("next", JID)[1]), self.run_action("worktree", JID))
 
-    def test_hub_files_are_ignored(self):  # S5
-        self.partner(7, "gate", files="calc.py")
-        for n in range(20, 25):
-            self.partner(n, "merged", files="calc.py")
+    def test_common_files_count_the_sandbox_case(self):  # S5 (L6), S7
+        # #60 in gate (started) and 14 merged jobs naming calc.py: every shared file holds.
+        self.partner(60, "gate", total_rounds=1, files="calc.py, tests/test_calc.py")
+        for n in range(20, 34):
+            self.partner(n, "merged", files="calc.py, tests/test_calc.py")
         self.jobs.save(self.job)
-        self.assertEqual(json.loads(self.call("next", JID)[1]), self.run_action("worktree", JID))
-
-    def test_a_hub_file_does_not_hide_another_shared_file(self):  # S5
-        self.partner(7, "gate", files="calc.py, tests/test_calc.py")
-        for n in range(20, 25):
-            self.partner(n, "merged", files="calc.py")
-        self.jobs.save(self.job)
-        self.assertEqual(json.loads(self.call("next", JID)[1]),
-                         self.wait("espera a #7: comparte tests/test_calc.py."))
+        code, out, err = self.call("next", JID)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), self.wait(
+            "espera a #60: comparte calc.py, tests/test_calc.py."))
 
     def test_two_unstarted_jobs_the_lower_issue_goes_first(self):  # S2
         self.partner(20, "build")  # higher number: yields to job 12
