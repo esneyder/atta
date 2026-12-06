@@ -462,9 +462,10 @@ class ReworkHistoryTest(unittest.TestCase):
         self.assertEqual(risk.rework_history_hits(paths, self.hist(1)), [])
         self.assertEqual(risk.rework_history_hits(paths, []), [])
         self.assertEqual(risk.rework_history_hits(paths, self.hist(5, ["src/zzz.py"])), [])
-        self.assertEqual(risk.rework_history_hits(paths, self.hist(5, ["src/"])),
-                         [("src/subs.py", "7-subs", 5), ("src/other.py", "7-subs", 5)])
-        self.assertEqual(risk.rework_history_hits(paths, self.hist(5, ["*", "."])), [])
+        # N2: only literal file paths count; folders and globs are as vague as `.`.
+        for vague in (["src/"], ["**/*.py"], ["src/*.py"], ["src/s?bs.py"], ["*", "."]):
+            with self.subTest(vague=vague):
+                self.assertEqual(risk.rework_history_hits(paths, self.hist(5, vague)), [])
 
     def evaluate(self, intake, history, routed=None, paths=("src/subs.py",)):
         job = {"id": "12-x", "stage": "gate",
@@ -497,6 +498,56 @@ class ReworkHistoryTest(unittest.TestCase):
                 self.assertFalse(out["escalated"])
                 self.assertIsNone(out["message"])
 
+    def test_hub_files_named_by_most_jobs_do_not_raise(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(9):
+                files = f"src/cli.py, README.md, src/m{i}.py" if i < 6 else f"src/o{i}.py"
+                d = root / f"{i}-job"
+                d.mkdir()
+                (d / "job.json").write_text(json.dumps(
+                    {"id": d.name, "total_rounds": 3 if i == 3 else 0}), encoding="utf-8")
+                (d / "spec.md").write_text(f"FILES: {files}\n", encoding="utf-8")
+            job = {"id": "99-me", "intake": {"risk": "low", "surfaces": []},
+                   "agents": {"risk": "low", "surfaces": [], "spec_review": False,
+                              "reviewers": []}}
+            cfg = config.with_defaults({})
+            found = {"risk": "low", "categories": [], "reasons": []}
+            hub = risk.evaluate(job, found, [], cfg, jobs_dir=root,
+                                paths=["src/cli.py", "README.md"])
+            self.assertEqual((hub["effective"], hub["history"]), ("low", []))
+            own = risk.evaluate(job, found, [], cfg, jobs_dir=root, paths=["src/m3.py"])
+            self.assertEqual(own["effective"], "medium")
+            self.assertEqual(own["history"],
+                             ["src/m3.py: historial — ya tuvo 3 rondas en el job 3-job"])
+
+    def test_few_jobs_have_no_hub_files(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(3):
+                d = root / f"{i}-job"
+                d.mkdir()
+                (d / "job.json").write_text(json.dumps(
+                    {"id": d.name, "total_rounds": 2}), encoding="utf-8")
+                (d / "spec.md").write_text("FILES: src/cli.py\n", encoding="utf-8")
+            hits = risk.rework_history_hits(["src/cli.py"], risk.load_history(root, "9-me"))
+            self.assertEqual([h[0] for h in hits], ["src/cli.py"])
+
+    def test_hub_needs_more_than_a_third_of_the_jobs_with_files(self):
+        # 5 of 15 is exactly a third: not a hub; 5 of 14 is.
+        def history(total):
+            named = [{"id": f"{i}-a", "rounds": 2 if i == 0 else 0, "files": ["src/cli.py"]}
+                     for i in range(5)]
+            return named + [{"id": f"{i}-b", "rounds": 0, "files": [f"src/o{i}.py"]}
+                            for i in range(total - 5)]
+        self.assertEqual([h[0] for h in risk.rework_history_hits(["src/cli.py"], history(15))],
+                         ["src/cli.py"])
+        self.assertEqual(risk.rework_history_hits(["src/cli.py"], history(14)), [])
+
     def test_load_history_reads_sibling_jobs_and_fails_open(self):
         import tempfile
         from pathlib import Path
@@ -514,8 +565,14 @@ class ReworkHistoryTest(unittest.TestCase):
             (root / "12-broken").mkdir()
             (root / "12-broken" / "job.json").write_text("{", encoding="utf-8")
             got = risk.load_history(root, "9-me")
-            self.assertEqual(got, [{"id": "7-subs", "rounds": 3,
-                                    "files": ["src/subs.py", "src/a.py"]}])
+            # every sibling with a FILES: is read (hub counts); `rounds` tells the rework ones
+            self.assertEqual(got, [
+                {"id": "11-bad", "rounds": 0, "files": ["x"]},
+                {"id": "7-subs", "rounds": 3, "files": ["src/subs.py", "src/a.py"]},
+                {"id": "8-one", "rounds": 1, "files": ["src/one.py"]}])
+            (root / ".archive").mkdir()
+            (root / ".archive" / "spec.md").write_text("FILES: src/z.py\n", encoding="utf-8")
+            self.assertEqual(len(risk.load_history(root, "9-me")), 3)
             self.assertEqual(risk.load_history(root / "missing", "9-me"), [])
             self.assertEqual(risk.load_history(None, "9-me"), [])
 

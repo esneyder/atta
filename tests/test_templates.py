@@ -192,6 +192,14 @@ class StructuredContractTests(TempDirMixin, unittest.TestCase):
         out = self.check("atta-cortadora", needle, "x")
         self.assertIn(f"agents/atta-cortadora.md: el prompt no contiene «{needle}».", out)
 
+    def test_exploradora_rates_numeric_and_timing_changes_medium(self):
+        # S2: the rule is pinned by a required token.
+        needle = "Numeric or timing computations are at least `RISK: medium`"
+        text = (TEMPLATES / "agents" / "atta-exploradora.md").read_text(encoding="utf-8")
+        self.assertIn(needle, text)
+        out = self.check("atta-exploradora", needle, "x")
+        self.assertIn(f"agents/atta-exploradora.md: el prompt no contiene «{needle}».", out)
+
     def test_cortadora_rejects_touch_it_and_explain_why(self):
         out = self.check("atta-cortadora", "do not touch it:",
                          "do not touch it, or touch it and explain why:")

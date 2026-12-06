@@ -56,7 +56,8 @@ AGENTS = {
         "tiers": ("T1",),
         "tokens": ("DECISION: ACCEPT|REJECT|NEEDS-INFO", "RISK: low|medium|high",
                    "SURFACES: none|ui|security|ui,security", "BLOCKED-BY:", "MIGRATION:",
-                   "<<<ATTA-ARTIFACT", "ATTA-ARTIFACT>>>", "## Scope", "## Questions"),
+                   "<<<ATTA-ARTIFACT", "ATTA-ARTIFACT>>>", "## Scope", "## Questions",
+                   "Numeric or timing computations are at least `RISK: medium`"),
     },
     "atta-guia": {
         "tools": READ | {"Write"},
