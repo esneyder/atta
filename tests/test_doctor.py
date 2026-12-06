@@ -44,6 +44,11 @@ def tree(root: Path) -> dict:
     return out
 
 
+RED_BASE_LINE = ("✓ gate.red_base: warn (avisa si los tests nuevos del job pasan también en la "
+                 "base, sin gastar ronda; es el valor por defecto, nuevo: para cambiarlo, atta "
+                 "settings set gate.red_base off|enforce)")
+
+
 @unittest.skipUnless(HAS_GIT, "git no disponible")
 class DoctorBase(TempDirMixin, unittest.TestCase):
     """A healthy project: atta init, one check, develop pushed to a bare origin, fake gh."""
@@ -136,6 +141,7 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
             "✓ el checkout principal (develop) está al día con origin/develop",
             f"✓ gate.baseline: warn (origin/develop {self.base_sha()[:7]} sin chequear; "
             "corre atta baseline)",
+            RED_BASE_LINE,
             "✓ gh instalado (gh version 2.0.0 (fakegh))",
             "✓ gh tiene una sesión iniciada",
             "✓ la cuenta operador de gh ve el repo proj",
@@ -155,7 +161,7 @@ class HealthyTest(DoctorBase):
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         self.assertEqual(out.splitlines(), self.healthy_lines() + [
-            "Resumen: 20 bien, 0 avisos, 0 fallas.",
+            "Resumen: 21 bien, 0 avisos, 0 fallas.",
             "Todo listo para correr /atta.",
             "— Atta",
         ])
@@ -187,7 +193,7 @@ class HealthyTest(DoctorBase):
         for gone in ("✓ gh instalado", "✓ gh tiene", "✓ la cuenta", "✓ labels"):
             self.assertFalse(any(line.startswith(gone) for line in lines), gone)
         self.assertEqual(self.gh_calls(), [])
-        self.assertEqual(lines[-3:], ["Resumen: 16 bien, 1 aviso, 0 fallas.",
+        self.assertEqual(lines[-3:], ["Resumen: 17 bien, 1 aviso, 0 fallas.",
                                       "Listo para correr /atta; revisa los avisos.", "— Atta"])
 
 
@@ -224,7 +230,7 @@ class FiltroConfigTest(DoctorBase):
         self.assertEqual(code, 0, out)
         self.assert_line(out, self.CHECKS_WARNING, self.COMMIT_HINT)
         self.assertNotIn("atta/config.json tiene cambios", out)
-        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out.splitlines())
+        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", out.splitlines())
         self.assertEqual(tree(self.root), before)
 
     def test_modified_config_json_warns_with_the_configured_branch(self):
@@ -266,7 +272,7 @@ class FiltroConfigTest(DoctorBase):
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         self.assert_line(out, self.LINT_WARNING, self.LINT_HINT)
-        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out.splitlines())
+        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", out.splitlines())
 
     def test_lint_by_name_or_by_command_is_silent(self):
         for check in ({"name": "lint", "run": "python -m unittest"},
@@ -357,7 +363,7 @@ class CIAuditTest(DoctorBase):
         lines = out.splitlines()
         at = lines.index(self.NO_CI)
         self.assertEqual(lines[at + 1], self.NO_CI_HINT)
-        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", lines)
+        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", lines)
 
     def test_yaml_extension_counts_and_a_workflow_silences_the_warning(self):
         os.rename(self.root / ".github" / "workflows" / "ci.yml",
@@ -399,7 +405,7 @@ class CIAuditTest(DoctorBase):
                          self.healthy_lines()[1:3])
         self.assertNotIn("no vienen de un job de Atta", out)
         self.assertNotIn("no viene de un job de Atta", out)
-        self.assertIn("Resumen: 20 bien, 0 avisos, 0 fallas.", out.splitlines())
+        self.assertIn("Resumen: 21 bien, 0 avisos, 0 fallas.", out.splitlines())
 
     def test_lookalike_branches_are_not_atta_jobs(self):
         self.commit_on_develop("Merge pull request #9 from me/not-atta/x",
@@ -473,7 +479,7 @@ class StalledJobsTest(DoctorBase):
         self.assertIn(f"⚠ {self.job['id']}: sin avance hace 1 h 0 min (límite 1 h 0 min): "
                       "retómalo con /atta run o atta work", out.splitlines())
         self.assertEqual(sum("sin avance" in line for line in out.splitlines()), 1)
-        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out)
+        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", out)
         self.assertEqual(tree(self.root), before)
 
     def test_one_warning_per_stalled_job(self):
@@ -488,7 +494,7 @@ class StalledJobsTest(DoctorBase):
         code, out = self.doctor_at(600)
         self.assertEqual(code, 0)
         self.assertEqual(out.splitlines()[:len(self.healthy_lines())], self.healthy_lines())
-        self.assertIn("Resumen: 20 bien, 0 avisos, 0 fallas.", out)
+        self.assertIn("Resumen: 21 bien, 0 avisos, 0 fallas.", out)
 
     def test_pending_agent_and_custom_limit(self):
         path = self.root / "atta" / "config.json"
@@ -544,7 +550,7 @@ class LessonsHealthTest(DoctorBase):
                   self.lesson("b", "otra regla bien distinta de la anterior", 2)])
         code, out = self.run_doctor()
         self.assertEqual((code, self.warnings(out)), (0, []))
-        self.assertIn("Resumen: 20 bien, 0 avisos, 0 fallas.", out)
+        self.assertIn("Resumen: 21 bien, 0 avisos, 0 fallas.", out)
 
     def test_near_duplicates_are_counted_and_exit_stays_0(self):
         self.put([self.lesson("a", "alpha beta gamma delta"),
@@ -642,7 +648,7 @@ class FailureTest(DoctorBase):
                          "develop")
         self.assertFalse(any("está al día con origin/develop" in line
                              for line in out.splitlines()), out)
-        self.assertIn("Resumen: 19 bien, 0 avisos, 1 falla.", out.splitlines())
+        self.assertIn("Resumen: 20 bien, 0 avisos, 1 falla.", out.splitlines())
         self.assertEqual(tree(self.root), before)
 
     def test_detached_main_checkout_fails(self):
@@ -725,8 +731,24 @@ class FailureTest(DoctorBase):
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         self.assert_line(out, self.MATRIX_WARNING, self.MATRIX_HINT)
-        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out)
+        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", out)
         self.assertEqual(tree(self.root), before)
+
+    def set_red_base(self, value):
+        path = self.root / "atta" / "config.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["gate"] = {"red_base": value}
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def test_red_base_set_is_announced_without_the_new_default_note(self):
+        for mode, text in (("enforce", "devuelve una ronda a la Cortadora si los tests nuevos "
+                                       "del job pasan también en la base"),
+                           ("off", "no comprueba que los tests nuevos del job fallen en la base")):
+            with self.subTest(mode=mode):
+                self.set_red_base(mode)
+                code, out = self.run_doctor()
+                self.assertEqual(code, 0, out)
+                self.assertIn(f"✓ gate.red_base: {mode} ({text})\n", out)
 
     SCOPE_WARNING = ("⚠ El alcance FILES: solo avisa: los cambios fuera del spec llegan al "
                      "merge.")
@@ -745,7 +767,7 @@ class FailureTest(DoctorBase):
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         self.assert_line(out, self.SCOPE_WARNING, self.SCOPE_HINT)
-        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", out)
+        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", out)
         self.assertEqual(tree(self.root), before)
 
     def test_scope_enforce_true_adds_no_line(self):
@@ -900,14 +922,14 @@ class FailureTest(DoctorBase):
         self.assert_line(out, "⚠ No se encontró el comando «pytest» en el PATH de este equipo "
                               "(check «tests»): el Filtro no va a correr (needs-human)",
                          "Instálalo o corrige atta/checks.json en el checkout principal.")
-        self.assertIn("Resumen: 16 bien, 2 avisos, 0 fallas.", out.splitlines())
+        self.assertIn("Resumen: 17 bien, 2 avisos, 0 fallas.", out.splitlines())
         self.assertEqual(tree(self.root), before)
 
     def test_check_command_on_path_adds_no_line(self):
         code, out = self.run_doctor(no_github=True)
         self.assertEqual(code, 0, out)
         self.assertFalse(any("No se encontró" in line for line in out.splitlines()), out)
-        self.assertIn("Resumen: 16 bien, 1 aviso, 0 fallas.", out.splitlines())
+        self.assertIn("Resumen: 17 bien, 1 aviso, 0 fallas.", out.splitlines())
 
     def test_outdated_agent_is_a_warning(self):
         agent = self.root / ".claude" / "agents" / "atta-guia.md"
@@ -928,7 +950,7 @@ class AgentsMdTest(DoctorBase):
         self.assertIn(line, lines, out)
         self.assertEqual(lines[lines.index(line) + 1],
                          "    → Corre atta init en tu terminal (lo crea sin tocar lo tuyo).")
-        self.assertIn("Resumen: 20 bien, 1 aviso, 0 fallas.", lines)
+        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", lines)
 
     def test_present_agents_md_has_no_warning(self):
         code, out = self.run_doctor(no_github=True)

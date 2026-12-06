@@ -135,6 +135,7 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | Dependencias entre issues («Depende de #n» del cuerpo) con `atta queue --plan` y la skill `atta-ticket` en modo plan (U4) | ✅ U4 |
 | Un solo conductor por checkout que bloquea los demás comandos (U9), Ctrl+C que no mata lo que corre (U10), tests en paralelo con `python -m tests.run_parallel` (U13) | ✅ U9, U10, U13 |
 | Regla opcional «un bugfix empieza en rojo» (`gate.bugfix_red`, `labels.bug`) | ✅ |
+| P1 «RED contra la base»: el Filtro exige que al menos uno de los tests que el job agrega o cambia falle en la base (`gate.red_base`, clave `red` de `checks.json`) | ✅ |
 | Una máquina lista con dos comandos (U1): `atta init` registra el proyecto en `watch.json` y `atta watch install` instala el servicio de usuario (macOS, Linux, Windows) que mantiene un `atta work` por proyecto | ✅ U1 (el servicio no se ha corrido aún en un Linux ni un Windows reales) |
 | Un hormiguero para toda la máquina (U2): `atta-board --machine` con los jobs de todos los proyectos, filtro y conductor por proyecto; `--project` sigue igual | ✅ U2 |
 | Hormiguero en la nube (U3) | ⏳ backlog U3 |
@@ -2396,6 +2397,7 @@ Ignora los objetos de `git replace` y las variables `GIT_DIR`/`GIT_INDEX_FILE` d
 | `checks[].shell` | Opcional. Shell por sistema (`windows`, `default`). Sin él: `pwsh` → `powershell` → `cmd` en Windows, `bash` → `sh` en el resto |
 | `checks[].timeout_s` | Opcional. Tiempo límite de ese check |
 | `checks[].when` | Opcional. `always` (por defecto) o `risk>=medium`: se saltea en una ronda con riesgo efectivo bajo (nunca en `merge-checks`) |
+| `checks[].red` | Opcional. Objeto `{"run": ..., "shell": ..., "timeout_s": ...}` (como un check; `shell` y `timeout_s` toman los del check): el comando de «RED contra la base», que recibe los tests del job por variable de entorno (sección 9). Sale con código distinto de 0 si esos tests fallan |
 | `timeout_s` | Tiempo límite por defecto de cada check |
 
 El archivo viene **vacío a propósito**: sin checks reales el Filtro **falla**, nunca pasa en
@@ -2538,6 +2540,46 @@ arreglo; con esta regla el Filtro lo comprueba. Dos claves, visibles en `atta se
 
 Sin la label, o con la regla en `off`, el Filtro no cambia nada (no crea ningún worktree extra).
 
+### RED contra la base (`gate.red_base`, P1)
+
+«Un test que pasa de los dos lados no prueba nada». Cuando los checks normales ya pasaron, el Filtro
+corre los tests que el job agrega o cambia sobre la base y exige que **al menos uno falle ahí**.
+
+- **`gate.red_base`** (`warn` por defecto; `off`, `warn` o `enforce`; solo una persona la cambia, con
+  `atta settings set gate.red_base enforce`):
+  - `warn`: si todos pasan también en la base, deja la sección `## RED contra la base` en
+    `checks.md` y `red_base` en el evento `gate` de `events.jsonl` del job, y el job sigue: no gasta
+    ronda. Sirve para juntar datos.
+  - `enforce`: devuelve una ronda a la Cortadora (`KIND: code`) con el mensaje «Los tests nuevos del
+    job pasan también en la base (a1b2c3d): no prueban el cambio. Al menos uno de los tests que el
+    job agrega o cambia tiene que fallar sin el cambio.»
+  - `off`: no corre nada.
+- **Qué tests.** Los de la regla de `gate.bugfix_red` (arriba) que el diff agrega o cambia, sin los
+  borrados ni los renombres puros (R100: mismo contenido con otro nombre). Un job sin esos tests
+  (feature sin tests, refactor, docs) se omite (`red_base: skipped`, sin worktree); un bug sin tests
+  sigue como hoy bajo `gate.bugfix_red`.
+- **Relación con `gate.bugfix_red`.** Sigue igual y manda en los bugs: un job con la label de
+  `labels.bug` y `gate.bugfix_red: enforce` se juzga solo con esa regla (`BUGFIX_NO_TESTS` y su
+  mensaje no cambian) y `gate.red_base` no corre. En cualquier otro job aplica `gate.red_base`.
+- **Cómo se decide «falla en la base».** El Filtro crea un worktree temporal de la base del job
+  (`base_sha` de `job.json`) con esos archivos encima y:
+  1. si algún check de `checks.json` tiene `red`, corre esos comandos (en el worktree de la base) y
+     basta uno con código distinto de 0 (o que se pase del tiempo);
+  2. si ninguno lo tiene, corre **todos** los checks y exige que falle uno que estaba **en verde** en
+     la base cacheada (`gate.baseline`, `atta baseline`). Un check que ya estaba en rojo en la base
+     (por ejemplo un lint) o que no se puede lanzar no cuenta como «rojo»; sin base cacheada cuentan
+     todos.
+- **El comando `red` recibe los archivos por entorno, nunca en la línea de comandos** (el límite de
+  `cmd.exe` en Windows): `ATTA_TEST_FILES` (rutas relativas a la raíz con `/`, ordenadas y separadas
+  por saltos de línea) y `ATTA_TEST_FILES_LIST` (ruta de un archivo UTF-8, una ruta por línea, fuera
+  del worktree). Ejemplo: `{"name": "tests", "run": "pytest", "red": {"run": "python scripts/red.py"}}`.
+- **Caché.** El resultado (`red` o `green_on_base`) se guarda en `atta/jobs/.red-base/` con la clave
+  (SHA de la base, contenido de los archivos, configuración de `red` o de los checks y de la base en
+  rojo): una ronda que no toca los tests no vuelve a correr nada.
+- Solo corre con los checks normales en verde y en `checks` (no en `merge-checks`). `atta doctor`
+  anuncia el valor (`✓ gate.red_base: warn (…; es el valor por defecto, nuevo: …)` si la clave no está
+  en tu `config.json`).
+
 ---
 
 ## 10. Configuración
@@ -2567,6 +2609,7 @@ Sin la label, o con la regla en `off`, el Filtro no cambia nada (no crea ningún
 | `journal_comment` | `true` (opcional) | `false` evita el comentario con la bitácora que Atta publica en el issue cuando un job llega a `rejected` o `needs-human` (M2 J3, sección 6). La copia en `atta/journal/` se escribe siempre. Se cambia con `atta settings set journal_comment no` |
 | `labels.bug` | `"bug"` (opcional) | Label que marca un issue como bug para `gate.bugfix_red` (sección 9) |
 | `gate.bugfix_red` | `"off"` | `off` o `enforce`: con `enforce`, el Filtro exige que un bugfix traiga tests que fallen en la base (sección 9) |
+| `gate.red_base` | `"warn"` (opcional) | `off`, `warn` o `enforce`: el Filtro corre los tests nuevos del job sobre la base y exige que alguno falle ahí; `warn` solo avisa, `enforce` gasta una ronda (sección 9). `atta doctor` lo anuncia |
 | `scope.enforce` | `false` (`atta init` escribe `true`) | Con `true`, salir de `FILES:` del spec o de los hallazgos de la ronda anterior hace fallar el Filtro; con `false` solo avisa (sección 9). `atta doctor` avisa si está en `false` |
 | `scope.max_files` | `12` | Archivos cambiados a partir de los cuales el Filtro avisa que el diff es grande (nunca falla) |
 | `scope.overlap` | `"wait"` | Qué hace un job en `build` que aún no empezó si su `FILES:` comparte archivos con un job con trabajo abierto (C3, sección 5.2): `wait` espera a que se mergee, con «espera a #61: comparte calc.py.» (no cuenta como corriendo para `atta queue` ni `atta start`; el conductor solo toma el cupo un instante por pasada para preguntarle a `atta next`); `warn` no espera y avisa una vez por stderr (`overlap_warned` en `job.json`); `off` no lo comprueba |
@@ -3248,6 +3291,7 @@ cambia nada; revisa, en orden:
 | Checkout principal en `develop` | `✗`: «Atta lee checks.json y las reglas desde develop. Corre: git switch develop» (en `main` el Filtro lee otro `checks.json`) |
 | `gate.baseline` (H3): el modo y el último resultado de los checks sobre el `origin/develop` local (no corre nada ni usa la red) | `⚠` si esa base está en rojo: deja `develop` en verde y corre `atta baseline --refresh`; sin resultado dice «sin chequear» (`ok`) |
 | `gate.baseline` con archivos sin seguimiento tras los checks | `⚠`: «Los checks dejan archivos sin seguimiento: … Agrégalos al .gitignore.» (corre `atta baseline --refresh` después) |
+| `gate.red_base` (P1): el modo (`warn` si tu `config.json` no define la clave) | `ok`, con la nota «es el valor por defecto, nuevo» y cómo cambiarlo; nunca `⚠` |
 | Checkout principal al día con `origin/develop` | `⚠`: `git pull --ff-only origin develop` (el Filtro lee `checks.json` de ahí) |
 | `gh` instalado, con sesión y con acceso al repo (`gh repo view`) | `✗`: `gh auth login`, o `gh auth switch -u <usuario>` a la cuenta con acceso |
 | Labels de Atta en el repo (incluidas `atta:needs-review` y `atta:ratchet`) | `✗`: corre `atta init` en tu terminal (crea las que faltan) |
