@@ -99,6 +99,13 @@ SETTINGS = (
            "issue tiene la label de labels.bug y los tests que el job agrega o cambia pasan "
            "también en la base (o no hay tests).",
            default="off", choices=config.BUGFIX_RED_MODES),
+    _entry("gate.red_base", "enum",
+           "RED contra la base: el Filtro corre los tests que el job agrega o cambia (sin los "
+           "renames puros) sobre la base y al menos uno debe fallar ahí. warn (por defecto) solo "
+           "deja un aviso en checks.md y en el evento gate si pasan también en la base, sin gastar "
+           "ronda; enforce devuelve una ronda a la Cortadora; off no lo comprueba. Un job sin "
+           "tests se omite; en un bug con gate.bugfix_red en enforce manda esa regla.",
+           default="warn", choices=config.RED_BASE_MODES),
     _entry("journal_comment", "bool",
            "Si, al llegar un job a needs-human o rejected, Atta publica su bitácora (título y "
            "resumen citado del issue, nunca logs) como un comentario marcado en el issue, una vez "

@@ -78,6 +78,10 @@ DEFAULTS = {
     # before a job starts: `off`, `warn` (default) or `enforce` (see baseline.py).
     "gate": {"baseline": "warn"},
 }
+# Optional key of `gate`, not defaulted here (absent = `warn`, so `atta doctor` can tell a config
+# that never saw it): `red_base` (`off` | `warn` | `enforce`, P1): the Filtro runs the tests the
+# job adds or changes on the base and one of them must fail there (see baseline.red_on_base);
+# `warn` leaves a notice and spends no round, `enforce` returns a round to the Cortadora.
 # Optional key of `gate`, not defaulted here (absent = off): `bugfix_red` (`off` | `enforce`, S4);
 # with `enforce` the job of a bug-labelled issue must add or change tests that fail on the base
 # (see baseline.py and gate.py).
@@ -100,6 +104,7 @@ BASELINE_MODES = ("off", "warn", "enforce")
 # C3: what a job does when its FILES: meet those of a job with open work (see overlap.py).
 OVERLAP_MODES = ("wait", "warn", "off")
 BUGFIX_RED_MODES = ("off", "enforce")
+RED_BASE_MODES = ("off", "warn", "enforce")
 RISK_LEVELS = ("none", "low", "medium", "high")
 
 
@@ -219,6 +224,9 @@ def validate(cfg: dict) -> dict:
     if gate.get("bugfix_red", "off") not in BUGFIX_RED_MODES:
         raise _err(f"gate.bugfix_red «{gate.get('bugfix_red')}» no es válido "
                    f"(usa: {', '.join(BUGFIX_RED_MODES)}).")
+    if gate.get("red_base", "warn") not in RED_BASE_MODES:
+        raise _err(f"gate.red_base «{gate.get('red_base')}» no es válido "
+                   f"(usa: {', '.join(RED_BASE_MODES)}).")
     prices = cfg["prices_usd_per_mtok"]
     if not isinstance(prices, dict):
         raise _err("prices_usd_per_mtok debe ser un objeto.")

@@ -94,6 +94,14 @@ risk above the routed one re-plans the review and is appended to the summary
 («El Filtro subió el riesgo a alto: migrations/0003.sql (datos).»). `merge-checks` and a FAIL
 never touch the risk.
 
+RED against the base (P1, `gate.red_base` off|warn|enforce, default warn): once the checks of a
+`checks` round passed, the test files the diff adds or changes (pure R100 renames aside) must
+fail on the job's base (`baseline.red_on_base`: the checks' `red` commands, which get the files in
+ATTA_TEST_FILES / ATTA_TEST_FILES_LIST, or else every check on the overlaid base minus those
+already red there). If they all pass, `warn` writes `## RED contra la base` in the report and
+`red_base` in a `gate` event, `enforce` is a `code` failure. A bug job under `gate.bugfix_red:
+enforce` is judged by that older rule only; jobs without test files are skipped.
+
 The report goes to `<round_dir>/<kind>.md` (first line `GATE: PASS|FAIL`, second `COMMIT: <sha>`,
 on a FAIL a third `KIND: config|code`) and the combined output of the checks to
 `<round_dir>/<kind>.log`.
@@ -125,6 +133,12 @@ BUGFIX_NO_TESTS = ("El issue es un bug y el job no agrega ni cambia tests: un bu
                    "un test que falla sin el arreglo.")
 BUGFIX_GREEN_ON_BASE = ("El test nuevo pasa también en la base ({sha7}): no reproduce el bug. Un "
                         "bugfix empieza con un test que falla sin el arreglo.")
+RED_BASE_SECTION = "## RED contra la base"
+RED_BASE_GREEN = ("Los tests nuevos del job pasan también en la base ({sha7}): no prueban el "
+                  "cambio. Al menos uno de los tests que el job agrega o cambia tiene que fallar "
+                  "sin el cambio.")
+RED_BASE_WARN = ("Aviso (gate.red_base: warn, no gasta ronda): " + RED_BASE_GREEN)
+RED_BASE_DEFAULT = "warn"
 DEFAULT_TIMEOUT_S = 900
 # Default shell candidates by platform, in order of preference (first one found on PATH wins).
 DEFAULT_SHELLS = {"windows": ("pwsh", "powershell", "cmd"), "default": ("bash", "sh")}
@@ -225,6 +239,7 @@ class GateResult:
     log: Path
     risk: dict | None = None  # {risk, categories, reasons} when `checks` passed
     kind: str | None = None  # on a FAIL: `config` (for a person) or `code` (for the Cortadora)
+    red_base: str | None = None  # P1: `red`, `green_on_base` or `skipped`; None when it did not run
 
 
 @dataclass
@@ -335,14 +350,31 @@ def load_checks(main_checkout: Path) -> dict:
         if when not in WHENS:
             raise GateError(f"checks.json: checks[{i}].when debe ser «{WHEN_ALWAYS}» o "
                             f"«{WHEN_MEDIUM}».")
-        checks.append({
+        entry = {
             "name": name,
             "run": run,
             "shell": select_shell(item.get("shell")),
             "timeout_s": _timeout(item.get("timeout_s", default_timeout), f"checks[{i}].timeout_s"),
             "when": when,
-        })
+        }
+        if "red" in item:
+            entry["red"] = _red_command(item["red"], i, entry, default_timeout)
+        checks.append(entry)
     return {"checks": checks, "timeout_s": default_timeout}
+
+
+def _red_command(value, i: int, parent: dict, default_timeout) -> dict:
+    """P1: the optional `red` of checks[i]: {run, shell, timeout_s} like a check (shell and timeout
+    default to the check's own)."""
+    label = f"checks[{i}].red"
+    if not isinstance(value, dict):
+        raise GateError(f"checks.json: {label} debe ser un objeto con «run».")
+    run = value.get("run")
+    if not isinstance(run, str) or not run.strip():
+        raise GateError(f"checks.json: {label}.run debe ser un texto no vacío.")
+    shell = select_shell(value["shell"]) if "shell" in value else parent["shell"]
+    timeout = _timeout(value.get("timeout_s", parent["timeout_s"]), f"{label}.timeout_s")
+    return {"name": parent["name"], "run": run, "shell": shell, "timeout_s": timeout}
 
 
 def _timeout(value, label: str) -> float:
@@ -560,6 +592,21 @@ def changed_entries(worktree: Path, span: str) -> list[tuple[str, tuple[str, ...
     return risk_rules._parse_name_status(raw)
 
 
+def pure_renames(worktree: Path, span: str) -> set[str]:
+    """New paths of the entries of `git diff -M <span>` that are R100 renames (same content under
+    another name). `changed_entries` keeps only the letter, so the score is read here."""
+    raw = _git(Path(worktree), "diff", "--no-ext-diff", "--ignore-submodules=none",
+               "--name-status", "-z", "-M", "--end-of-options", span, "--")
+    fields = raw.decode("utf-8", "surrogateescape").split("\0")
+    out, i = set(), 0
+    while i < len(fields) and fields[i]:
+        npaths = 2 if fields[i][0] in "RC" else 1
+        if fields[i] == "R100" and i + 2 < len(fields):
+            out.add(fields[i + 2])
+        i += 1 + npaths
+    return out
+
+
 def dirty_entries(worktree: Path) -> list[str]:
     """Uncommitted changes in the worktree, including index entries hidden from `status`."""
     status = _git(worktree, "status", "--porcelain=v1", "--untracked-files=normal",
@@ -757,9 +804,12 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
-def _run_check(check: dict, worktree: Path) -> _CheckRun:
+def _run_check(check: dict, worktree: Path, env: dict | None = None) -> _CheckRun:
+    """Run one check in `worktree`; `env` (P1) adds variables to the caller's environment."""
     argv = shell_command(check["shell"], check["run"])
     kwargs = {}
+    if env:
+        kwargs["env"] = {**os.environ, **env}
     if os.name != "nt":
         kwargs["start_new_session"] = True
     # Output goes to a temp file, not a pipe: a background child that keeps the handle open can
@@ -1167,6 +1217,12 @@ def _missing_command(check: dict, main_checkout: Path, worktree: Path | None) ->
             "Instálalo o corrige atta/checks.json en el checkout principal.")
 
 
+def _red_unit(check: dict) -> list[dict]:
+    """The `red` command of `check` shaped like a check for the PATH preflight, or []."""
+    red = check.get("red")
+    return [{"name": f"{check['name']} (red)", "run": red["run"], "shell": red["shell"]}] if red else []
+
+
 def _preflight(main_checkout: Path, config: dict,
                worktree: Path | None = None) -> tuple[list[str], dict | None]:
     """(config problems found before running anything, loaded checks.json or None).
@@ -1188,14 +1244,16 @@ def _preflight(main_checkout: Path, config: dict,
         return problems, None
     if not spec["checks"]:
         problems.append(f"atta/checks.json no tiene checks. {PLACEHOLDER_HINT}")
+    # P1: a `red` command is judged like a check (its shell and first command on the PATH)
+    units = [u for c in spec["checks"] for u in (c, *_red_unit(c))]
     missing = []
-    for check in spec["checks"]:
+    for check in units:
         if check["shell"] not in missing and not _find_shell(check["shell"]):
             missing.append(check["shell"])
             problems.append(f"No se encontró el shell «{check['shell']}» en el PATH de este "
                             f"equipo (check «{check['name']}»).")
     seen = set()
-    for check in spec["checks"]:
+    for check in units:
         if check["shell"] in missing:
             continue  # without its shell the command cannot be judged
         problem = _missing_command(check, main_checkout, worktree)
@@ -1311,6 +1369,19 @@ def _bugfix_red_failure(main_checkout: Path, worktree: Path, job, round_dir: Pat
                                jobs_dir=round_dir.parent.parent):
         return BUGFIX_GREEN_ON_BASE.format(sha7=base_sha[:7])
     return None
+
+
+def _red_base_check(main_checkout: Path, worktree: Path, job, round_dir: Path, config: dict,
+                    spec: dict, entries, base: str, commit: str) -> tuple[str, str]:
+    """P1: (`red` | `green_on_base` | `skipped`, base sha) of the job's tests on the base."""
+    from . import baseline  # lazy: baseline imports gate
+    files = baseline.new_test_files(entries, pure_renames(worktree, f"{base}...{commit}"))
+    base_sha = _job_base_sha(job, round_dir) or base
+    if not files:
+        return "skipped", base_sha
+    result = baseline.red_on_base(main_checkout, config, spec, base_sha, worktree, files,
+                                  jobs_dir=round_dir.parent.parent)
+    return result, base_sha
 
 
 def _sentence(text: str) -> str:
@@ -1465,12 +1536,21 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
     passed = not blocked and not scope_fail and not sg_fail and failed is None
     bugfix_msg = None
     busy = None
+    red_base = red_msg = None
     gate_cfg = config.get("gate") if isinstance(config.get("gate"), dict) else {}
-    if (passed and build and gate_cfg.get("bugfix_red") == "enforce"
-            and config_label(config, "bug") in _job_labels(job, round_dir)):
+    bugfix_rule = (gate_cfg.get("bugfix_red") == "enforce"
+                   and config_label(config, "bug") in _job_labels(job, round_dir))
+    red_mode = gate_cfg.get("red_base", RED_BASE_DEFAULT)
+    if passed and build and (bugfix_rule or red_mode in ("warn", "enforce")):
         try:
-            bugfix_msg = _bugfix_red_failure(main_checkout, worktree, job, round_dir, config,
-                                             spec, entries, base)
+            if bugfix_rule:  # the older rule for bug jobs; it covers what red_base would check
+                bugfix_msg = _bugfix_red_failure(main_checkout, worktree, job, round_dir, config,
+                                                 spec, entries, base)
+            else:
+                red_base, red_sha = _red_base_check(main_checkout, worktree, job, round_dir,
+                                                    config, spec, entries, base, commit)
+                if red_base == "green_on_base":
+                    red_msg = RED_BASE_GREEN.format(sha7=red_sha[:7])
         except LockBusy as exc:
             # C7: the git lock stayed busy. Not a verdict: clean what the checks left, then
             # raise below before any report is written, so `atta gate` can simply be re-run.
@@ -1478,8 +1558,12 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
         if bugfix_msg:
             passed = False
             summary = f"El Filtro no pasó: {_after_colon(bugfix_msg)}"
+        elif red_msg and red_mode == "enforce":
+            passed = False
+            summary = f"El Filtro no pasó: {_after_colon(red_msg)}"
     artifacts, left_over, modified = [], [], []
-    if runs or bugfix_msg is not None or (build and not blocked and passed):
+    if runs or bugfix_msg is not None or red_base is not None or (build and not blocked
+                                                                  and passed):
         after = dirty_entries(worktree)
         new_files = [p for p in _untracked_files(worktree) if p not in untracked_before]
         artifacts = _collapse(new_files, _tracked_dirs(worktree), dirs_before)
@@ -1508,8 +1592,9 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
             summary = (f"El Filtro no pasó: {names} {verb} en la base {base_sha[:7]}, no por "
                        "este job.")
 
-    warned = (scope["warnings"] if scope is not None else []) + (["frescura"] if fresh_warn
-                                                                  else [])
+    warned = ((scope["warnings"] if scope is not None else [])
+              + (["frescura"] if fresh_warn else [])
+              + ([RED_BASE_SECTION[3:]] if red_msg and passed else []))
     if passed and warned:
         summary = f"{summary} Avisos en checks.md: {', '.join(warned)}."
     if not passed:
@@ -1545,6 +1630,9 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
                "que pasen.", "", *[f"- `{n}`" for n in base_failed], ""]
     if bugfix_msg:
         md += [BUGFIX_RED_SECTION, "", bugfix_msg, ""]
+    if red_msg:
+        md += [RED_BASE_SECTION, "", red_msg if red_mode == "enforce"
+               else RED_BASE_WARN.format(sha7=red_sha[:7]), ""]
     if problems:
         md += ["## Configuración", "", *[f"- {p}" for p in problems], "", CONFIG_NOTE, ""]
     md += ["## Protected paths", "", f"Base: `{base}`", ""]
@@ -1612,6 +1700,8 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
     (round_dir / f"{kind}.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     if assessed is not None:
         risk_rules.record(round_dir.parent, job_id, assessed["found"], assessed["outcome"])
+    if red_base in ("red", "green_on_base"):
+        _record_gate_event(round_dir, job_id, red_base, red_mode, passed)
     if build:
         reason = None
         if failure_kind == KIND_CONFIG:
@@ -1624,7 +1714,21 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
 
     return GateResult(passed, commit, failed_name, duration, summary,
                       round_dir / f"{kind}.md", log_path,
-                      assessed["found"] if assessed is not None else None, failure_kind)
+                      assessed["found"] if assessed is not None else None, failure_kind, red_base)
+
+
+def _record_gate_event(round_dir: Path, job_id: str, red_base: str, mode: str,
+                       passed: bool) -> None:
+    """P1: the `gate` event in the job's events.jsonl with the `red_base` outcome. Best effort:
+    a job directory that cannot be written never changes the verdict."""
+    from .events import append_event
+    from .timeutil import to_iso, utcnow
+    try:
+        append_event(round_dir.parent, {"ts": to_iso(utcnow()), "job": job_id, "event": "gate",
+                                        "round": round_dir.name, "passed": passed,
+                                        "red_base": red_base, "red_base_mode": mode})
+    except OSError:
+        pass
 
 
 def _assess_risk(worktree: Path, base: str, commit: str, job, round_dir: Path,
