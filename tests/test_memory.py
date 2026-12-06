@@ -333,6 +333,89 @@ class CliTest(Base):
         self.assertIn("Id de job inválido", err)
 
 
+class ConsolidateTest(Base):
+    """S4/G9: a prevention that restates an existing lesson bumps it; it never adds a `-N` copy."""
+
+    def harvest(self, jid, rule, path="src/a.py"):
+        d = self.job(jid)
+        write(d / "round-1" / "review-code.md", review("CHANGES", [("major", f"{path}:1")], [rule]))
+        return self.lessons.harvest(jid, jobs_dir=self.jobs_dir, now=NOW)
+
+    def test_same_stem_different_tail_bumps_veces_instead_of_a_dash_2_slug(self):
+        a = ("toda descarga define tamaño máximo y plazo total, no solo timeout por lectura")
+        b = ("toda descarga define tamaño máximo y plazo total, y el plazo se aplica también "
+             "al tiempo restante de cada lectura")
+        self.assertLess(memory.similarity(a, b), memory.MERGE_SIMILARITY)  # only the stem matches
+        self.assertEqual(self.harvest("1-a", a, "src/one.py"),
+                         {"created": 1, "updated": 0, "already": False})
+        self.assertEqual(self.harvest("2-b", b, "src/two.py"),
+                         {"created": 0, "updated": 1, "already": False})
+        self.assertEqual(self.path.read_text(encoding="utf-8"), memory.HEADER + "\n" + "\n".join([
+            "## toda-descarga-define-tamano-maximo-plazo",
+            f"Regla: {a}",
+            "Variantes:",
+            f"- {b}",
+            "Casos:",
+            "- 2-b: src/two.py",
+            "- 1-a: src/one.py",
+            "Veces: 2",
+            "Actualizada: 2025-03-04",
+            ""]))
+
+    def test_existing_dash_n_copies_do_not_attract_a_third_copy(self):
+        rule = "toda descarga define tamaño máximo y plazo total, version {}"
+        self.lessons.path.parent.mkdir(parents=True)
+        self.path.write_text(memory.serialize([
+            memory.Lesson("toda-descarga-define-tamano-maximo-plazo", rule.format("uno"),
+                          [("1-a", [])], 1, "2025-03-01"),
+            memory.Lesson("toda-descarga-define-tamano-maximo-plazo-2", rule.format("dos"),
+                          [("2-b", [])], 1, "2025-03-01")]), encoding="utf-8")
+        self.harvest("3-c", rule.format("tres"))
+        lessons = self.lessons.load()
+        self.assertEqual([(l.slug, l.times) for l in lessons], [
+            ("toda-descarga-define-tamano-maximo-plazo", 2),
+            ("toda-descarga-define-tamano-maximo-plazo-2", 1)])
+
+    def test_exact_duplicate_in_another_job_keeps_its_slug_and_has_no_variant(self):
+        self.harvest("1-a", "validar entrada servidor", "src/one.py")
+        self.assertEqual(self.harvest("2-b", "validar entrada servidor", "src/two.py")["updated"], 1)
+        self.assertEqual(self.harvest("2-b", "validar entrada servidor")["already"], True)
+        [lesson] = self.lessons.load()
+        self.assertEqual((lesson.slug, lesson.times, lesson.variants),
+                         ("validar-entrada-servidor", 2, []))
+
+    def test_dissimilar_rule_with_other_stem_is_a_new_lesson(self):
+        self.harvest("1-a", "toda descarga define tamaño máximo y plazo total")
+        out = self.harvest("2-b", "la ayuda se prueba a 40 y 80 columnas en español")
+        self.assertEqual(out["created"], 1)
+        self.assertEqual([l.times for l in self.lessons.load()], [1, 1])
+
+    def test_threshold_just_below_creates_and_at_threshold_merges(self):
+        self.harvest("1-a", "alpha beta gamma delta")
+        self.assertEqual(self.harvest("2-b", "alpha beta gamma epsilon zeta")["created"], 1)  # 0.5
+        self.assertEqual(self.harvest("3-c", "alpha beta gamma kappa")["updated"], 1)  # 0.6 with the first
+        self.assertEqual([(l.slug, l.times) for l in self.lessons.load()],
+                         [("alpha-beta-gamma-delta", 2), ("alpha-beta-gamma-epsilon-zeta", 1)])
+
+    def test_cases_cap_still_holds_when_merging_by_stem(self):
+        for i in range(1, 8):
+            self.harvest(f"{i}-j", f"alfa beta gamma delta epsilon zeta cola{i} x{i}", f"m{i}.py")
+        [lesson] = self.lessons.load()
+        self.assertEqual(lesson.times, 7)
+        self.assertEqual(len(lesson.cases), memory.MAX_CASES)
+
+    def test_near_duplicate_groups_are_independent_of_storage(self):
+        L = memory.Lesson
+        lessons = [L("a", "uno dos tres cuatro cinco seis siete", [], 1, "2025-01-01"),
+                   L("b", "uno dos tres cuatro cinco seis ocho", [], 1, "2025-01-01"),
+                   L("c", "otra cosa distinta por completo aqui", [], 1, "2025-01-01"),
+                   L("d", "alpha beta gamma delta", [], 1, "2025-01-01"),
+                   L("e", "alpha beta gamma epsilon", [], 1, "2025-01-01")]
+        groups = memory.near_duplicate_groups(lessons)
+        self.assertEqual([[l.slug for l in g] for g in groups], [["a", "b"], ["d", "e"]])
+        self.assertEqual(memory.near_duplicate_groups(lessons[2:3]), [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

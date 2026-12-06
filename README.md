@@ -1545,7 +1545,12 @@ Sin subcomando lista las lecciones de `atta/memory/lessons.md` (nombre, veces, s
 la regla). `harvest <job>` agrega las `PREVENTION:` de las revisiones del job con hallazgos
 (`CHANGES`, o `PASS` con hallazgos menores) que conservan al menos un hallazgo que el Refutador no
 refutó; un `PASS` sin hallazgos no cuenta. Una lección parecida se actualiza en vez de repetirse, y
-cosechar dos veces el mismo job no agrega nada. Los casos de cada lección son las rutas de los
+cosechar dos veces el mismo job no agrega nada. «Parecida» (S4, G9) es: las mismas palabras
+significativas en al menos 60 % (sin mayúsculas, acentos, puntuación ni palabras vacías) **o** las
+mismas primeras 6 palabras (el caso que antes creaba `…-2` y `…-3`); la lección existente sube
+`Veces` (cuenta jobs distintos) y suma el caso (máximo 5), sin crear otra. Las lecciones viejas
+duplicadas no se unen solas: `atta doctor` las cuenta (ver su tabla) y las unes a mano; versionar
+`atta/memory` en git es otra tarea (M2/J2). Los casos de cada lección son las rutas de los
 hallazgos relativas al proyecto: una ruta absoluta dentro del proyecto o de su worktree
 (`<raíz>/.worktrees/<job>/calc.py`) se guarda como `calc.py`, y una absoluta fuera del proyecto no
 se guarda (F4.x). `atta merge` lo corre solo al cerrar un job
@@ -1891,7 +1896,8 @@ Si todo pasa: `merge.md` con `MERGE: DONE` y el `COMMIT`, el job pasa a `merged`
     worktree ya no existe, solo borra la rama local.
 17. La Cultivadora cosecha el job (`atta memory harvest`): sus `PREVENTION:` no refutadas pasan a
     `atta/memory/lessons.md` del checkout principal (una vez por job). También corre cuando una
-    persona mergea el PR (sección 8.2). Commitea ese archivo cuando quieras compartir las lecciones.
+    persona mergea el PR (sección 8.2). Una `PREVENTION:` parecida a una lección existente la
+    consolida (sube `Veces`) en vez de crear otra (G9). Commitea ese archivo cuando quieras compartir las lecciones.
 18. Ratchet (K1): por cada lección con `Mecanizable: ast-grep` o `test`, vista en 2 o más jobs y
     sin issue, la Cultivadora abre un issue `Ratchet: <lección>` con la label `atta:ratchet`
     (`labels.ratchet`; si falta en el repo la crea) para convertirla en regla, y guarda su número
@@ -2985,6 +2991,8 @@ cambia nada; revisa, en orden:
 | Los 12 agentes, el skill, `.claude/commands/atta.md` y el hook `atta guard` | `✗`: corre `atta init` en tu terminal |
 | `claude --version` | `⚠`: instala Claude Code |
 | `scope.enforce` en `atta/config.json` | `⚠`: «El alcance FILES: solo avisa: los cambios fuera del spec llegan al merge.» Actívalo con `atta settings set scope.enforce true` (los proyectos nuevos de `atta init` ya lo traen en `true`) |
+| Lecciones casi repetidas en `atta/memory/lessons.md` (mismo criterio que la cosecha) | `⚠`: «Hay N lecciones casi repetidas en atta/memory/lessons.md: la cosecha ya las agrupa; revisa y une las viejas.» N cuenta las que sobran de cada grupo; no cambia el código de salida |
+| Lecciones con `Veces` 3 o más | `⚠`: «N lecciones se repitieron 3 veces o más: conviértelas en un check o una regla ast-grep (atta/checks.json).» (una lección repetida debe volverse check) |
 | Archivos al día con la versión instalada (como `atta init --check`) | `⚠`: `atta init --force` |
 
 ```text

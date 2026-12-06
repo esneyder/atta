@@ -262,6 +262,81 @@ class StalledJobsTest(DoctorBase):
         self.assertNotIn("12-agregar-csv", out)
 
 
+class LessonsHealthTest(DoctorBase):
+    """S4: doctor warns about near-duplicate lessons and lessons that should become checks."""
+
+    def put(self, lessons):
+        from atta.spine import memory
+        d = self.root / "atta" / "memory"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "lessons.md").write_text(memory.serialize(lessons), encoding="utf-8")
+
+    def lesson(self, slug, rule, times=1):
+        from atta.spine import memory
+        return memory.Lesson(slug, rule, [("1-a", [])], times, "2025-03-04")
+
+    def warnings(self, out):
+        return [l for l in out.splitlines() if l.startswith("⚠")]
+
+    def test_silent_without_lessons_or_with_distinct_ones(self):
+        code, out = self.run_doctor()
+        self.assertEqual(self.warnings(out), [])
+        self.put([self.lesson("a", "alpha beta gamma delta"),
+                  self.lesson("b", "otra regla bien distinta de la anterior", 2)])
+        code, out = self.run_doctor()
+        self.assertEqual((code, self.warnings(out)), (0, []))
+        self.assertIn("Resumen: 20 bien, 0 avisos, 0 fallas.", out)
+
+    def test_near_duplicates_are_counted_and_exit_stays_0(self):
+        self.put([self.lesson("a", "alpha beta gamma delta"),
+                  self.lesson("b", "alpha beta gamma epsilon"),
+                  self.lesson("c", "uno dos tres cuatro cinco seis siete"),
+                  self.lesson("c-2", "uno dos tres cuatro cinco seis ocho"),
+                  self.lesson("c-3", "uno dos tres cuatro cinco seis nueve"),
+                  self.lesson("z", "otra regla bien distinta de la anterior")])
+        before = tree(self.root)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.warnings(out), [
+            "⚠ Hay 3 lecciones casi repetidas en atta/memory/lessons.md: la cosecha ya las "
+            "agrupa; revisa y une las viejas."])
+        self.assertEqual(tree(self.root), before)
+
+    def test_one_near_duplicate_uses_the_singular(self):
+        self.put([self.lesson("a", "alpha beta gamma delta"),
+                  self.lesson("b", "alpha beta gamma epsilon")])
+        code, out = self.run_doctor()
+        self.assertEqual(self.warnings(out), [
+            "⚠ Hay 1 lección casi repetida en atta/memory/lessons.md: la cosecha ya las "
+            "agrupa; revisa y une las viejas."])
+
+    def test_lessons_seen_three_times_are_candidates_to_become_a_check(self):
+        self.put([self.lesson("a", "alpha beta gamma delta", 3),
+                  self.lesson("b", "uno dos tres cuatro cinco seis", 5),
+                  self.lesson("c", "otra regla bien distinta de la anterior", 2)])
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.warnings(out), [
+            "⚠ 2 lecciones se repitieron 3 veces o más: conviértelas en un check o una regla "
+            "ast-grep (atta/checks.json)."])
+
+    def test_a_single_repeated_lesson_uses_the_singular(self):
+        self.put([self.lesson("a", "alpha beta gamma delta", 3)])
+        code, out = self.run_doctor()
+        self.assertEqual(self.warnings(out), [
+            "⚠ 1 lección se repitió 3 veces o más: conviértela en un check o una regla "
+            "ast-grep (atta/checks.json)."])
+
+    def test_damaged_lessons_md_is_a_warning_not_a_crash(self):
+        d = self.root / "atta" / "memory"
+        d.mkdir(parents=True)
+        (d / "lessons.md").write_text("## x\nbasura\n", encoding="utf-8")
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        [w] = self.warnings(out)
+        self.assertIn("lessons.md está dañado", w)
+
+
 class FailureTest(DoctorBase):
     def test_doctor_reads_the_baseline_cache_from_the_given_jobs_dir(self):
         sha = self.base_sha()

@@ -22,6 +22,9 @@ Checks, in order (each one catches a stumble of the real runs, odd/tasks/f2-colo
 - one ⚠ per job whose running stage outlived its limit (A1, S7: `stall.py`; reads jobs only);
 - `gate.baseline` (H3): the mode and the cached result of the checks on the current
   `origin/<integration_branch>` (⚠ when it is red; never runs the checks, see baseline.py);
+- the lessons (S4): one ⚠ when `atta/memory/lessons.md` has near-duplicate lessons (the harvest
+  groups new ones; the old ones are merged by hand) and one ⚠ when some lesson was seen
+  REPEATED_TIMES or more (it should become a check or an ast-grep rule); a damaged file is a ⚠;
 - gh (`github.command()`, so $ATTA_GH works): installed, logged in, the active account sees the
   repository (`gh repo view --json name`), and every Atta label of the config exists
   (`gh label list`; L31: a missing `atta:needs-review`). `--no-github` skips them (⚠);
@@ -43,7 +46,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import baseline, config, gate, github, initcmd, models, project, stall
+from . import baseline, config, gate, github, initcmd, memory, models, project, stall
 from .store import JobStore, StoreError
 from .timeutil import utcnow
 
@@ -356,6 +359,25 @@ def _stalled(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
             r.warn(f"{jid}: {stall.message(found)}")
 
 
+def _lessons(r: Report, root: Path) -> None:
+    """S4: near-duplicate lessons and lessons repeated enough to become a check (read-only)."""
+    try:
+        lessons = memory.Lessons(root).load()
+    except memory.LessonsError as exc:
+        r.warn(str(exc))
+        return
+    extra = sum(len(g) - 1 for g in memory.near_duplicate_groups(lessons))
+    if extra:
+        r.warn(f"Hay {extra} {'lección casi repetida' if extra == 1 else 'lecciones casi repetidas'}"
+               f" en {memory.LESSONS_LABEL}: la cosecha ya las agrupa; revisa y une las viejas.")
+    repeated = sum(1 for l in lessons if l.times >= memory.REPEATED_TIMES)
+    if repeated:
+        what = ("1 lección se repitió", "conviértela") if repeated == 1 else (
+            f"{repeated} lecciones se repitieron", "conviértelas")
+        r.warn(f"{what[0]} {memory.REPEATED_TIMES} veces o más: {what[1]} en un check o una "
+               "regla ast-grep (atta/checks.json).")
+
+
 def _gh(r: Report, root: Path, cfg: dict) -> None:
     argv = github.command()
     repo, labels = "repo en gh", "labels de Atta"
@@ -489,6 +511,7 @@ def collect(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> Repo
     _git(r, root, is_repo, cfg["integration_branch"])
     _baseline(r, root, cfg, is_repo, jobs_dir)
     _stalled(r, root, cfg, jobs_dir)
+    _lessons(r, root)
     if no_github:
         r.skip("GitHub (gh y labels)", "--no-github")
     else:
