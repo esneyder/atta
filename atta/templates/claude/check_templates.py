@@ -83,7 +83,11 @@ AGENTS = {
                    "ONLY with the Write tool", "heredoc, `>`, `tee`, `cp`, python",
                    "do not reply `STATUS: DONE`",
                    "write `STATUS: BLOCKED` naming the file and why",
-                   "README and help text in the same commit"),
+                   "README and help text in the same commit",
+                   "never name `.claude/`, `atta/config.json` or `atta/checks.json` in a shell command",
+                   "read them with the Read tool",
+                   "never pass code to `python` or `python3` through a heredoc",
+                   "system temp folder"),
         "artifact": ("Summary", "Changes", "Tests", "Acceptance", "Risks", "Blocked"),
     },
     "atta-jardinera-code": {

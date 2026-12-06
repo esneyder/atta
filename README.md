@@ -198,6 +198,11 @@ Tres reglas fijas de las plantillas, salidas de la auditoría de `atta-video` (S
   mismo job: la Guía le da un criterio de aceptación propio (y pone el README en `FILES:`) y la
   Cortadora actualiza README y ayuda en el mismo commit. Estas plantillas las copia `atta init`; en un
   proyecto ya inicializado llegan con `atta init --check` y `atta init --force`.
+- **Cortadora y el guard:** no nombra `.claude/`, `atta/config.json` ni `atta/checks.json` en un comando de
+  shell (la configuración se lee con Read) y nunca le pasa código a `python`/`python3` por heredoc: escribe el
+  script con Write en la carpeta temporal del sistema y ejecuta ese archivo. Así no pierde intentos con el
+  guard. `check_templates.py` fija ambas reglas; un proyecto ya inicializado recibe la plantilla nueva con
+  `atta init --check` y `atta init --force`.
 
 ### 2.3 El pipeline
 
