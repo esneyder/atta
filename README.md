@@ -1352,7 +1352,8 @@ En otra etapa solo reescribe `issue.md`. Rechaza con `2`, sin tocar nada, si el 
 
 `git fetch origin` y `git worktree add --no-track -b atta/<id> <raíz>/.worktrees/<id>
 origin/develop`. Guarda `worktree` (ruta absoluta) y `branch` en `job.json`. Si ya existe, lo dice y
-sale `0`.
+sale `0`. El fetch y el `worktree add` corren bajo el lock corto de git; si otra operación de git lo
+tiene ocupado 60 s, sale `3` sin cambios (sección 8.1.1).
 
 #### `publish <job>`
 
@@ -1402,7 +1403,7 @@ cambió. La sincronización se comporta como la de `merge` (sección 8.3). Ver s
 Sincroniza con `develop`, pasa el Filtro otra vez y mergea el PR. Si la sincronización cambió el diff
 del job vuelve a `review`, y si hay conflicto, a `build` con feedback automático (sección 8.3). Se puede repetir: en `merging`
 termina o retoma el merge, en `awaiting-merge` revisa si mergeaste el PR (sección 8.2), en `merged`
-no hace nada. Ver sección 8.
+no hace nada. Ver sección 8. Sale `3` si otra sesión tiene el lock de la rama base (sección 8.1.1).
 
 ### 7.3 Agentes
 
@@ -1978,6 +1979,38 @@ un job `merged`, `atta merge` no hace nada: «El job <id> ya está mergeado: nad
 El método de merge se elige con `merge_method` en `config.json` (`merge`, `squash` o `rebase`; por
 defecto `merge`). Atta nunca usa `--admin`, `--auto` ni `--delete-branch`: la rama `atta/<id>` se
 borra solo después del merge, en el paso 15.
+
+### 8.1.1 Varios merges a la vez: un lock por rama base (C7)
+
+`atta merge`, `atta handoff`, el regreso a `build`/`review` por una sincronización y la propia
+sincronización con la base (fetch, merge de `origin/develop` en la rama del job, comparación K7,
+Filtro `merge-checks`, push y merge en el SHA exacto) toman un lock **por rama base**
+(`atta/jobs/.locks/base-<rama>.lock`, `develop` por defecto): hacia la misma base van de uno en
+uno; hacia bases distintas pueden ir en paralelo. Una segunda sesión sobre el mismo job (por ejemplo,
+repetir `atta merge` de un job en `merging`) no reanuda el worktree mientras la primera lo tiene: espera
+hasta 300 s y, si sigue ocupado, sale `3` antes de escribir nada (`job.json` y `events.jsonl` intactos). El lock no se
+sostiene mientras se espera a una persona ni a un LLM.
+
+Otros dos candados cortos: el de cada job (`<job>/.lock`, no reentrante) protege `job.json` y
+`events.jsonl` (también el que escribe la sincronización), y `atta/jobs/.locks/git.lock` protege los
+comandos de git que corren sobre el repo compartido (hasta 60 s cada uno, solo mientras dura el
+comando): los `git fetch` de la sincronización y del push, `git worktree add|remove|prune` y
+`git branch -D` de `atta worktree` y del cierre del merge, el `fetch` y el `merge --ff-only` que
+ponen al día el checkout principal (`atta queue`, el conductor) y el `fetch` y los worktrees
+temporales de la base (`atta baseline`, el Filtro de «base en rojo»). El lock de base se suelta en
+cuanto el job queda en `merged`: cerrar el issue, borrar ramas, cosechar lecciones y el ratchet ya no
+lo retienen. **Orden fijo, siempre:** lock de base → lock del job → lock de git. Si algo lo rompe, el
+código falla con un error explícito en vez de quedarse esperando.
+
+**Código de salida 3 («lock ocupado»).** Si otra sesión no suelta el lock de base (300 s) o el de git
+(60 s), `atta merge`, `atta handoff`, `atta worktree` y `atta gate` (la regla de «bugfix en rojo»
+crea un worktree temporal) salen `3`. Con el lock de base ocupado no se escribió nada. Con el de git
+ocupado a mitad de un merge, el job puede quedar en `merging` (el merge se cortó a medias): repetir
+`atta merge` lo retoma sin gastar otra sincronización; `atta gate` limpia lo que dejaron los checks y
+no escribe el reporte, así que se puede repetir. No es un fallo del job: el conductor (`atta work`) lo
+trata como «espera», no detiene el job, y lo reintenta en la vuelta siguiente. Con el lock de git
+ocupado a mitad de la limpieza posterior al merge (PR ya mergeado), el merge sale `0` y el aviso queda
+en `merge.md`.
 
 ### 8.2 Entrega por riesgo: quién mergea
 
@@ -2850,7 +2883,7 @@ atta/
 │   ├── events.py      events.jsonl y costo
 │   ├── issue.py       issue.md citado
 │   ├── ids.py         ids de job sanitizados
-│   ├── lock.py        lock por job (Windows y Unix)
+│   ├── lock.py        locks por job, por rama base y de git (Windows y Unix)
 │   ├── intake.py      parser de intake.md
 │   ├── router.py      plan de revisión por riesgo
 │   ├── risk.py        riesgo por reglas sobre el diff y riesgo efectivo
@@ -2953,6 +2986,14 @@ la Cortadora debe commitearlos o descartarlos. Los archivos que generan los chec
 `## Archivos generados por los checks`; agrégalos al `.gitignore` para que no se creen en el árbol.
 Si el motivo es «los checks modificaron archivos rastreados por git», un check reescribe archivos
 del repo (formateador sin `--check`): cámbialo en `atta/checks.json`.
+
+### «Otra sesión está mergeando o sincronizando hacia «develop»»
+
+Otra sesión (o un `atta work` en otra terminal) tiene el lock de merge de esa rama base
+(`atta/jobs/.locks/base-develop.lock`) y no lo soltó en 300 s. Salió `3` y no cambió nada: el job
+sigue en su etapa (el conductor lo reintenta solo en la vuelta siguiente). Espera a que termine esa sesión y repite `atta merge <job>`. Los locks se sueltan
+solos si el proceso muere; no hay que borrar el archivo. «El checkout principal está ocupado por otra
+operación de git» es lo mismo para `atta/jobs/.locks/git.lock` (60 s).
 
 ### Un job quedó en `needs-human` por configuración
 

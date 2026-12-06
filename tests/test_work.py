@@ -302,6 +302,37 @@ class ScriptedTests(WorkBase):
         self.assertIsNone(self.store.load(jid)["cost_usd"])
         self.assertEqual(self.job_bytes(jid), before)
 
+    # ------------------------------------------------------------ C7: lock busy is a wait
+    def _busy_is_a_wait(self, argv_tail, cmd):
+        from atta.spine import lock
+        jid = self.make_job(stage="approve")
+        run = {"action": "run", "argv": ["atta", cmd, jid]}
+        busy = work.Proc(lock.BUSY_EXIT, "", "Otra sesión está mergeando o sincronizando hacia «develop»")
+        script = Script(next=[nxt(run)], **{cmd: [busy]})
+        out = self.once(script)
+        self.assertNotIn("detenido", out)
+        status = json.loads((self.jobs_dir / ".work" / "status.json").read_text(encoding="utf-8"))
+        self.assertFalse(status.get("stopped"), status)
+        self.assertIn("espera", out + json.dumps(status))
+        # next pass asks again: the job was not stopped
+        self.once(Script(next=[nxt(WAIT)]))
+        return script
+
+    def test_merge_lock_timeout_is_a_wait_not_a_stop(self):
+        self._busy_is_a_wait("merge", "merge")
+
+    def test_worktree_git_lock_timeout_is_a_wait_not_a_stop(self):
+        self._busy_is_a_wait("worktree", "worktree")
+
+    def test_gate_lock_busy_is_a_wait_not_a_stop(self):  # C7 F1: bugfix-red base worktree
+        self._busy_is_a_wait("gate", "gate")
+
+    def test_any_other_unexpected_exit_still_stops_the_job(self):
+        jid = self.make_job(stage="approve")
+        run = {"action": "run", "argv": ["atta", "merge", jid]}
+        out = self.once(Script(next=[nxt(run)], merge=[work.Proc(2, "", "otro error")]))
+        self.assertIn("detenido", out)
+
     # ------------------------------------------------------------ saved replies
     def test_a_reply_that_cannot_be_encoded_never_stops_the_job(self):
         self.make_job(stage="build")
@@ -803,7 +834,7 @@ class ScriptedTests(WorkBase):
         self.assertIn("exit 1", out)
 
     def test_run_exit_2_or_other_stops_and_skips_then(self):  # S4
-        for code in (2, 3):
+        for code in (2, 4):  # 3 is the busy lock (C7): a wait
             with self.subTest(code=code):
                 self.tearDownJobs()
                 self.make_job(stage="gate")

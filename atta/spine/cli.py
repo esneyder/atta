@@ -15,7 +15,7 @@ from pathlib import Path
 from . import (baseline, branches, config, events, gate, intake, issue, machine, project, router, stall,
                store, term, voice)
 from .ids import InvalidId, sanitize_id
-from .lock import LockTimeout, job_lock
+from .lock import BUSY_EXIT, LockBusy, LockTimeout, job_lock
 from .timeutil import from_iso, utcnow
 
 INTAKE_FILE = "intake.md"
@@ -404,6 +404,9 @@ def main(argv: list[str] | None = None) -> int:
             except flow.FlowError as exc:
                 raise Refusal(str(exc)) from exc
         return args.func(args, cfg, jobs)
+    except LockBusy as exc:
+        _err(str(exc))
+        return BUSY_EXIT
     except (Refusal, project.ProjectError, config.ConfigError, store.StoreError, InvalidId, machine.Refused,
             intake.IntakeError, router.RoutingError, branches.BranchRefused, LockTimeout) as exc:
         _err(str(exc))

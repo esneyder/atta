@@ -28,7 +28,8 @@ import os
 import subprocess
 from pathlib import Path
 
-from . import baseline, gate
+from . import baseline, gate, project
+from .lock import GIT_LOCK_WAIT_S, LockTimeout, git_lock
 from .timeutil import to_iso, utcnow
 
 FRESH_FILE = "fresh.json"
@@ -92,15 +93,18 @@ def _branch(root) -> str:
     return _out(proc) if proc is not None and proc.returncode == 0 else ""
 
 
-def refresh_main(root, cfg) -> dict:
+def refresh_main(root, cfg, jobs_dir=None) -> dict:
     """`_refresh` plus the HEAD and branch at record time (`at_head`, `at_branch`): a record
     only speaks for the checkout state it was made in."""
-    result = _refresh(root, cfg)
+    try:
+        result = _refresh(root, cfg, jobs_dir)
+    except LockTimeout as exc:  # another session holds the git lock: report, never raise
+        result = _result(False, "failed", f"No pude poner al día el checkout principal: {exc}")
     result["at_head"], result["at_branch"] = _head(root), _branch(root)
     return result
 
 
-def _refresh(root, cfg) -> dict:
+def _refresh(root, cfg, jobs_dir=None) -> dict:
     """Fetch and fast-forward the main checkout; the result dict (`ok`, `kind`, `message`, and
     `from`/`to` when it moved). Network only through `baseline.fetch_origin`."""
     branch = cfg["integration_branch"]
@@ -111,7 +115,7 @@ def _refresh(root, cfg) -> dict:
     problem = gate.main_branch_problem(Path(root), branch)
     if problem:
         return _result(False, "branch", problem)
-    why = baseline.fetch_origin(root)
+    why = baseline.fetch_origin(root, jobs_dir=jobs_dir)
     if why:
         return _result(False, "fetch", (
             f"No pude traer origin ({why}); no sé si el checkout principal ({branch}) está al "
@@ -123,7 +127,9 @@ def _refresh(root, cfg) -> dict:
     if head == target:
         return _result(True, "same")
     if _is_ancestor(root, head, target):
-        proc = _git(root, "merge", "--ff-only", "--no-autostash", "--quiet", remote)
+        with git_lock(jobs_dir if jobs_dir is not None else project.jobs_dir(root),
+                      timeout=GIT_LOCK_WAIT_S):  # C7: one git command on the main checkout
+            proc = _git(root, "merge", "--ff-only", "--no-autostash", "--quiet", remote)
         if proc is not None and proc.returncode == 0:
             now = _head(root)
             return _result(True, "updated", (

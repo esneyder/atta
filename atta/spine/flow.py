@@ -82,11 +82,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import contextlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import tempfile
 from pathlib import Path
 
@@ -96,12 +98,33 @@ from .github import GhError
 from .ids import InvalidId, job_id as make_job_id
 from .events import append_event
 from .initcmd import LABEL_STYLE
-from .lock import LockTimeout, job_lock
+from . import lock
+from .lock import BUSY_EXIT, LockBusy, LockTimeout, base_lock, git_lock, job_lock
 from .next import _fresh, build_section_map, handoff_recovery
 from .store import JOB_FILE, JobStore, StoreError, _replace
 from .timeutil import to_iso, utcnow
 
 OK, NEGATIVE, REFUSED = 0, 1, 2
+
+# C7: waits (seconds) for the lock per base branch and for the short git lock. Lock order, always:
+# base lock → job lock → git lock (see lock.py). The base lock is never held while waiting for a
+# person or an LLM: merge, handoff, rework and the sync with the base do neither.
+BASE_LOCK_WAIT_S = 300.0
+GIT_LOCK_WAIT_S = lock.GIT_LOCK_WAIT_S
+
+
+_post = threading.local()   # `deferred`: post-merge tail queued while the base lock is held
+
+
+def _base_lock(jobs: JobStore, cfg: dict):
+    """Merges, rework and the sync toward one base branch (integration_branch) go one at a time.
+    Waits up to BASE_LOCK_WAIT_S, then LockBusy (exit 3, nothing written by this command)."""
+    return base_lock(jobs.root, cfg["integration_branch"], timeout=BASE_LOCK_WAIT_S)
+
+
+def _git_lock(jobs: JobStore):
+    """Short lock around git commands that touch the main checkout (fetch, worktree, branch)."""
+    return git_lock(jobs.root, timeout=GIT_LOCK_WAIT_S)
 GIT_TIMEOUT_S = 600
 WORKTREES_DIR = ".worktrees"
 DECISION_FILE = "decision.md"
@@ -177,7 +200,9 @@ def _push(worktree: Path, branch: str, cfg: dict, *, job: dict | None = None,
     if owned and lease:
         remote = git(worktree, "ls-remote", "origin", f"refs/heads/{branch}").stdout.split()
         if remote:
-            git(worktree, "fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
+            with (_git_lock(jobs) if jobs is not None else contextlib.nullcontext()):
+                git(worktree, "fetch", "origin",
+                    f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
             tip = git(worktree, "rev-parse", "--verify",
                       f"refs/remotes/origin/{branch}").stdout.strip()
             local = git(worktree, "rev-parse", "--verify", f"refs/heads/{branch}").stdout.strip()
@@ -395,6 +420,13 @@ def _check_base(args, cfg, jobs: JobStore):
     A failure of the check itself is a warning, never a reason to stop."""
     try:
         return baseline.ensure(args.root, cfg, jobs_dir=jobs.root)
+    except LockBusy as exc:
+        # The git lock (not the baseline lock) stayed busy: say so; `enforce` still fails closed.
+        print(f"Aviso: no pude chequear la base: {exc}", file=sys.stderr)
+        sha = baseline.resolve_sha(args.root, cfg)
+        if baseline.mode_of(cfg) == "enforce" and sha:
+            return sha, {"sha": sha, "result": baseline.BUSY}
+        return None
     except LockTimeout:
         # Only `enforce` (or a refresh) waits for the lock. Fail closed: no new job without
         # the result, and say the check is still running.
@@ -591,7 +623,7 @@ def _refresh_main_checkout(args, cfg, jobs: JobStore) -> None:
     carries ATTA_CONDUCTOR and skips it). Notes go to stderr, so `--json` stays clean."""
     if os.environ.get("ATTA_CONDUCTOR"):
         return
-    result = fresh.refresh_main(Path(args.root), cfg)
+    result = fresh.refresh_main(Path(args.root), cfg, jobs_dir=jobs.root)
     fresh.record(jobs.root, result)
     if not result["ok"]:
         print(f"Aviso: no pude actualizar el checkout principal: {result['message']}",
@@ -932,9 +964,10 @@ def cmd_worktree(args, cfg, jobs: JobStore) -> int:
     integration = cfg["integration_branch"]
     # Absolute: `atta next` and the guard read job["worktree"] from any cwd.
     path = Path(os.path.abspath(Path(args.root) / WORKTREES_DIR / jid))
-    git(args.root, "fetch", "origin")
-    git(args.root, "worktree", "add", "--no-track", "-b", branch, str(path),
-        f"origin/{integration}")
+    with _git_lock(jobs):
+        git(args.root, "fetch", "origin")
+        git(args.root, "worktree", "add", "--no-track", "-b", branch, str(path),
+            f"origin/{integration}")
     _update(jobs, jid, worktree=str(path), branch=branch)
     print(f"Worktree listo en {path} (rama {branch}, desde origin/{integration}).")
     return OK
@@ -1269,6 +1302,12 @@ def _diff_changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
 
 
 def _sync_gate_push(args, cfg, jobs: JobStore, job: dict, wt: Path, via: str = "merge") -> str:
+    with _base_lock(jobs, cfg):  # reentrant: callers already hold it
+        return _sync_gate_push_locked(args, cfg, jobs, job, wt, via)
+
+
+def _sync_gate_push_locked(args, cfg, jobs: JobStore, job: dict, wt: Path,
+                           via: str = "merge") -> str:
     """Sync with origin/<integration>, run merge-checks, push; return the sha that passed.
 
     K7 (S1): the job's own diff is captured before the fetch and again after a clean merge. If
@@ -1285,7 +1324,8 @@ def _sync_gate_push(args, cfg, jobs: JobStore, job: dict, wt: Path, via: str = "
                             f"no en {branch}.")
     _check_pr(github.view_pr(number), branch, cfg)
     before = _job_diff(wt, integration)
-    git(wt, "fetch", "origin")
+    with _git_lock(jobs):  # refs/remotes/origin/* are shared with the main checkout
+        git(wt, "fetch", "origin")
     merged = git(wt, "merge", "--no-edit", f"origin/{integration}", check=False)
     room = _sync_budget_left(job, cfg, counted=job["stage"] == "merging")
     if merged.returncode != 0:
@@ -1353,12 +1393,14 @@ def _apply_rework(jobs: JobStore, job: dict, cfg: dict, rework: _SyncRework) -> 
     From awaiting-merge the review label goes, nobody waits for a person any more."""
     jid = job["id"]
     job_dir = jobs.job_dir(jid)
-    if rework.feedback is not None:
-        with open(_next_feedback(job_dir), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(rework.feedback)
-    _retire_decision(job_dir)
-    append_event(job_dir, {"ts": to_iso(utcnow()), "job": jid, **rework.event})
-    machine.advance(jobs, jid, rework.to)
+    with _base_lock(jobs, cfg):  # C7: before anything is written (timeout → LockBusy, exit 3, no changes)
+        with job_lock(job_dir):  # C7: feedback, retired decision and events.jsonl under the job lock
+            if rework.feedback is not None:
+                with open(_next_feedback(job_dir), "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(rework.feedback)
+            _retire_decision(job_dir)
+            append_event(job_dir, {"ts": to_iso(utcnow()), "job": jid, **rework.event})
+        machine.advance(jobs, jid, rework.to)
     if job["stage"] == AWAITING_MERGE:
         review = config.label(cfg, "needs_review")
         try:
@@ -1411,9 +1453,12 @@ def _merge_at(cfg: dict, job: dict, sha: str, method: str) -> list[str]:
     return []
 
 
-def _remove_local(root, wt: Path | None, branch: str, sha: str) -> list[str]:
+def _remove_local(root, wt: Path | None, branch: str, sha: str,
+                  jobs: JobStore | None = None) -> list[str]:
     """Remove the job's worktree (when clean) and local branch; warnings otherwise. A worktree
-    already gone is pruned and only the branch is deleted."""
+    already gone is pruned and only the branch is deleted. With `jobs`, the git commands on the
+    main checkout run under the short git lock (C7)."""
+    guard = (lambda: _git_lock(jobs)) if jobs is not None else contextlib.nullcontext
     if wt is not None and wt.is_dir():
         status = git(wt, "status", "--porcelain", check=False)
         if status.returncode != 0:
@@ -1423,11 +1468,13 @@ def _remove_local(root, wt: Path | None, branch: str, sha: str) -> list[str]:
             return [f"El worktree {wt} tiene cambios sin commitear: lo dejé, junto con la rama "
                     f"local {branch}."]
         try:
-            git(root, "worktree", "remove", str(wt))
+            with guard():
+                git(root, "worktree", "remove", str(wt))
         except FlowError as exc:
             return [f"No se pudo quitar el worktree {wt}: {exc}"]
     else:
-        git(root, "worktree", "prune", check=False)
+        with guard():
+            git(root, "worktree", "prune", check=False)
     if not git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}",
                check=False).stdout.strip():
         return []
@@ -1437,7 +1484,8 @@ def _remove_local(root, wt: Path | None, branch: str, sha: str) -> list[str]:
     if tip.stdout.strip() != sha:
         return [f"La rama local {branch} ya no apunta al commit mergeado ({sha}); la dejé."]
     try:
-        git(root, "branch", "-D", branch)
+        with guard():
+            git(root, "branch", "-D", branch)
     except FlowError as exc:
         return [f"No se pudo borrar la rama local {branch}: {exc}"]
     return []
@@ -1468,7 +1516,7 @@ def _delete_remote_after_merge(root, jid: str, branch: str, cfg: dict) -> None:
             raise
 
 
-def _after_merge(args, cfg, job: dict, wt: Path | None, sha: str, closing: str | None = None,
+def _after_merge(args, cfg, jobs: JobStore, job: dict, wt: Path | None, sha: str, closing: str | None = None,
                  extra_labels: tuple = ()) -> list[str]:
     """Close the loop on GitHub after a merge (T11). Each step is isolated: a failure is a
     warning and the next step still runs. `closing` replaces the Reina's closing text and
@@ -1486,7 +1534,7 @@ def _after_merge(args, cfg, job: dict, wt: Path | None, sha: str, closing: str |
     _step(warnings, f"No se pudo borrar la rama remota {branch}",
           lambda: _delete_remote_after_merge(args.root, job["id"], branch, cfg))
     _step(warnings, f"No se pudo limpiar el worktree {wt} y la rama local {branch}",
-          lambda: _remove_local(args.root, wt, branch, sha))
+          lambda: _remove_local(args.root, wt, branch, sha, jobs))
     return warnings
 
 
@@ -1500,7 +1548,22 @@ def _finish_merge(args, cfg, jobs: JobStore, job: dict, wt: Path | None, sha: st
     _write_merge_md(jobs.job_dir(jid), "DONE", line, sha, warnings)
     job = machine.advance(jobs, jid, "merged")
     print(line)
-    warnings += _after_merge(args, cfg, job, wt, sha, closing, extra_labels)
+
+    def tail() -> int:
+        return _finish_merge_tail(args, cfg, jobs, job, wt, sha, warnings, line, closing,
+                                  extra_labels)
+
+    deferred = getattr(_post, "deferred", None)
+    if deferred is not None:  # C7: cmd_merge runs it after releasing the base lock
+        deferred.append(tail)
+        return OK
+    return tail()
+
+
+def _finish_merge_tail(args, cfg, jobs, job, wt, sha, warnings, line, closing, extra_labels) -> int:
+    """Post-merge steps (GitHub, cleanup, harvest, ratchet): never under the base lock."""
+    jid = job["id"]
+    warnings += _after_merge(args, cfg, jobs, job, wt, sha, closing, extra_labels)
     # T4b: the Cultivadora runs once the job is closed; isolated like every post-merge step.
     harvested = len(warnings)
     _step(warnings, f"No se pudieron cosechar las lecciones de {jid}",
@@ -1816,6 +1879,16 @@ def cmd_handoff(args, cfg, jobs: JobStore) -> int:
     if job["stage"] == AWAITING_MERGE:
         print(f"El job {jid} ya espera tu merge en el PR #{job.get('pr')}.")
         return OK
+    with _base_lock(jobs, cfg):  # C7: the sync with the base goes one at a time
+        job = jobs.load(args.job)
+        return _handoff_locked(args, cfg, jobs, job)
+
+
+def _handoff_locked(args, cfg, jobs: JobStore, job: dict) -> int:
+    jid = job["id"]
+    if job["stage"] == AWAITING_MERGE:
+        print(f"El job {jid} ya espera tu merge en el PR #{job.get('pr')}.")
+        return OK
     if job["stage"] == "needs-human":
         return _recover_handoff(args, cfg, jobs, job)
     _check_approved(jobs, job, "handoff")
@@ -1839,11 +1912,33 @@ def cmd_handoff(args, cfg, jobs: JobStore) -> int:
 
 
 def cmd_merge(args, cfg, jobs: JobStore) -> int:
+    """Merge under the base lock (C7): a second session on the same base waits up to
+    BASE_LOCK_WAIT_S and then gives up with LockBusy (exit 3, retry later); it never resumes the same worktree meanwhile.
+    The job is read again once the lock is held, because the other session may have moved it."""
     job = jobs.load(args.job)
     jid = job["id"]
     if job["stage"] == "merged":
         print(f"El job {jid} ya está mergeado: nada que hacer.")
         return OK
+    if job["stage"] == AWAITING_MERGE:
+        return _await_merge(args, cfg, jobs, job)
+    _post.deferred = []
+    try:
+        with _base_lock(jobs, cfg):
+            job = jobs.load(args.job)
+            if job["stage"] == "merged":
+                print(f"El job {jid} ya está mergeado: nada que hacer.")
+                return OK
+            code = _merge_locked(args, cfg, jobs, job)
+        pending = _post.deferred
+    finally:
+        _post.deferred = None
+    # The job is merged (the lock is free): GitHub cleanup, harvest and ratchet run now.
+    return pending[0]() if pending else code
+
+
+def _merge_locked(args, cfg, jobs: JobStore, job: dict) -> int:
+    jid = job["id"]
     if job["stage"] == "merging":
         return _resume_merge(args, cfg, jobs, job)
     if job["stage"] == AWAITING_MERGE:
@@ -1878,6 +1973,9 @@ def _guarded(func):
     def handler(args, cfg, jobs):
         try:
             return func(args, cfg, jobs)
+        except LockBusy as exc:  # C7: base or git lock stayed busy: retry later. A merge cut mid-way stays in `merging`
+            _err(str(exc))
+            return BUSY_EXIT
         except _HANDLED as exc:
             _err(str(exc))
             return REFUSED
@@ -1953,7 +2051,9 @@ def register(subparsers) -> None:
 
     w = subparsers.add_parser("worktree", help="Crea el worktree atta/<id> desde origin/develop.",
                               description="git fetch y git worktree add -b atta/<id> "
-                                          "<raíz>/.worktrees/<id> origin/<integración>.")
+                                          "<raíz>/.worktrees/<id> origin/<integración>, bajo el lock "
+                                          "corto de git. Sale 0, o 3 si otra operación de git lo "
+                                          "tiene ocupado (espera 60 s; no cambia nada, se repite).")
     w.add_argument("job", help="id del job")
     w.set_defaults(func=_guarded(cmd_worktree))
 
@@ -2009,7 +2109,9 @@ def register(subparsers) -> None:
                                           "diff del job, vuelve a review; si hay conflicto, "
                                           "vuelve a build con un feedback automático (acotado "
                                           "por sync_attempts; sale 0). Sale 0 si queda "
-                                          "esperando, 1 si no pasó, 2 si se rechaza.")
+                                          "esperando, 1 si no pasó, 2 si se rechaza, 3 si otra sesión tiene "
+                                          "ocupado el lock de la rama base (espera 300 s; no cambia "
+                                          "nada, se repite).")
     h.add_argument("job", help="id del job")
     h.set_defaults(func=_guarded(cmd_handoff))
 
@@ -2037,6 +2139,9 @@ def register(subparsers) -> None:
                                           "sincronizar cambió el diff del job, vuelve a review; "
                                           "si hay conflicto, a build con feedback automático "
                                           "(ambos acotados por sync_attempts; salen 0). Sale 0 "
-                                          "si mergea, 1 si no pasó, 2 si se rechaza.")
+                                          "si mergea, 1 si no pasó, 2 si se rechaza, 3 si otra sesión tiene "
+                                          "ocupado el lock de la rama base (espera 300 s; no cambia "
+                                          "nada, se repite). El lock se suelta al quedar el job "
+                                          "en merged.")
     m.add_argument("job", help="id del job")
     m.set_defaults(func=_guarded(cmd_merge))

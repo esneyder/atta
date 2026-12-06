@@ -113,6 +113,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import label as config_label
+from .lock import LockBusy
 from . import ids, risk as risk_rules, scope as scope_rules, voice
 
 CHECKS_RELPATH = Path("atta") / "checks.json"
@@ -1190,7 +1191,8 @@ def _bugfix_red_failure(main_checkout: Path, worktree: Path, job, round_dir: Pat
     if not files:
         return BUGFIX_NO_TESTS
     base_sha = _job_base_sha(job, round_dir) or base
-    if baseline.passes_on_base(main_checkout, spec, base_sha, worktree, files):
+    if baseline.passes_on_base(main_checkout, spec, base_sha, worktree, files,
+                               jobs_dir=round_dir.parent.parent):
         return BUGFIX_GREEN_ON_BASE.format(sha7=base_sha[:7])
     return None
 
@@ -1342,11 +1344,17 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
         summary += "."
     passed = not blocked and not scope_fail and not sg_fail and failed is None
     bugfix_msg = None
+    busy = None
     gate_cfg = config.get("gate") if isinstance(config.get("gate"), dict) else {}
     if (passed and build and gate_cfg.get("bugfix_red") == "enforce"
             and config_label(config, "bug") in _job_labels(job, round_dir)):
-        bugfix_msg = _bugfix_red_failure(main_checkout, worktree, job, round_dir, config, spec,
-                                         entries, base)
+        try:
+            bugfix_msg = _bugfix_red_failure(main_checkout, worktree, job, round_dir, config,
+                                             spec, entries, base)
+        except LockBusy as exc:
+            # C7: the git lock stayed busy. Not a verdict: clean what the checks left, then
+            # raise below before any report is written, so `atta gate` can simply be re-run.
+            busy, bugfix_msg = exc, ""
         if bugfix_msg:
             passed = False
             summary = f"El Filtro no pasó: {_after_colon(bugfix_msg)}"
@@ -1367,6 +1375,8 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
             shown = ", ".join(f"`{e[3:] if e[2:3] == ' ' else e}`" for e in modified[:5])
             summary = ("El Filtro no pasó: los checks modificaron archivos rastreados por git "
                        f"({shown}); un check reescribe archivos del repo, haz que no lo haga.")
+    if busy is not None:
+        raise busy
     failure_kind = None
     if not passed:
         config_fail = bool(problems) or (sg_fail is not None and sg.get("kind") == KIND_CONFIG)
