@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import unittest
@@ -310,7 +311,10 @@ class FiltroConfigTest(DoctorBase):
                       "(check «lint»): el Filtro no va a correr (needs-human)", out)
 
     def test_not_a_git_repo_skips_the_uncommitted_check(self):
-        shutil.rmtree(self.root / ".git")
+        def writable(func, path, _exc):  # git objects are read-only: Windows refuses to unlink
+            os.chmod(path, stat.S_IWRITE)
+            func(path)
+        shutil.rmtree(self.root / ".git", onerror=writable)
         self.edit_checks()
         code, out = self.run_doctor()
         self.assertEqual(code, 1, out)

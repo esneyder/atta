@@ -17,6 +17,9 @@ from support import TempDirMixin, snapshot
 
 from atta.spine import cli, config, initcmd, project
 
+POSIX_SHELL = unittest.skipIf(
+    os.name == "nt", "the CI script runs on ubuntu: its default shell on Windows is not sh")
+
 HAS_GIT = shutil.which("git") is not None
 FAKEGH = Path(__file__).resolve().parent / "fakegh" / "fakegh.py"
 
@@ -338,6 +341,7 @@ class CITest(InitBase):
         self.assertTrue((self.root / WORKFLOW).is_file())
         self.assertIn(f"creé: {WORKFLOW}", out.getvalue())
 
+    @POSIX_SHELL
     def test_script_passes_when_every_check_passes_and_runs_in_order(self):
         proc = self.run_script({"checks": [
             {"name": "uno", "run": "echo uno"},
@@ -346,6 +350,7 @@ class CITest(InitBase):
         self.assertEqual(proc.stdout.splitlines(), [
             "==> uno: echo uno", "uno", "==> dos: echo dos", "dos", "Todos los checks pasaron."])
 
+    @POSIX_SHELL
     def test_script_fails_fast_on_the_first_failing_check(self):
         proc = self.run_script({"checks": [
             {"name": "roto", "run": "exit 3"}, {"name": "despues", "run": "echo no"}]})
@@ -359,6 +364,7 @@ class CITest(InitBase):
         self.assertEqual(proc.stderr.strip(),
                          "atta/checks.json no tiene checks: el CI siempre falla sin checks.")
 
+    @POSIX_SHELL
     def test_script_reads_checks_json_when_it_runs_not_when_generated(self):
         self.run_init(ci=True)
         self.assertEqual(self.run_script({"checks": [{"name": "a", "run": "true"}]}).returncode, 0)
