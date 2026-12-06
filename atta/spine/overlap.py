@@ -68,9 +68,9 @@ def _waits_on(partner: dict, job: dict, index: dict) -> bool:
 
 
 def is_partner(job: dict, partner: dict, partner_started: bool, index: dict | None = None) -> bool:
-    """True when `partner`'s open work stops `job` (see the module doc). An unstarted partner in
-    build that waits for `job` itself through BLOCKED-BY never does (no mutual wait)."""
-    if partner.get("id") == job.get("id"):
+    """True when `partner`'s open work stops `job` (see the module doc). A partner, started or
+    not, that waits for `job` itself through BLOCKED-BY never does (no mutual wait)."""
+    if partner.get("id") == job.get("id") or _waits_on(partner, job, index or {}):
         return False
     stage = partner.get("stage")
     if stage == "needs-human":
@@ -78,8 +78,8 @@ def is_partner(job: dict, partner: dict, partner_started: bool, index: dict | No
     if stage not in PARTNER_STAGES:
         return False
     if stage == BUILD and not partner_started:
-        # two unstarted jobs: the lower issue goes first, unless it waits for this one
-        return _order(partner) < _order(job) and not _waits_on(partner, job, index or {})
+        # two unstarted jobs: the lower issue goes first
+        return _order(partner) < _order(job)
     return True
 
 

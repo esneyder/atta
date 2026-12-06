@@ -111,6 +111,14 @@ class CheckTest(unittest.TestCase):
         other = job(5, intake={"blocked_by": [99]})  # waits for somebody else: still a partner
         self.assertEqual(verdict(job(20), [other], files)["blockers"], [5])
 
+    def test_a_started_partner_that_waits_for_this_job_does_not_hold_it(self):  # m1'
+        files = {"20-x": ["a.py"], "25-x": ["a.py"]}
+        for other in (job(25, "gate", intake={"blocked_by": [20]}),
+                      job(25, total_rounds=1, intake={"blocked_by": [20]}),
+                      job(25, build_claimed_at="t", intake={"blocked_by": [20]}),
+                      job(25, "needs-human", intake={"blocked_by": [20]})):
+            self.assertIsNone(verdict(job(20), [other], files), other)
+
     def test_the_job_never_blocks_itself(self):
         me = job(20)
         self.assertIsNone(overlap.check(me, [me], {"20-x": ["a.py"]}))

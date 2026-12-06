@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -2887,6 +2888,59 @@ class OverlapInNextTest(NextBase):
         for when in ("2020-01-01T00:02:00Z", "2020-01-01T00:09:00Z"):
             self.call_at(when, "next", JID)
             self.assertEqual((self.dir / "job.json").read_bytes(), stored)
+
+    def test_started_partner_that_waits_on_this_job_does_not_hold_it(self):  # m1'
+        for n, (stage, extra) in enumerate((("gate", {}), ("build", {"total_rounds": 1}),
+                                            ("build", {"build_claimed_at": PAST}))):
+            with self.subTest(stage=stage, extra=extra):
+                other = self.partner(20 + n, stage, intake={"blocked_by": [12]}, **extra)
+                self.jobs.save(self.job)
+                with mock.patch("atta.spine.flow._issue_closed", return_value=lambda n: False):
+                    mine = json.loads(self.call("next", JID)[1])
+                    theirs = json.loads(self.call("next", other)[1])
+                self.assertFalse(mine["action"] == "wait" and theirs["action"] == "wait",
+                                 (mine, theirs))
+                self.assertEqual(theirs["action"], "wait")
+                done = self.jobs.load(other)
+                done["stage"] = "merged"
+                self.jobs.save(done)
+
+    def test_chain_of_blocked_by_never_holds_the_last_blocker(self):  # m1, S2
+        self.job["intake"]["blocked_by"] = [15]
+        mid = self.partner(15, "build", intake={"blocked_by": [20]})
+        top = self.partner(20, "build")
+        self.jobs.save(self.job)
+        self.assertEqual(json.loads(self.call("next", top)[1]), self.run_action("worktree", top))
+        self.assertEqual(json.loads(self.call("next", JID)[1]),
+                         self.wait("espera a #15: todavía no está mergeado."))
+        self.assertEqual(json.loads(self.call("next", mid)[1]),
+                         self.wait("espera a #20: todavía no está mergeado."))
+
+    def test_busy_partner_lock_waits_without_claim_then_proceeds(self):  # M1
+        from atta.spine.lock import job_lock as real
+        other = self.partner(20, "build", files="zzz.py", total_rounds=1)
+        self.jobs.save(self.job)
+        go, done = threading.Event(), threading.Event()
+
+        def hold():
+            with real(self.jobs.job_dir(other)):
+                go.set()
+                done.wait(20)
+
+        t = threading.Thread(target=hold)
+        t.start()
+        go.wait(5)
+        try:
+            with mock.patch("atta.spine.next.job_lock", lambda d, **k: real(d, timeout=0.2)):
+                code, out, err = self.call("next", JID)
+        finally:
+            done.set()
+            t.join()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out),
+                         self.wait("espera: otro job está decidiendo si construye."))
+        self.assertNotIn("build_claimed_at", self.jobs.load(JID))
+        self.assertEqual(json.loads(self.call("next", JID)[1]), self.run_action("worktree", JID))
 
     def test_build_without_partners_starts_as_before(self):  # PRESERVE
         self.partner(7, "gate", files="other.py")
