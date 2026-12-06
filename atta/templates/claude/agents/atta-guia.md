@@ -75,10 +75,14 @@ FILES: src/orders/export.py, src/orders/views.py, tests/orders/test_export.py
   aceptación" when the issue has none). Never reword, merge or "fix" a quoted criterion. Your
   own clarifications go after them, under "Added by the Guía", and never contradict them. A
   quoted criterion the intake put out of scope moves, still verbatim, to `## Out of scope`.
+  Every new or changed user-facing subcommand or option gets an own criterion: it appears in the README
+  (its file is in `FILES:`, see below).
 - The `FILES:` line is mandatory: a spec without it is not ready. `FILES:` is one line with
   comma-separated repository paths or globs (`src/orders/**`) that the change is expected to
   touch, tests included. The spine compares the final diff against it, so
-  keep it tight but complete. Never list protected paths (`atta/**`, `.claude/**`, `.pi/**`,
+  keep it tight but complete: list every file the change needs, including README/docs when it
+  adds or changes a user-facing command or option, package `__init__.py`, manifests
+  (`pyproject.toml`, `package.json`) and shared fixtures. Never list protected paths (`atta/**`, `.claude/**`, `.pi/**`,
   `.github/workflows/**`).
 - Prefer a change that fits in one small pull request. Name the tests the Cortadora should write
   first.

@@ -1516,9 +1516,15 @@ def _assess_risk(worktree: Path, base: str, commit: str, job, round_dir: Path,
             current = JobStore(job_dir.parent).load(_job_id(job))
         except StoreError as exc:
             raise GateError(str(exc)) from None
-    found, hits = risk_rules.assess(risk_rules.changes(worktree, base, commit), rules)
+    diff = risk_rules.changes(worktree, base, commit)
+    found, hits = risk_rules.assess(diff, rules)
+    # Rework history (S2): the diff's files, tests and lockfiles aside, against sibling jobs.
+    tests = rules.get("tests") or []
+    paths = [ch["paths"][-1] for ch in diff
+             if ch["status"] != "D" and not scope_rules.exempt(ch["paths"][-1], tests)]
     try:
-        outcome = risk_rules.evaluate(current, found, hits, config)
+        outcome = risk_rules.evaluate(current, found, hits, config, jobs_dir=job_dir.parent,
+                                      paths=paths)
     except RoutingError as exc:
         raise GateError(str(exc)) from None
     return {"job": current, "found": found, "outcome": outcome}
