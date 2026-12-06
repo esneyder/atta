@@ -25,7 +25,7 @@ Backlog U11 de `docs/PLAN.md` §6.8. Rama: `feat/u11-avisos`, desde `develop` (y
 
 | ID | Specs | Tarea | Ruta | Estado | Commit |
 |---|---|---|---|---|---|
-| T1 | S1-S7 | `atta/spine/notify.py`: qué jobs esperan, estado de avisos sin duplicados, canales sistema y webhook; configuración en `watch.json` y comandos para configurarla y probarla; llamada desde el supervisor y desde `atta work` sin supervisor; tests y docs. Risk: item 2 (la URL del webhook es un secreto y hay datos que salen de la máquina) → verify | writer (context backstop) | pendiente | |
+| T1 | S1-S7 | `atta/spine/notify.py`: qué jobs esperan, estado de avisos sin duplicados, canales sistema y webhook; configuración en `watch.json` y comandos para configurarla y probarla; llamada desde el supervisor y desde `atta work` sin supervisor; tests y docs. Risk: item 2 (la URL del webhook es un secreto y hay datos que salen de la máquina) → verify | writer (context backstop) | hecho; 2 rondas de verify + corrección de B3 (ver L4) | ver commit de T1 |
 | T2 | S1-S7 | Integración, suite, PLAN, PR | inline | pendiente | |
 
 ## Log
@@ -41,3 +41,8 @@ Backlog U11 de `docs/PLAN.md` §6.8. Rama: `feat/u11-avisos`, desde `develop` (y
   - Las etapas están en `atta/spine/machine.py:49-57`.
   - La causa de un `needs-human` sale de `board.build_human` (`atta/spine/board.py:~530`); `_human_origin` (`:455`) da cuándo empezó la espera.
   - El supervisor está en `atta/spine/supervisor.py` y el registro en `atta/spine/registry.py`.
+- **L4** Verificación de T1:
+  - **Primera ronda:** S2 y S7 FAIL. B1: `--test --project` chocaba con el `--project` global y pasó a ser `--name`. B2: una URL con corchetes rota daba traceback; ahora es un error claro con salida 2. Mejoras: estado por canal; envío fuera del candado; caracteres de control eliminados del texto; markup escapado en `notify-send`; finales de línea de `watch.json`.
+  - **Segunda ronda:** S4 FAIL. B3: en una pasada lenta (más de 120 s) o con un supervisor muerto a mitad de pasada, se reenviaban avisos ya entregados. Se corrigió con reclamar → enviar → registrar de a un aviso, y el RED se observó en «caller killed midway».
+  - **Después de la segunda ronda:** S1-S3 y S5-S7 PASS. La corrección de B3 no tuvo una verificación independiente propia: la cubren sus tests (RED observado) y la suite completa.
+  - **Sin verificar con un envío real:** `osascript`, `notify-send` y el toast de Windows (probados con un runner simulado), y Slack.
