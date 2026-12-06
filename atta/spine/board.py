@@ -399,7 +399,7 @@ FRESH_SLACK_S = 2   # an artifact of this episode may be a hair older than the s
 HANDOFF_TIMEOUT_S = 600
 
 _REPLY_BUILD = ("Tu respuesta se guarda como feedback y el job vuelve a la Cortadora (build); "
-                "no reinicia el tope de rondas.")
+                "abre una ronda propia que no gasta el tope de rondas.")
 _REPLY_SPEC = ("Tu respuesta se guarda como feedback y el job sigue a la Cortadora (build) con el "
                "spec tal como está: si quieres cambiarlo, edita spec.md antes.")
 _REPLY_DELIVERY = ("Tu respuesta vuelve a la Cortadora (build) como feedback y el flujo repite "
@@ -673,9 +673,11 @@ def build_human(jid: str, job_dir: Path, raw: dict, events: list[dict],
             if changes:
                 used, body = changes
                 total, cap = _int(raw.get("total_rounds")), _int(raw.get("max_total_rounds"))
+                human = machine.human_rounds(raw)
+                theirs = (f", más {human} que abrieron tus respuestas" if human else "")
                 spent = (f"Las revisiones siguen pidiendo cambios y la espina ya no abre otra "
-                         f"ronda ({total} de {cap} rondas totales)." if total is not None
-                         and cap is not None else None)
+                         f"ronda ({max(total - human, 0)} de {cap} rondas totales{theirs})."
+                         if total is not None and cap is not None else None)
                 return done("rounds_exhausted", "Se acabaron las rondas",
                             summary(body) or first_line(body), why=spent, artifact=used)
             return None
@@ -790,7 +792,8 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
         "gate_failure": _gate_failure(raw),
         "counters": {k: _int(raw.get(k)) for k in ("review_rounds", "gate_rounds",
                                                    "sync_attempts", "total_rounds",
-                                                   "max_total_rounds")},
+                                                   "max_total_rounds")}
+                    | {"human_rounds": machine.human_rounds(raw)},
         "round": rounds[-1]["n"] if rounds else 0,
         "rounds": rounds,
         "latest": rounds[-1] if rounds else None,

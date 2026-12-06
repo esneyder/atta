@@ -591,9 +591,11 @@
     }
     // Cuadro «Responder» (needs-human / needs-info): lo llena fillReplySlot.
     top.appendChild(h("div", { class: "reply-slot", id: "reply-slot", "data-slot": "reply" }));
-    if (j.stage === "needs-human" && typeof c.max_total_rounds === "number" && typeof c.total_rounds === "number") {
-      top.appendChild(h("p", { class: "meta" }, "Tu feedback no reinicia el tope: quedan " +
-        Math.max(c.max_total_rounds - c.total_rounds, 0) + " de " + c.max_total_rounds + " rondas totales."));
+    const humanRounds = typeof c.human_rounds === "number" ? c.human_rounds : 0;
+    const autoRounds = typeof c.total_rounds === "number" ? Math.max(c.total_rounds - humanRounds, 0) : null;
+    if (j.stage === "needs-human" && typeof c.max_total_rounds === "number" && autoRounds !== null) {
+      top.appendChild(h("p", { class: "meta" }, "Tu respuesta abre una ronda propia que no gasta el tope (" +
+        "van " + humanRounds + " tuyas; la colonia usó " + autoRounds + " de " + c.max_total_rounds + " rondas)."));
     }
     body.appendChild(top);
 
@@ -602,7 +604,8 @@
       ["Riesgo", risk(j.risk)],
       ["Etapa", j.stage, true],
       ["Ronda", roundText(j).replace(/^R /, "")],
-      ["Rondas totales", (c.total_rounds ?? "—") + " de " + (c.max_total_rounds ?? "—")],
+      ["Rondas totales", (autoRounds ?? "—") + " de " + (c.max_total_rounds ?? "—") +
+        (humanRounds ? " + " + humanRounds + " tuyas" : "")],
       ["Costo", money(j.cost_usd), true],
       ["Tiempo", dur(j.elapsed_s)]
     ])));

@@ -242,8 +242,14 @@ Cada vuelta `build → gate → review` es una ronda. Hay dos límites:
 
 - **Por contador** (`max_rounds`, 3 por defecto): `gate_rounds` (volver a build por el Filtro),
   `review_rounds` (volver a build por las Jardineras) y `sync_attempts` (entradas a `merging`).
-- **Global** (`max_total_rounds`, 6 por defecto): suma de rondas del job. El feedback humano **no lo
-  reinicia**. Al llegar al tope, la única salida es `needs-human`.
+- **Global** (`max_total_rounds`, 6 por defecto): suma de las rondas que la colonia abre sola. El
+  feedback humano **no lo reinicia**. Al llegar al tope, la única salida es `needs-human`.
+- **Rondas humanas** (`human_rounds`): cuando respondes a un job en `needs-human` que ya pasó por la
+  Cortadora y vuelve a build, esa respuesta abre una ronda propia, con su carpeta `round-N/`, y suma a
+  `total_rounds`. Esas rondas **no gastan** `max_total_rounds`: siempre puedes mandar otra. `atta status`
+  las muestra aparte en la columna RONDAS (`3/6+2`: 3 de 6 de la colonia y 2 tuyas), y el hormiguero,
+  en el detalle del job. Si el job escaló antes de la primera build (por ejemplo, la Vigía), tu
+  respuesta no abre ronda.
 
 **Refutador.** Un `CHANGES` no abre ronda por sí solo. Si cuando están todas las revisiones de la
 ronda algún `CHANGES` trae hallazgos `blocker` o `major`, el Refutador (de solo lectura) los

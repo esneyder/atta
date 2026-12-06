@@ -357,7 +357,7 @@ class BranchPolicyTest(CliBase):
                          (0, f"Atta puede empujar a atta/{JID}.\n", ""))
 
 
-ROW = re.compile(r"(\S+)\s+(#\d+)\s+(\S+)\s+(\d+/\d+)\s+(\S+(?: \S+)?)\s+(\d+ s|\d+ min \d+ s|\d+ h \d+ min)\Z")
+ROW = re.compile(r"(\S+)\s+(#\d+)\s+(\S+)\s+(\d+/\d+(?:\+\d+)?)\s+(\S+(?: \S+)?)\s+(\d+ s|\d+ min \d+ s|\d+ h \d+ min)\Z")
 
 
 class StatusTest(CliBase):
@@ -410,6 +410,14 @@ class StatusTest(CliBase):
         self.assertEqual(ROW.match(lines[1]).groups()[:5],
                          (JID, "#12", "intake", "0/6", "-"))
         self.assertNotIn("MODELOS", out)
+
+    def test_status_rounds_add_the_human_ones(self):
+        # S1: rounds opened by a person's answer show apart from the capped ones.
+        self.create()
+        for s in ("spec", "build", "gate", "build", "needs-human", "build"):
+            self.ok("advance", JID, s)
+        lines = self.ok("status").splitlines()
+        self.assertEqual(ROW.match(lines[1]).groups()[3], "1/6+1")
 
     def write_events(self, jid, *evs):
         with open(self.job_dir(jid) / "events.jsonl", "a", encoding="utf-8") as fh:

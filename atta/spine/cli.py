@@ -185,6 +185,12 @@ def _models_used(job_dir) -> str:
     return ", ".join(seen) or "-"
 
 
+def _rounds(job: dict) -> str:
+    """RONDAS: automatic rounds of the cap, plus `+N` rounds a person's answer opened (S1)."""
+    human = machine.human_rounds(job)
+    return f"{machine.auto_rounds(job)}/{job['max_total_rounds']}" + (f"+{human}" if human else "")
+
+
 def _table(jobs_list: list[dict], models: dict | None = None) -> list[str]:
     """The jobs table; with `models` ({job id: text}) it adds the MODELOS column."""
     now = utcnow()
@@ -192,7 +198,7 @@ def _table(jobs_list: list[dict], models: dict | None = None) -> list[str]:
     rows = [header + (("MODELOS",) if models is not None else ())]
     for j in jobs_list:
         row = (j["id"], f"#{j['issue']}", j["stage"],
-               f"{j['total_rounds']}/{j['max_total_rounds']}", _cost(j.get("cost_usd")),
+               _rounds(j), _cost(j.get("cost_usd")),
                _elapsed(j, now))
         rows.append(row + ((models.get(j["id"], "-"),) if models is not None else ()))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]

@@ -163,7 +163,8 @@ class BoardApiTests(ServerMixin, unittest.TestCase):
         self.assertEqual(j["durations"]["gate"], 360)
         self.assertEqual(j["durations"]["review"], 960)
         self.assertEqual(j["counters"], {"review_rounds": 1, "gate_rounds": 1, "sync_attempts": 0,
-                                         "total_rounds": 2, "max_total_rounds": 6})
+                                         "total_rounds": 2, "max_total_rounds": 6,
+                                         "human_rounds": 0})
         self.assertEqual(j["tier"], "T3")
 
     def test_job_in_review_round_two(self):

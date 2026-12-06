@@ -176,6 +176,14 @@ class CauseTests(TempDirMixin, unittest.TestCase):
                    "El hallazgo se mantiene: app.py:3 sigue sin validar.", "round-2/refute.md",
                    total_rounds=6)
 
+    def test_rounds_exhausted_counts_only_automatic_rounds(self):
+        # S1: rounds a person opened do not spend the cap, so the panel counts them apart.
+        files = {"round-2/review-code.md": REVIEW_CHANGES, "round-2/refute.md": REFUTE_OK}
+        h = self.check("review", files, "rounds_exhausted", "Se acabaron las rondas",
+                       "El hallazgo se mantiene: app.py:3 sigue sin validar.", "round-2/refute.md",
+                       total_rounds=8, human_rounds=2)
+        self.assertIn("(6 de 6 rondas totales, más 2 que abrieron tus respuestas)", h["why"])
+
     def test_vigia_revise_cap(self):
         h = self.check("spec-review", {"spec-review.md": (
             "VERDICT: REVISE\n\n## Summary\n\nEl spec no dice qué pasa con archivos vacíos.\n")},

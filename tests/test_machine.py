@@ -146,14 +146,52 @@ class AdvanceTests(MachineTestBase):
 
     def test_human_feedback_never_resets_total_rounds(self):
         self.walk("spec", "build", "gate", "build", "gate", "build", "gate", "needs-human")
-        job = self.go("build")  # human feedback: back to build
-        self.assertEqual(job["total_rounds"], 2)
+        job = self.go("build")  # human feedback: back to build, a visible round (S1)
+        self.assertEqual((job["total_rounds"], job["human_rounds"]), (3, 1))
         job = self.go("gate")
         self.assertRefused(
             "build",
             "Tope global alcanzado en 12-exportar-csv: 2 de 2 rondas. "
             "Desde gate solo se puede ir a needs-human.")
-        self.assertEqual(self.store.load(self.jid)["total_rounds"], 2)
+        self.assertEqual(self.store.load(self.jid)["total_rounds"], 3)
+
+    def test_human_round_counts_but_never_hits_the_cap(self):
+        # S1/D1: every answer from needs-human opens a counted round; the person can always
+        # send another one, the cap only binds automatic rework.
+        self.walk("spec", "build", "gate", "review", "build", "gate", "review", "build",
+                  "gate", "review", "needs-human")
+        for n in (1, 2, 3):
+            job = self.walk("build", "gate", "review", "needs-human")
+            self.assertEqual((job["total_rounds"], job["human_rounds"], job["review_rounds"]),
+                             (2 + n, n, 2))
+        self.assertEqual(machine.auto_rounds(job), 2)
+
+    def test_escalation_before_any_build_opens_no_round(self):
+        self.walk("spec", "spec-review", "spec", "spec-review", "spec", "spec-review",
+                  "needs-human")
+        job = self.go("build")
+        self.assertEqual((job["total_rounds"], job.get("human_rounds", 0)), (0, 0))
+
+    def test_escalated_from_is_kept_only_while_waiting(self):
+        job = self.walk("spec", "build", "needs-human")
+        self.assertEqual(job["escalated_from"], "build")
+        job = self.go("build")
+        self.assertNotIn("escalated_from", job)
+        self.assertEqual((job["total_rounds"], job["human_rounds"]), (1, 1))
+
+    def test_config_retry_into_gate_is_not_a_human_round(self):
+        job = self.walk("spec", "build", "gate", "needs-human")
+        job["gate_failure"] = {"kind": "config"}
+        self.store.save(job)
+        job = self.go("gate")
+        self.assertEqual((job["total_rounds"], job.get("human_rounds", 0)), (0, 0))
+
+    def test_older_waiting_job_without_escalated_from_still_counts(self):
+        job = self.walk("spec", "build", "needs-human")
+        del job["escalated_from"]
+        self.store.save(job)
+        job = self.go("build")
+        self.assertEqual((job["total_rounds"], job["human_rounds"]), (1, 1))
 
     def test_cap_is_frozen_in_job_from_config(self):
         self.assertEqual(self.store.load(self.jid)["max_total_rounds"], 2)
