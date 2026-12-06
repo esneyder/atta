@@ -2765,8 +2765,7 @@ class OverlapInNextTest(NextBase):
     def test_a_job_that_already_started_is_never_held(self):  # S2
         self.partner(7, "review")
         cases = {
-            "worktree": lambda: self.with_worktree(),
-            "worktree folder only": lambda: self.wt.mkdir(parents=True),
+            "claimed": lambda: self.job.update(build_claimed_at=PAST),
             "round already ran": lambda: self.job.update(total_rounds=1),
             "cortadora launched": lambda: self.job.update(pending_agent={
                 "stage": "build", "agent": "atta-cortadora", "model": "sonnet", "at": PAST}),
@@ -2784,6 +2783,28 @@ class OverlapInNextTest(NextBase):
                 self.assertEqual((code, err), (0, ""))
                 self.assertNotIn("espera a", out)
                 self.assertNotIn("blocked_since", self.jobs.load(JID))
+
+    def test_a_worktree_alone_does_not_make_a_job_started(self):  # T4 (L10)
+        # Atta creates the worktree when spec ends, before build: it is not "started building".
+        self.partner(7, "review")
+        for name, setup in {"worktree": self.with_worktree,
+                            "worktree folder only": lambda: self.wt.mkdir(parents=True)}.items():
+            with self.subTest(name):
+                setup()
+                self.jobs.save(self.job)
+                out = json.loads(self.call("next", JID)[1])
+                self.assertEqual(out, self.wait("espera a #7: comparte calc.py, tests/test_calc.py."))
+                self.assertNotIn("build_claimed_at", self.jobs.load(JID))
+                self.job.pop("worktree", None)
+                if self.wt.exists():
+                    self.wt.rmdir()
+
+    def test_free_job_with_an_early_worktree_gets_the_claim_and_the_cortadora(self):  # T4
+        self.with_worktree()
+        self.jobs.save(self.job)
+        code, out, err = self.call("next", JID)
+        self.assertEqual((code, err, json.loads(out)["action"]), (0, "", "spawn"))
+        self.assertTrue(self.jobs.load(JID)["build_claimed_at"])
 
     def test_warn_never_waits_and_prints_once(self):
         self.mode("warn")

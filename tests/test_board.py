@@ -949,15 +949,15 @@ class WaitingOnTests(TempDirMixin, unittest.TestCase):
         self.assertEqual(self.jobs()[job]["waiting"],
                          {"reason": "espera a #9: todavía no está mergeado.", "blockers": [9]})
 
-    def test_custom_jobs_dir_uses_the_worktree_folders_of_the_project(self):  # m3'
+    def test_a_worktree_folder_does_not_hide_the_wait(self):  # m3' replaced by T4 (L10)
         project = self.tmp / "proyecto"
         (project / ".worktrees" / "61-tarea").mkdir(parents=True)
         self.root = self.tmp / "fuera" / "jobs"
         self.job(60, "gate", "calc.py", total_rounds=1)
-        started = self.job(61, "build", "calc.py")
+        held = self.job(61, "build", "calc.py")
         payload = board.jobs_payload(self.root, NOW, self.cfg, project_root=project)
         jobs = {j["id"]: j for j in payload["jobs"]}
-        self.assertNotIn("waiting", jobs[started])
+        self.assertEqual(jobs[held]["waiting"]["blockers"], [60])
 
     def test_blocked_by_wait_shows_too(self):
         self.job(60, "build", "a.py", total_rounds=1)

@@ -16,10 +16,7 @@ Test files count and so does every other shared file (no hub exception, S5).
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from . import deps, machine, risk, scope
-from .paths import WORKTREES_DIR
 
 BUILD = "build"
 CLAIM = "build_claimed_at"  # job.json: `atta next` decided this job builds (see next._overlap)
@@ -31,12 +28,12 @@ def mode_of(cfg: dict) -> str:
     return (cfg.get("scope") or {}).get("overlap", "wait")
 
 
-def started(job: dict, has_worktree: bool = False) -> bool:
-    """True when the job already began building: it has a worktree, the Cortadora was launched,
-    or a build round already ran (rework or human return to build). A claim (`build_claimed_at`,
-    written by `atta next` in the same critical section that approved the start, before it hands
-    out the worktree step) counts too: the worktree may not exist yet."""
-    if has_worktree or job.get("worktree") or job.get(CLAIM):
+def started(job: dict) -> bool:
+    """True when the job already began building: the Cortadora was launched, or a build round
+    already ran (rework or human return to build). A claim (`build_claimed_at`, written by
+    `atta next` in the same critical section that approved the start) counts too. The worktree
+    does NOT: Atta creates it when spec ends, long before build (T4, L10)."""
+    if job.get(CLAIM):
         return True
     rounds = job.get("total_rounds")
     if isinstance(rounds, int) and not isinstance(rounds, bool) and rounds > 0:
@@ -126,10 +123,10 @@ def warning(job: dict, blockers: list[int], files: list[str]) -> str:
             "no espera y puede haber conflicto al sincronizar.")
 
 
-def check(job: dict, job_list: list[dict], files_of: dict, worktrees=frozenset()) -> dict | None:
-    """The verdict for `job` (None: free). `files_of`: {job id: FILES entries}; `worktrees`: ids
-    of jobs with a worktree folder. Only a job in build that has not started can be held."""
-    if job.get("stage") != BUILD or started(job, job.get("id") in worktrees):
+def check(job: dict, job_list: list[dict], files_of: dict) -> dict | None:
+    """The verdict for `job` (None: free). `files_of`: {job id: FILES entries}. Only a job in
+    build that has not started can be held."""
+    if job.get("stage") != BUILD or started(job):
         return None
     mine = files_of.get(job.get("id")) or []
     if not mine:
@@ -138,7 +135,7 @@ def check(job: dict, job_list: list[dict], files_of: dict, worktrees=frozenset()
     found: list[str] = []
     index = deps.by_issue(job_list)
     for partner in sorted(job_list, key=_order):
-        if not is_partner(job, partner, started(partner, partner.get("id") in worktrees), index):
+        if not is_partner(job, partner, started(partner), index):
             continue
         hit = shared(mine, files_of.get(partner.get("id")) or [])
         if not hit:
@@ -155,17 +152,16 @@ def check(job: dict, job_list: list[dict], files_of: dict, worktrees=frozenset()
 
 def verdicts(jobs_root, job_list: list[dict], project_root, only=None) -> dict[str, dict]:
     """{job id: verdict} for the jobs in build that are held (`only`: just these ids). Reads
-    every job's spec `FILES:` (risk.load_history; fail-open) and the worktree folders."""
+    every job's spec `FILES:` (risk.load_history; fail-open). `project_root` is kept for callers;
+    the worktree folders no longer matter (T4)."""
     candidates = [j for j in job_list if j.get("stage") == BUILD and (only is None or j["id"] in only)]
     if not candidates:
         return {}
     history = risk.load_history(jobs_root)
     files_of = {e["id"]: e["files"] for e in history}
-    base = Path(project_root) / WORKTREES_DIR
-    trees = frozenset(j["id"] for j in job_list if (base / j["id"]).is_dir())
     out = {}
     for job in candidates:
-        verdict = check(job, job_list, files_of, trees)
+        verdict = check(job, job_list, files_of)
         if verdict is not None:
             out[job["id"]] = verdict
     return out

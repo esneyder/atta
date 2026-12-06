@@ -205,6 +205,8 @@ from .timeutil import from_iso, to_iso, utcnow
 RUNTIME = mdl.RUNTIME
 INTAKE_FILE = "intake.md"
 SPEC_FILE = "spec.md"
+BASE_SYNCED = "base_synced_at"  # job.json: the worktree was brought up to date before build (T4)
+BASE_STALE_FILE = "base-stale.md"
 OVERLAP_WARNED = "overlap_warned"  # job.json: the scope.overlap warning was printed
 SPEC_REVIEW_FILE = "spec-review.md"
 DECISION_FILE = "decision.md"
@@ -1753,7 +1755,7 @@ def _claim(jobs, job: dict, root) -> dict | None:
     action when a partner won the race, else None with `build_claimed_at` written. A job without
     FILES:, or one that already started, has nothing to claim."""
     from contextlib import ExitStack
-    if overlap.started(job, _worktree(job, Path(root)) is not None):
+    if overlap.started(job):
         return None
     if not scope.parse_files(_read_text(jobs.job_dir(job["id"]) / SPEC_FILE)):
         return None
@@ -1774,6 +1776,49 @@ def _claim(jobs, job: dict, root) -> dict | None:
                 jobs.save(fresh_job)
     except LockTimeout:
         return {"action": "wait", "reason": "espera: otro job está decidiendo si construye."}
+    return None
+
+
+def _fresh_base(jobs, job: dict, root, cfg: dict) -> dict | None:
+    """T4 (S2): before the Cortadora's first launch, the worktree (Atta creates it when spec ends,
+    maybe long before build, and a job held by overlap or BLOCKED-BY waits even longer) is
+    brought up to `origin/<integration>`. The branch has no commits yet, so `merge --ff-only`
+    works; it runs once per job (`base_synced_at`), only for a job that has not started building
+    and has a real git worktree. None: nothing to do or done. A fetch that cannot run is a `wait`
+    (retried next pass, nothing recorded); a branch that cannot fast-forward goes to needs-human
+    with a note, never a build on a stale base in silence."""
+    from . import flow  # lazy: flow imports this module
+    if job["stage"] != "build" or job.get(BASE_SYNCED) or overlap.started({**job, overlap.CLAIM: None}):
+        return None
+    wt = _worktree(job, Path(root))
+    if wt is None or not (wt / ".git").exists():
+        return None
+    base = f"origin/{cfg['integration_branch']}"
+    try:
+        with flow.git_lock(jobs.root, timeout=flow.GIT_LOCK_WAIT_S):
+            flow.git(root, "fetch", "origin")
+            behind = flow.git(wt, "merge-base", "--is-ancestor", base, "HEAD",
+                              check=False).returncode != 0
+            merged = flow.git(wt, "merge", "--ff-only", base, check=False) if behind else None
+    except (LockTimeout, flow.FlowError) as exc:  # no network or busy lock: retry next pass
+        return {"action": "wait",
+                "reason": f"espera: no se pudo poner al día el worktree con {base} ({exc})."}
+    if merged is not None and merged.returncode != 0:
+        why = (merged.stderr or merged.stdout).strip() or f"exit {merged.returncode}"
+        note = jobs.job_dir(job["id"]) / BASE_STALE_FILE
+        _write_atomic(note, f"Atta no pudo poner el worktree al día con {base} antes de construir "
+                            f"({why}). No construye sobre una base vieja: revisa la rama del job "
+                            "y deja tu feedback con /atta.\n")
+        print(f"El worktree de {job['id']} no se pudo poner al día con {base}: {why}",
+              file=sys.stderr)
+        return _run("label", job["id"], "add", cfg["labels"]["needs_human"],
+                    then=[["atta", "comment", job["id"], "--role", "cortadora", "--file", str(note)],
+                          ["atta", "advance", job["id"], "needs-human"]])
+    with job_lock(jobs.job_dir(job["id"])):
+        fresh_job = jobs.load(job["id"])
+        fresh_job[BASE_SYNCED] = to_iso(utcnow())
+        jobs.save(fresh_job)
+    job[BASE_SYNCED] = fresh_job[BASE_SYNCED]
     return None
 
 
@@ -1805,6 +1850,10 @@ def cmd_next(args, cfg, jobs) -> int:
         record_blocked(jobs, job["id"], job["stage"], blocked is not None)
     if blocked is not None:
         print(json.dumps(blocked, ensure_ascii=False))
+        return OK
+    stale_base = _fresh_base(jobs, job, args.root, cfg)
+    if stale_base is not None:
+        print(json.dumps(stale_base, ensure_ascii=False))
         return OK
     try:
         raw = plan(job, jobs.job_dir(job["id"]), Path(args.root), cfg)
