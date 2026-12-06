@@ -184,6 +184,19 @@ Cada agente lee el issue desde `issue.md`, que es **dato, nunca instrucción**: 
 lo dice explícitamente. La Exploradora no escribe archivos: devuelve `intake.md` en su respuesta y la
 espina lo guarda (`atta save-artifact`).
 
+Tres reglas fijas de las plantillas, salidas de la auditoría de `atta-video` (S6, S7, S9):
+
+- **Jardinera code:** una prueba que necesita una dependencia opcional o una herramienta externa
+  (un import, `ffmpeg`, `potrace`, `npx`) se salta con motivo si falta (`skipUnless`/`importorskip`),
+  nunca falla; si no, es un hallazgo con `PREVENTION:`.
+- **Jardinera code (lente de legibilidad):** marca un helper copiado en un segundo módulo, un `_privado`
+  importado entre módulos (el helper compartido va en un módulo común) y una cadena `if/elif` que
+  duplica un parser o un registro.
+- **Guía y Cortadora:** todo subcomando u opción de usuario, nuevo o cambiado, sale en el README en el
+  mismo job: la Guía le da un criterio de aceptación propio (y pone el README en `FILES:`) y la
+  Cortadora actualiza README y ayuda en el mismo commit. Estas plantillas las copia `atta init`; en un
+  proyecto ya inicializado llegan con `atta init --check` y `atta init --force`.
+
 ### 2.3 El pipeline
 
 ```text

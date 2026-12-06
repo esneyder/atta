@@ -1,5 +1,6 @@
 """The colony subagent templates pass the structural checker."""
 
+import re
 import shutil
 import subprocess
 import sys
@@ -199,6 +200,33 @@ class StructuredContractTests(TempDirMixin, unittest.TestCase):
         self.assertIn(needle, text)
         out = self.check("atta-exploradora", needle, "x")
         self.assertIn(f"agents/atta-exploradora.md: el prompt no contiene «{needle}».", out)
+
+    def _pinned(self, agent, needle):
+        text = (TEMPLATES / "agents" / f"{agent}.md").read_text(encoding="utf-8")
+        self.assertIn(needle, text)
+        out = self.check(agent, needle, "x")
+        self.assertIn(f"agents/{agent}.md: el prompt no contiene «{needle}».", out)
+
+    def test_jardinera_code_flags_tests_without_a_skip_for_missing_dependencies(self):
+        # S6: optional dependency or external tool absent = skip with a reason.
+        self._pinned("atta-jardinera-code", "skips with a clear reason when it is absent")
+
+    def test_jardinera_code_flags_duplicated_helpers(self):
+        # S7: shared helpers live in a common module; no elif chain duplicating a registry.
+        self._pinned("atta-jardinera-code", "private `_name` imported across modules")
+        self._pinned("atta-jardinera-code", "if/elif dispatch that duplicates a parser or registry")
+
+    def test_guia_requires_a_readme_criterion_per_user_facing_command(self):
+        # S9: the Guia adds the acceptance criterion; README in FILES: is covered by S3.
+        self._pinned("atta-guia", "appears in the README")
+
+    def test_cortadora_updates_readme_and_help_in_the_same_commit(self):
+        self._pinned("atta-cortadora", "README and help text in the same commit")
+
+    def test_review_checklist_stays_within_the_item_cap(self):
+        text = (TEMPLATES / "agents" / "atta-jardinera-code.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(re.findall(r"^\d+\. ", text.split("## Core checklist")[1]
+                                            .split("## Verdict")[0], re.M)), 12)
 
     def test_cortadora_rejects_touch_it_and_explain_why(self):
         out = self.check("atta-cortadora", "do not touch it:",

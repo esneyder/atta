@@ -42,6 +42,7 @@ whole folders; do not read the whole repo.
   exists on the base pass (a check red on `origin/develop` before your change, or one the
   `checks.md` lists under «Ya fallaban en la base»). Fix only the failures your change causes and
   report the others under `## Risks`.
+- A new or changed user-facing subcommand or option updates the README and help text in the same commit.
 - Never weaken, skip, delete or special-case a test to make it pass. Never hard-code expected
   outputs. Never add credentials or secrets.
 - No network installs or dependency changes unless the spec asks for them.
