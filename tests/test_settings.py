@@ -19,7 +19,7 @@ KEYS = ("integration_branch", "forbidden_branches", "branch_prefix", "max_rounds
         "labels.needs_human", "labels.needs_review", "labels.ratchet", "labels.bug", "protected_paths",
         "delivery.auto_merge_up_to", "scope.enforce", "scope.max_files",
         "scope.overlap",
-        "gate.baseline", "gate.bugfix_red", "journal_comment", "guard.deny_commands", "prices_usd_per_mtok", "routing", "risk_rules", "models",
+        "gate.baseline", "gate.bugfix_red", "gate.red_base", "journal_comment", "guard.deny_commands", "prices_usd_per_mtok", "routing", "risk_rules", "models",
         "profile")
 NOT_KEY = "La clave «foo» no existe; mira las claves con `atta settings`."
 FLAG = Setting("experimental.flag", "bool", False, "Bandera de prueba.")
@@ -162,6 +162,21 @@ class SetTest(SettingsBase):
                              value + "\n")
         self.ok("settings", "reset", "delivery.auto_merge_up_to")
         self.assertEqual(self.ok("settings", "get", "delivery.auto_merge_up_to"), "high\n")
+
+    def test_red_base_key_default_get_set_reset_and_invalid(self):
+        by = {s.key: s for s in settings_registry.SETTINGS}
+        self.assertEqual((by["gate.red_base"].default, by["gate.red_base"].choices),
+                         ("warn", ("off", "warn", "enforce")))
+        self.assertIn("gate.red_base", self.ok("settings"))
+        self.assertEqual(self.ok("settings", "get", "gate.red_base"), "warn\n")
+        self.ok("settings", "set", "gate.red_base", "enforce")
+        self.assertEqual(self.stored()["gate"]["red_base"], "enforce")
+        code, _, err = self.atta("settings", "set", "gate.red_base", "si")
+        self.assertEqual(code, 2)
+        self.assertIn("gate.red_base", err)
+        self.assertEqual(self.stored()["gate"]["red_base"], "enforce")
+        self.ok("settings", "reset", "gate.red_base")
+        self.assertEqual(self.ok("settings", "get", "gate.red_base"), "warn\n")
 
     def test_bugfix_red_keys_defaults_get_set_reset_and_invalid(self):
         by = {s.key: s for s in settings_registry.SETTINGS}
