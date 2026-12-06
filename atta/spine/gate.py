@@ -1217,6 +1217,12 @@ def _missing_command(check: dict, main_checkout: Path, worktree: Path | None) ->
             "Instálalo o corrige atta/checks.json en el checkout principal.")
 
 
+def _red_unit(check: dict) -> list[dict]:
+    """The `red` command of `check` shaped like a check for the PATH preflight, or []."""
+    red = check.get("red")
+    return [{"name": f"{check['name']} (red)", "run": red["run"], "shell": red["shell"]}] if red else []
+
+
 def _preflight(main_checkout: Path, config: dict,
                worktree: Path | None = None) -> tuple[list[str], dict | None]:
     """(config problems found before running anything, loaded checks.json or None).
@@ -1238,14 +1244,16 @@ def _preflight(main_checkout: Path, config: dict,
         return problems, None
     if not spec["checks"]:
         problems.append(f"atta/checks.json no tiene checks. {PLACEHOLDER_HINT}")
+    # P1: a `red` command is judged like a check (its shell and first command on the PATH)
+    units = [u for c in spec["checks"] for u in (c, *_red_unit(c))]
     missing = []
-    for check in spec["checks"]:
+    for check in units:
         if check["shell"] not in missing and not _find_shell(check["shell"]):
             missing.append(check["shell"])
             problems.append(f"No se encontró el shell «{check['shell']}» en el PATH de este "
                             f"equipo (check «{check['name']}»).")
     seen = set()
-    for check in spec["checks"]:
+    for check in units:
         if check["shell"] in missing:
             continue  # without its shell the command cannot be judged
         problem = _missing_command(check, main_checkout, worktree)

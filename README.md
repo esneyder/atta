@@ -2568,7 +2568,14 @@ corre los tests que el job agrega o cambia sobre la base y exige que **al menos 
   2. si ninguno lo tiene, corre **todos** los checks y exige que falle uno que estaba **en verde** en
      la base cacheada (`gate.baseline`, `atta baseline`). Un check que ya estaba en rojo en la base
      (por ejemplo un lint) o que no se puede lanzar no cuenta como «rojo»; sin base cacheada cuentan
-     todos.
+     todos (también un lint que falla en la base). Si todos los checks ya estaban en rojo en la
+     base (el job que la repara) no hay con qué juzgar: el resultado es `skipped` (no se cachea y no
+     deja evento). El fallback corre también los checks `when: risk>=medium`, sea cual sea el riesgo
+     del job.
+  Un `red` que se pasa del tiempo cuenta como rojo. Un comando `red` que no está en el PATH es un
+  fallo de configuración (`KIND: config`, needs-human, sin ronda) con el mismo mensaje que un check
+  («No se encontró el comando «x» en el PATH de este equipo (check «tests (red)»)…») y
+  `atta doctor` lo avisa como a los checks.
 - **El comando `red` recibe los archivos por entorno, nunca en la línea de comandos** (el límite de
   `cmd.exe` en Windows): `ATTA_TEST_FILES` (rutas relativas a la raíz con `/`, ordenadas y separadas
   por saltos de línea) y `ATTA_TEST_FILES_LIST` (ruta de un archivo UTF-8, una ruta por línea, fuera

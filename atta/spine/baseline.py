@@ -324,8 +324,11 @@ def _run_red(spec: dict, wt: Path, env: dict, failing: list[str]) -> str:
     fails with the tests laid over it); SKIPPED when nothing could run; else GREEN_ON_BASE. A
     check that cannot launch (a config failure) is neither."""
     reds = [c["red"] for c in spec["checks"] if c.get("red")]
+    eligible = reds or [c for c in spec["checks"] if c["name"] not in failing]
+    if not eligible:  # every check is red on the base: nothing can tell (a job repairing it)
+        return "skipped"
     unrun = False
-    for cmd in reds or [c for c in spec["checks"] if c["name"] not in failing]:
+    for cmd in eligible:
         try:
             run = gate._run_check(cmd, wt, env if reds else None)
         except gate.GateError:

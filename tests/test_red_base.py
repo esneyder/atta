@@ -200,6 +200,15 @@ class RedBaseFallbackTests(RedBaseCase, unittest.TestCase):
         self.assertEqual(self.gate().red_base, "red")
 
 
+    def test_no_check_green_on_the_base_is_skipped_not_green(self):
+        self.set_checks([check("tests", NEEDS_FIX)])
+        self.add_test(fix=True)
+        self.seed_base({"tests": "fail"}, ["tests"])
+        res = self.gate()
+        self.assertEqual((res.passed, res.red_base), (True, "skipped"))
+        self.assertFalse((self.round.parent.parent / ".red-base").exists())
+
+
 class RedCommandTests(RedBaseCase, unittest.TestCase):
     def red_check(self, code, shell=SHELL, **extra):
         return {**check("tests", OK), "red": {"run": py(code), "shell": shell, **extra}}
@@ -220,6 +229,35 @@ class RedCommandTests(RedBaseCase, unittest.TestCase):
         self.assertEqual((self.tmp / "seen.txt").read_text(), "tests/test_a.py\ntests/test_b.py")
         self.assertEqual((self.tmp / "seen-list.txt").read_text(),
                          "tests/test_a.py\ntests/test_b.py\n")
+
+    def test_paths_with_spaces_reach_the_red_command_whole(self):
+        out = (self.tmp / "seen.txt").as_posix()
+        self.set_checks([self.red_check(
+            f"import os,sys; open('{out}','w',encoding='utf-8').write("
+            "open(os.environ['ATTA_TEST_FILES_LIST'],encoding='utf-8').read()); sys.exit(1)")])
+        self.add_test("tests/con espacio/test_ñ a.py")
+        self.assertEqual(self.gate().red_base, "red")
+        self.assertEqual((self.tmp / "seen.txt").read_text(encoding="utf-8"),
+                         "tests/con espacio/test_ñ a.py\n")
+
+    def test_a_red_timeout_leaves_no_worktree(self):
+        self.set_checks([self.red_check("import time; time.sleep(30)", timeout_s=1)])
+        self.add_test()
+        before = self.worktrees()
+        self.assertEqual(self.gate().red_base, "red")
+        self.assertEqual(self.worktrees(), before)
+
+    def test_a_red_command_missing_from_the_path_is_a_config_failure(self):
+        self.set_checks([{**check("tests", OK),
+                          "red": {"run": "atta-no-such-red-cmd tests", "shell": SHELL}}])
+        self.add_test()
+        res = self.gate()
+        self.assertEqual((res.passed, res.kind), (False, "config"))
+        msg = ("No se encontró el comando «atta-no-such-red-cmd» en el PATH de este equipo "
+               "(check «tests (red)»). Instálalo o corrige atta/checks.json en el checkout "
+               "principal.")
+        self.assertIn(msg, self.report())
+        self.assertEqual(gate.config_problems(self.main, self.cfg), [msg])
 
     def test_a_zero_exit_of_the_red_command_is_green_on_the_base(self):
         self.set_checks([self.red_check("import sys; sys.exit(0)")])

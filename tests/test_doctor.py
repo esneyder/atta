@@ -316,6 +316,17 @@ class FiltroConfigTest(DoctorBase):
         self.assertIn("⚠ No se encontró el comando «ruff» en el PATH de este equipo "
                       "(check «lint»): el Filtro no va a correr (needs-human)", out)
 
+    def test_missing_red_command_is_reported_like_a_check(self):
+        data = json.loads((self.root / "atta" / "checks.json").read_text(encoding="utf-8"))
+        data["checks"][0]["red"] = {"run": "atta-no-such-red tests", "shell": data["checks"][0]
+                                    .get("shell", "bash")}
+        self.write_checks(data)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertIn("⚠ No se encontró el comando «atta-no-such-red» en el PATH de este equipo "
+                      f"(check «{data['checks'][0]['name']} (red)»): el Filtro no va a correr "
+                      "(needs-human)", out)
+
     def test_not_a_git_repo_skips_the_uncommitted_check(self):
         def writable(func, path, _exc):  # git objects are read-only: Windows refuses to unlink
             os.chmod(path, stat.S_IWRITE)
