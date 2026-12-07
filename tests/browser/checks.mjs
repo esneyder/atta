@@ -74,6 +74,43 @@ async function run() {
   check('mesa is the default view', a.mesa === 'true' && a.camino === 'false' && a.groups.length === 3 && /^Te necesitan/.test(a.groups[0]), a);
   check('conductor stopped banner without null', !a.hidden && a.banner.includes('atta work') && !/null/.test(a.banner) && /detenido/.test(a.chip), a);
 
+  // 1b. «Persona» (D3): filter built like the project one, remembered, applied to every view, the
+  // rail, the counter and the stats; @login on cards and detail; «responde en el issue».
+  const api = async () => (await (await fetch(`${URL0}api/jobs`)).json()).jobs;
+  const jobsApi = await api();
+  const ana = jobsApi.filter((j) => j.author === 'ana');
+  const needs = (j) => ['needs-human', 'needs-info', 'awaiting-merge'].includes(j.stage);
+  a = await c.ev(`const bar=document.getElementById('authors'); return {hidden:bar.hidden, btns:[...bar.querySelectorAll('button')].map(b=>b.textContent.trim()), pressed:[...bar.querySelectorAll('button')].filter(b=>b.getAttribute('aria-pressed')==='true').map(b=>b.textContent.trim()), label:bar.getAttribute('aria-label'), chip:(document.querySelector('.row[data-id="${ID.human}"] .chip.who')||{}).textContent, inj:document.querySelectorAll('.chip.who b, .chip.who img, .row img, .row b').length, pwn:window.__pwn}`);
+  check('author filter lists Todas and each author (case-insensitive order), only Todas pressed',
+    a && !a.hidden && a.btns.join('|') === 'Todas|@<img src=x onerror=window.__pwn=9>|@ana|@Zoe' && a.pressed.join() === 'Todas' && a.label === 'Filtrar por persona', a);
+  check('author on the card as text, hostile login never becomes markup', a && a.chip === '@ana' && a.inj === 0 && a.pwn === undefined, a);
+  await c.click('#authors [data-author="ana"]');
+  a = await c.until(`const ids=[...document.querySelectorAll('.row')].map(r=>r.dataset.id); return ids.length?{ids, stored:localStorage.getItem('atta-author-v1'), active:document.getElementById('s-active').textContent, human:document.getElementById('s-human').textContent, closed:document.getElementById('s-closed').textContent, pressed:[...document.querySelectorAll('#authors button')].filter(b=>b.getAttribute('aria-pressed')==='true').map(b=>b.dataset.author)}:null`);
+  const wantIds = ana.map((j) => j.id).sort().join();
+  const wantNeeds = ana.filter(needs).length;
+  check('author filter shows only that person\'s jobs and is remembered', a && a.ids.slice().sort().join() === wantIds && a.stored === 'ana' && a.pressed.join() === 'ana', { a, wantIds });
+  check('author filter drives the counter and the stats',
+    a && a.human === `+ ${wantNeeds} te necesitan` && a.active === String(ana.length - wantNeeds) && a.closed === 'sin cerrados', { a, wantNeeds });
+  await c.goto('.row');
+  a = await c.ev(`return {ids:[...document.querySelectorAll('.row')].map(r=>r.dataset.id).sort().join(), pressed:[...document.querySelectorAll('#authors button')].filter(b=>b.getAttribute('aria-pressed')==='true').map(b=>b.dataset.author).join()}`);
+  check('author filter survives a reload', a && a.ids === wantIds && a.pressed === 'ana', { a, wantIds });
+  await c.click('#view-camino');
+  a = await c.until(`const cards=[...document.querySelectorAll('.card')]; return cards.length?{ids:cards.map(k=>k.dataset.id).sort().join(), mini:document.querySelectorAll('#rail-list li:not(.empty-l)').length, railN:(document.querySelector('#rail-h .chip')||{}).textContent}:null`);
+  check('author filter also filters Camino and its «te necesitan» rail',
+    a && a.ids === wantIds && a.mini === wantNeeds && a.railN === String(wantNeeds), { a, wantIds, wantNeeds });
+  await c.click('#view-mesa');
+  await c.click('#authors [data-author=""]');
+  a = await c.until(`return document.querySelectorAll('.row').length>${ana.length}?{n:document.querySelectorAll('.row').length,stored:localStorage.getItem('atta-author-v1')}:null`);
+  check('Todas shows every job again', a && a.n > ana.length && a.stored === '', a);
+  await c.click(sel(ID.human));
+  a = await c.until(`const n=document.getElementById('who-note'); return n?{t:n.textContent, href:(n.querySelector('a')||{}).href, reply:!!document.getElementById('reply-text'), meta:(document.querySelector('.d-head .chip.who')||{}).textContent}:null`);
+  check('needs-human detail: «@login responde en el issue» links to the issue and keeps the operator reply box',
+    a && a.t === '@ana responde en el issue' && a.href === `https://github.com/colonia/tienda/issues/36` && a.reply && a.meta === '@ana', a);
+  await c.click(sel(ID.info));
+  a = await c.until(`const n=document.getElementById('who-note'); return n&&n.textContent.startsWith('@Zoe')?{t:n.textContent, reply:!!document.getElementById('reply-text')}:null`);
+  check('needs-info detail also points to the issue', a && a.t === '@Zoe responde en el issue' && a.reply, a);
+  await fresh(1440, 900);
+
   // 2. Selection is shared across views; view choice persists.
   await c.click(sel(ID.human)); await c.until(`return document.getElementById('d-title').textContent==='Cifrar tokens de sesión'`);
   await c.click('#view-camino');
@@ -259,6 +296,14 @@ async function runMachine() {
   await c.click('#projects [data-project="alfa"]');
   a = await c.until(`const r=document.querySelector('.row[data-id="alfa/${MERGED}"]'); return r?r.textContent:null`);
   check('machine: another project keeps its own branch', /mergeado a develop/.test(a || ''), a);
+
+  // «Persona» composes with the project filter (D3).
+  await c.click('#projects [data-project="beta"]');
+  await c.click('#authors [data-author="ana"]');
+  a = await c.until(`const r=[...document.querySelectorAll('.row')]; return r.length?{ids:r.map(x=>x.dataset.id).sort(), n:r.length, chips:[...document.querySelectorAll('.row .chip.proj')].map(x=>x.textContent)}:null`);
+  check('machine: author and project filters compose', a && a.ids.join() === `beta/${ID.human},beta/${ID.human2}` && a.chips.every((x) => x === 'beta'), a);
+  await c.click('#authors [data-author=""]');
+  await c.click('#projects [data-project=""]');
 
   // A project named «all» is isolated by its own button, never confused with Todos.
   await c.click('#projects [data-project="all"]');

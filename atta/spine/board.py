@@ -781,6 +781,7 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
         "pr": _int(raw.get("pr")),
         "pr_url": _pr_url(raw.get("pr_url")),
         "issue_url": _pr_url(raw.get("issue_url")),
+        "author": _str(raw.get("author")) or None,
         "branch": _str(raw.get("branch")),
         "stage": stage,
         "stage_since": _str(raw.get("stage_since")),
@@ -813,6 +814,8 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
         "models": models,
         "warnings": warnings,
     }
+    if job["author"] and raw.get("author_is_bot") is True:
+        job["author_is_bot"] = True
     if stage == "needs-human":
         branch = (cfg or {}).get("integration_branch")
         job["human"] = build_human(jid, job_dir, raw, events,

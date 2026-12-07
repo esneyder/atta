@@ -729,7 +729,7 @@ class StalledBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
         j = self.by_id()[IN_REVIEW]
         self.assertNotIn("stall", j)
         self.assertEqual(list(j), [
-            "id", "issue", "title", "pr", "pr_url", "issue_url", "branch", "stage", "stage_since",
+            "id", "issue", "title", "pr", "pr_url", "issue_url", "author", "branch", "stage", "stage_since",
             "from_stage", "started", "ended", "column", "state", "risk", "surfaces", "intake_decision", "decision",
             "human_reason", "human", "gate_failure", "counters", "escalated_from", "human_round", "round", "rounds", "latest", "durations", "blocked",
             "elapsed_s", "cost_usd", "tier", "models", "warnings"])

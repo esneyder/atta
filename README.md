@@ -2833,6 +2833,14 @@ de más:
   Sin `project` o con uno desconocido, `404`.
 - `atta-board --project X` (o sin opciones) sirve un solo proyecto, sin cambios; no acepta `?project=`.
 
+**Filtro por persona.** Cada tarjeta del hormiguero muestra `@login`, el autor del issue. Con dos o
+más autores aparece el filtro «Persona» («Todas» más cada autor, ordenados sin distinguir
+mayúsculas), recordado en el navegador. El filtro afecta a la lista, al camino, al panel y contador
+«te necesitan» y a las cifras. Es un filtro de solo lectura, no un permiso: el tablero no identifica
+a quien lo mira. En un job que espera una respuesta el panel dice «@login responde en el issue» con
+el enlace; cada persona responde con su cuenta de GitHub, y el cuadro «Responder» del tablero sigue
+siendo del operador. Funciona igual con un solo proyecto y con `--machine`.
+
 - **Dos vistas** que se alternan con «Mesa | Camino» en la cabecera (se recuerda la elegida; por
   defecto, Mesa) y comparten los mismos datos, el job seleccionado, el detalle, el cuadro
   «Responder» y el lector:
