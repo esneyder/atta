@@ -728,10 +728,16 @@ socio de ese otro, esté empezado o no: el que es esperado avanza y el otro sigu
   respuesta del autor si quien opera Atta, el usuario de `gh`, es quien abrió el issue).
 - **`needs-human`** (la Cortadora se bloqueó o terminó dos veces sin escribir `build.md`, se acabaron las rondas, una revisión salió inválida, la
   Reina escaló o el merge falló): puedes responder de tres maneras.
-  1. **Un comentario en el issue o en el PR del job**, con la cuenta de `gh` que opera Atta
-     (`gh api user`). Cuenta solo un comentario de esa cuenta escrito **después** de la escalada y que
-     no sea de Atta (los de Atta llevan el marcador `<!-- atta -->`); los de cualquier otra persona se
-     ignoran, aunque el texto diga quién es. `atta queue` (y por tanto `atta work` y `/atta run`) lo
+  1. **Un comentario en el issue o en el PR del job**, del operador (la cuenta de `gh` que opera
+     Atta, `gh api user`) o de la persona que pidió el ticket, si tiene permiso de escritura en el
+     repositorio (`admin`, `maintain` o `write`; Atta lo consulta con
+     `gh api repos/{owner}/{repo}/collaborators/<login>/permission` y lo recuerda durante la
+     corrida). Cuenta solo un comentario de esas cuentas escrito **después** de la escalada y que
+     no sea de Atta (los de Atta llevan el marcador `<!-- atta -->`); los de cualquier otra persona
+     se ignoran, aunque el texto diga quién es, y los de un autor bot o sin permiso de escritura
+     también. Los logins se comparan sin distinguir mayúsculas. Si la consulta del permiso falla,
+     solo cuenta el operador y Atta avisa por stderr. El evento de la respuesta guarda quién la dio
+     (`answered_by`). `atta queue` (y por tanto `atta work` y `/atta run`) lo
      detecta y lo trata como `atta feedback`; también `atta refresh <job>` a mano. Cada comentario se
      aplica una sola vez (los ids quedan en `atta/jobs/<job>/human-comments.json`); si hay varios,
      se aplica el más antiguo. Si Atta no puede saber quién la opera (`gh api user` falla), no hace
@@ -1209,7 +1215,7 @@ líneas) o con `--from-file`; debe ser UTF-8 y no estar vacío. Solo vale en `ne
 `needs-info` se responde en el issue (y `atta refresh`) y `awaiting-merge` se revisa y mergea en el
 PR; ambos salen con `2`, igual que un job inexistente, un id inválido o un texto vacío, sin cambiar
 nada. Si el avance falla, el archivo recién creado se borra. También puedes responder con un
-comentario del operador en el issue o el PR (sección 5.3), que `atta queue` y `atta refresh` aplican
+comentario del operador, o de quien pidió el ticket si tiene permiso de escritura, en el issue o el PR (sección 5.3), que `atta queue` y `atta refresh` aplican
 con este mismo camino. Una línea `PREVENTION: <regla>` en tu respuesta queda como lección (ver
 `memory harvest`). Como `work`, solo lo corre una persona:
 el guard lo deniega dentro de un subagente.
@@ -3270,7 +3276,8 @@ detecta que cambió desde la falla y vuelve a correr el Filtro solo, sin gastar 
 
 ### Comenté en el issue o en el PR de un job en `needs-human` y no pasó nada
 
-Solo cuenta un comentario de la cuenta de `gh` que opera Atta (`gh api user --jq .login`), escrito
+Solo cuenta un comentario del operador (la cuenta de `gh` que opera Atta, `gh api user --jq .login`)
+o de la persona que pidió el ticket, si tiene permiso de escritura en el repo, escrito
 después de que el job entrara en `needs-human`, que no lleve el marcador `<!-- atta -->` y que
 esté en el issue o en el PR del job. Revisa que `gh auth status` muestre esa cuenta (si Atta no
 puede saberla, no aplica nada) y que no lo hayas escrito antes de la escalada. Corre `atta queue` o

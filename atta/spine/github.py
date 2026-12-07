@@ -101,6 +101,37 @@ def operator(*, cwd=None) -> str:
     return login
 
 
+_PERMISSIONS: dict[tuple, str] = {}
+WRITE_PERMISSIONS = frozenset({"admin", "maintain", "write"})
+
+
+def clear_permission_cache() -> None:
+    _PERMISSIONS.clear()
+
+
+def permission(login: str, *, cwd=None) -> str:
+    """The login's permission on this repo (admin, maintain, write, triage, read or none), cached
+    per login for the process. GitHub logins are case-insensitive. GhError if the lookup fails
+    (a failure is never cached)."""
+    key = (tuple(command()), None if cwd is None else str(cwd), login.casefold())
+    if key not in _PERMISSIONS:
+        out = run(["api", f"repos/{{owner}}/{{repo}}/collaborators/{login}/permission",
+                   "--jq", ".permission"], cwd=cwd).strip().lower()
+        if not out:
+            raise GhError(f"gh api no devolvió el permiso de @{login}.")
+        _PERMISSIONS[key] = out
+    return _PERMISSIONS[key]
+
+
+def can_write(login: str, *, cwd=None) -> bool:
+    """True when the login may write to the repo (admin, maintain or write)."""
+    return permission(login, cwd=cwd) in WRITE_PERMISSIONS
+
+
+def same_login(a: str | None, b: str | None) -> bool:
+    return bool(a) and bool(b) and a.casefold() == b.casefold()
+
+
 def list_issues(label: str, limit: int = 100) -> list[dict]:
     rows = run_json(["issue", "list", "--label", label, "--state", "open", "--json",
                      QUEUE_FIELDS, "--limit", str(limit)])
@@ -167,14 +198,14 @@ def filter_comments(comments, issue_author: str | None, operator_login: str | No
 
     Only the operator's comments carrying MARKER are «Atta»; anyone else can type the marker.
     """
-    allowed = {a for a in (issue_author, operator_login) if a}
+    allowed = {a.casefold() for a in (issue_author, operator_login) if a}
     kept = []
     for c in comments or ():
         login = login_of(c.get("author")) if isinstance(c, dict) else None
-        if login not in allowed:
+        if not login or login.casefold() not in allowed:
             continue
         body = c.get("body") or ""
-        is_atta = bool(operator_login) and login == operator_login and MARKER in body
+        is_atta = same_login(login, operator_login) and MARKER in body
         kept.append({"author": ATTA_AUTHOR if is_atta else login, "body": body})
     return kept
 

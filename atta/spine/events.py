@@ -53,7 +53,7 @@ def make_event(job: str, from_stage: str, to_stage: str, duration_s: float,
                tier: str | None = None, tokens_in: int | None = None,
                tokens_out: int | None = None, cost_usd: float | None = None,
                agent: str | None = None, models: list[dict] | None = None,
-               blocked_s: float | None = None) -> dict:
+               blocked_s: float | None = None, answered_by: str | None = None) -> dict:
     event = {
         "ts": to_iso(now or utcnow()),
         "job": job,
@@ -63,6 +63,8 @@ def make_event(job: str, from_stage: str, to_stage: str, duration_s: float,
     }
     if blocked_s is not None:
         event["blocked_s"] = blocked_s
+    if answered_by:
+        event["answered_by"] = answered_by
     for key, value in (("model", model), ("tier", tier), ("agent", agent), ("models", models),
                        ("tokens_in", tokens_in), ("tokens_out", tokens_out)):
         if value is not None:

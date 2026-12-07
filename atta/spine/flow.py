@@ -697,7 +697,8 @@ def _apply_operator_answers(jobs: JobStore, job_list: list[dict], issue_data=Non
             found = [("issue", job["issue"], c) for c in data.get("comments") or ()]
             if job.get("pr"):
                 found += [("PR", job["pr"], c) for c in github.pr_comments(job["pr"])]
-            pick = feedback.operator_answer(jobs.job_dir(jid), login, [c for _, _, c in found])
+            pick = feedback.operator_answer(jobs.job_dir(jid), login, [c for _, _, c in found],
+                                            job)
             if pick is None:
                 continue
             where = next((k, n) for k, n, c in found if c is pick)

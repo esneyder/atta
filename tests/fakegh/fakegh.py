@@ -116,6 +116,12 @@ def main(argv):
         state["comments"].append({"on": argv[0], "number": argv[2], "body": stdin})
         cid = len(state["comments"])  # the id of a comment is its position (1-based)
         sys.stdout.write(f"https://github.com/o/r/issues/{argv[2]}#issuecomment-{cid}\n")
+    elif argv[0] == "api" and len(argv) > 1 and "/collaborators/" in argv[1] \
+            and argv[1].endswith("/permission"):
+        # `gh api repos/{owner}/{repo}/collaborators/<login>/permission --jq .permission`
+        login = argv[1].split("/collaborators/")[1].split("/")[0]
+        perms = {k.casefold(): v for k, v in state.get("permissions", {}).items()}
+        sys.stdout.write(perms.get(login.casefold(), "read") + "\n")
     elif argv[0] == "api" and len(argv) > 1 and "/issues/comments/" in argv[1]:
         # `gh api repos/{owner}/{repo}/issues/comments/<id> --method PATCH --input -` (body JSON)
         cid = int(argv[1].rsplit("/", 1)[1])

@@ -313,7 +313,10 @@ def _render(job_dir: Path, root, findings_cap: int, files_cap: int, size: int) -
                 escalation.append(_cut(f"Por qué: {why}", size))
         answer = _one_line(_latest_feedback(job_dir))
         if answer:
-            escalation.append(_cut(f"Respuesta: {answer}", size))
+            who = next((e.get("answered_by") for e in reversed(events)
+                        if e.get("from") == "needs-human" and e.get("answered_by")), None)
+            by = f" de @{_field(who, 40)}" if who else ""
+            escalation.append(_cut(f"Respuesta{by}: {answer}", size))
 
     sections = [
         ("Issue", [f"> {_cut(body, size)}"] if body else [EMPTY]),
