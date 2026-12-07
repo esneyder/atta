@@ -257,7 +257,7 @@ class OtherFactoryTest(DoctorBase):
         from atta.spine import factory
         self.set_issues([self.issue(3, self.foreign())])
         code, out = self.run_doctor()
-        self.assertIn(factory.RECOVERY, out)
+        self.assertIn(factory.recovery(project.jobs_dir(self.root), self.root), out)
 
     def test_marker_from_a_commenter_without_write_is_not_a_warning(self):
         issue = self.issue(3, self.foreign())
@@ -284,6 +284,36 @@ class OtherFactoryTest(DoctorBase):
         self.set_issues([issue])
         code, out = self.run_doctor()
         self.assertIn(f"otra fábrica ({self.OTHER}) comenta en #3", out)
+
+    def test_reader_and_misplaced_markers_do_not_warn_and_one_list_call(self):
+        a = self.issue(4); a["comments"] = [{"author": {"login": "lector"}, "body": self.foreign()}]
+        b = self.issue(6, "x " + self.foreign())
+        self.set_issues([a, b])
+        code, out = self.run_doctor()
+        self.assertIn("✓ ninguna otra fábrica comenta en los issues de la cola", out.splitlines())
+        self.assertEqual(sum(c[:2] == ["issue", "list"] for c in self.gh_calls()), 1)
+        self.assertFalse((project.jobs_dir(self.root) / ".factory").exists())
+
+    def test_99_rows_have_no_limit_note(self):
+        self.set_issues([self.issue(n, "hola") for n in range(1, 100)])
+        code, out = self.run_doctor()
+        self.assertNotIn("revisé los primeros", out)
+
+    def test_the_unverified_note_only_goes_on_the_ids_that_came_from_an_unverified_comment(self):
+        second = "e123456789ab"
+        a = self.issue(3, self.foreign())
+        a["comments"][0]["author"]["login"] = "colab"
+        b = self.issue(5, f"<!-- atta factory={second} -->\nhola")  # the operator: no lookup
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        state["fail"] = {"api repos/{owner}/{repo}/collaborators/colab/permission": "HTTP 502"}
+        self.set_gh(state)
+        self.set_issues([a, b])
+        code, out = self.run_doctor()
+        lines = out.splitlines()
+        first = next(l for l in lines if f"otra fábrica ({self.OTHER})" in l)
+        other = next(l for l in lines if f"otra fábrica ({second})" in l)
+        self.assertIn("No pude verificar los permisos", first)
+        self.assertNotIn("No pude verificar", other)
 
     def test_a_full_page_says_only_the_first_100_were_checked(self):
         self.set_issues([self.issue(n, "hola") for n in range(1, 101)])

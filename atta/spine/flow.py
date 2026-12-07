@@ -868,14 +868,18 @@ def _start_prepare(args, cfg, jobs: JobStore, job_list: list[dict]) -> dict:
     if str(data.get("state", "OPEN")).upper() != "OPEN":
         raise FlowError(f"El issue #{number} está cerrado.")
     unverified: list[str] = []
-    other = factory.foreign(data.get("comments"), factory.read_id(jobs.root),
+    try:
+        own_id = factory.existing_id(jobs.root, args.root)  # an unreadable .factory is an error, not «no id»
+    except RuntimeError as exc:
+        raise FlowError(str(exc)) from exc
+    other = factory.foreign(data.get("comments"), own_id,
                             operator=github.operator_cached(), check_write=True,
                             unverified=unverified)
     if other:  # D6 (S7): detected after the other factory's first comment; nothing is written
         why = (f" No pude verificar los permisos de @{unverified[0]}: cuento su marca."
                if unverified else "")
         raise FlowError(f"#{number}: lo tomó otra fábrica ({other}); en un repositorio corre "
-                        f"una sola fábrica.{why} {factory.RECOVERY}")
+                        f"una sola fábrica.{why} {factory.recovery(jobs.root, args.root)}")
     labels = github.labels_of(data)
     queue_label = cfg["labels"]["queue"]
     if queue_label not in labels:
@@ -913,7 +917,8 @@ def _start_prepare(args, cfg, jobs: JobStore, job_list: list[dict]) -> dict:
                                 "no lo arranco.")
             raise FlowError(f"#{number}: {verdict['reason']}")
     comments = github.drop_journal(github.filter_comments(
-        data.get("comments"), github.login_of(data.get("author")), github.operator()))
+        data.get("comments"), github.login_of(data.get("author")),
+        github.operator_cached() or github.operator()))
     title = data.get("title") or ""
     # H3: the base is checked before a NEW job exists (nothing is stored when `enforce` refuses).
     base = _check_base(args, cfg, jobs)
@@ -1118,7 +1123,8 @@ def cmd_refresh(args, cfg, jobs: JobStore) -> int:
     _backfill_author(jobs, [job], [{**data, "number": number}])
     job = jobs.load(jid)  # the author may have just been filled in: the answer path needs it
     comments = github.drop_journal(github.filter_comments(
-        data.get("comments"), github.login_of(data.get("author")), github.operator()))
+        data.get("comments"), github.login_of(data.get("author")),
+        github.operator_cached() or github.operator()))
     text = issue.render(number, data.get("title") or job.get("title") or "", data.get("body"),
                         comments, allowed_authors={c["author"] for c in comments})
     job_dir = jobs.job_dir(jid)

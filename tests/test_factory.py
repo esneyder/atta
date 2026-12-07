@@ -64,6 +64,51 @@ class FactoryIdTests(TempDirMixin, unittest.TestCase):
             self.assertEqual(factory.read_id(jobs), found)
             self.assertEqual([p.name for p in jobs.iterdir()], [".factory"], damaged)
 
+    def test_fallback_replaces_a_damaged_file(self):
+        jobs = self.tmp / "jobs"; jobs.mkdir(); (jobs / ".factory").write_text("", encoding="utf-8")
+        with mock.patch("os.link", side_effect=OSError(1, "no links")):
+            self.assertRegex(factory.get_id(jobs), r"\A[0-9a-f]{12}\Z")
+        self.assertEqual([p.name for p in jobs.iterdir()], [".factory"])
+
+    def test_concurrent_callers_on_a_damaged_file_all_return_the_persisted_id(self):
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1]); "
+                "from atta.spine import factory; "
+                "time.sleep(max(0, float(sys.argv[3]) - time.time())); "
+                "print(factory.get_id(sys.argv[2]))")
+        for n in range(12):
+            jobs = self.tmp / f"jobs{n}"
+            jobs.mkdir()
+            (jobs / ".factory").write_text("" if n % 2 else "basura", encoding="utf-8")
+            at = time.time() + 0.6
+            procs = [subprocess.Popen([sys.executable, "-c", code, str(ROOT), str(jobs), str(at)],
+                                      stdout=subprocess.PIPE, text=True) for _ in range(8)]
+            ids = {p.communicate()[0].strip() for p in procs}
+            persisted = (jobs / ".factory").read_text(encoding="utf-8").strip()
+            self.assertEqual(ids, {persisted}, (n, ids))
+            self.assertEqual([p.name for p in jobs.iterdir()], [".factory"])
+
+    def test_recovery_names_the_real_path_relative_to_the_project_when_inside(self):
+        text = factory.recovery(self.tmp / "proj" / "atta" / "jobs", self.tmp / "proj")
+        self.assertIn("atta/jobs/.factory", text)
+        text = factory.recovery(self.tmp / "proj" / "otra" / "cola", self.tmp / "proj")
+        self.assertIn("otra/cola/.factory", text)
+        self.assertNotIn("atta/jobs", text)
+
+    def test_recovery_outside_the_project_names_the_absolute_path(self):
+        text = factory.recovery(self.tmp / "fuera", self.tmp / "proj")
+        self.assertIn(str(self.tmp / "fuera" / ".factory"), text)
+
+    def test_existing_id_raises_for_an_unreadable_file_and_none_for_missing_or_damaged(self):
+        jobs = self.tmp / "jobs"
+        self.assertIsNone(factory.existing_id(jobs))
+        jobs.mkdir()
+        (jobs / ".factory").write_text("basura", encoding="utf-8")
+        self.assertIsNone(factory.existing_id(jobs))
+        (jobs / ".factory").unlink()
+        (jobs / ".factory").mkdir()
+        with self.assertRaises(RuntimeError):
+            factory.existing_id(jobs)
+
     def test_without_hard_links_the_id_is_created_and_stable(self):
         jobs = self.tmp / "jobs"
         with mock.patch("os.link", side_effect=OSError(1, "no links")):
@@ -121,6 +166,24 @@ class MarkerTests(unittest.TestCase):
             self.assertFalse(github.is_atta(body), body)
             self.assertIsNone(github.factory_of(body), body)
         self.assertEqual(github.factory_of(f"<!-- atta factory={'a' * 12} -->"), "a" * 12)
+
+    def test_signed_position_table(self):
+        m = f"<!-- atta factory={OTHER} -->"
+        for body in (m, m + "\r\nx", "@ana " + m, "@Ana-B_c " + m, "@" + "a" * 39 + " " + m):
+            self.assertEqual(github.signed_factory_of(body), OTHER, body)
+        for body in ("@a @b " + m, "@ana  " + m, "@ana\n" + m, "@ana\t" + m, " " + m, "\n" + m,
+                     "\r\n" + m, "\ufeff" + m, "\u200b" + m, "> " + m, "```\n" + m + "\n```",
+                     "hola " + m, "@" + "a" * 40 + " " + m, "@org/team " + m,
+                     "<!-- atta --> " + m, "<!-- atta factory=abcdef -->",
+                     "<!-- atta factory=" + "a" * 13 + " -->", None):
+            self.assertIsNone(github.signed_factory_of(body), body)
+
+    def test_signed_regex_is_linear(self):
+        import time
+        start = time.perf_counter()
+        for p in ("@a " * 700000, "@" + "a" * 2_000_000, "<!-- atta factory=" * 200000):
+            github.signed_factory_of(p); github.is_atta(p)
+        self.assertLess(time.perf_counter() - start, 1)
 
     def test_marker_regex_is_linear(self):
         body = "<!-- atta factory=" * 200000
@@ -195,7 +258,10 @@ class StartRefusalTests(FlowBase):
 
     def refusal(self):
         return (f"#12: lo tomó otra fábrica ({OTHER}); en un repositorio corre una sola fábrica. "
-                f"{factory.RECOVERY}\n")
+                f"{self.recovery()}\n")
+
+    def recovery(self):
+        return factory.recovery(self.jobs_dir, self.root)
 
     def set_permissions(self, **perms):
         st = self.state()
@@ -218,8 +284,9 @@ class StartRefusalTests(FlowBase):
         self.assert_refused()
 
     def test_the_recovery_hint_names_the_file_to_restore(self):
-        self.assertIn("Si ese id era de esta fábrica (perdiste atta/jobs/.factory), escríbelo en "
-                      "atta/jobs/.factory y vuelve a intentar.", self.refusal())
+        path = str(self.jobs_dir / ".factory")  # the test jobs dir is outside the project root
+        self.assertIn(f"Si ese id era de esta fábrica (perdiste {path}), escríbelo en {path} y "
+                      "vuelve a intentar.", self.refusal())
 
     def test_foreign_marker_from_a_third_party_without_write_does_not_block(self):
         self.set_permissions(extrano="read")
@@ -252,7 +319,7 @@ class StartRefusalTests(FlowBase):
             code, out, err = self.run_cmd("start", "12")
         self.assertEqual((code, out), (2, ""))
         self.assertIn("No pude verificar los permisos de @extrano: cuento su marca.", err)
-        self.assertTrue(err.endswith(factory.RECOVERY + "\n"), err)
+        self.assertTrue(err.endswith(self.recovery() + "\n"), err)
 
     def test_refusal_reads_the_issue_once_and_comes_before_the_queue_label_check(self):
         st = self.state()
@@ -272,7 +339,7 @@ class StartRefusalTests(FlowBase):
         code, out, err = self.run_cmd("reopen", "12")
         self.assertEqual((code, out), (2, ""))
         self.assertIn(f"lo tomó otra fábrica ({own})", err)
-        self.assertIn(factory.RECOVERY, err)
+        self.assertIn(self.recovery(), err)
         (self.jobs_dir / ".factory").write_text(own + "\n", encoding="utf-8")
         self.assertIn("Reabrí #12", self.ok("reopen", "12"))
 
@@ -280,6 +347,50 @@ class StartRefusalTests(FlowBase):
         self.set_comments({"author": {"login": "operador"},
                            "body": github.sign("reina", "x", "@autora ", factory_id=OTHER)})
         self.assert_refused()
+
+    def test_triage_and_non_collaborator_do_not_block(self):
+        for login in ("tri", "nadie"):
+            st = self.state(); st["permissions"] = {"tri": "triage"}; self.write_state(st)
+            github.clear_permission_cache()
+            self.assertIsNone(factory.foreign([{"author": {"login": login}, "body": signed(OTHER)}],
+                                              None, operator="operador", check_write=True))
+
+    def test_reader_marker_then_writer_marker_refuses_with_the_writers_id(self):
+        st = self.state(); st["permissions"] = {"colab": "write"}; self.write_state(st)
+        second = "e123456789ab"
+        self.set_comments({"author": {"login": "lector"}, "body": signed(OTHER)},
+                          {"author": {"login": "COLAB"}, "body": signed(second)})
+        code, out, err = self.run_cmd("start", "12")
+        self.assertEqual(code, 2); self.assertIn(f"({second})", err)
+        self.assertFalse(self.jobs_dir.exists() and self.store.list_ids())
+
+    def test_operator_unknown_still_counts_the_operators_marker(self):
+        st = self.state(); st["permissions"] = {"operador": "admin"}; self.write_state(st)
+        self.set_comments({"author": {"login": "operador"}, "body": signed(OTHER)})
+        with mock.patch.object(github, "operator_cached", return_value=None):
+            code, _, err = self.run_cmd("start", "12")
+        self.assertEqual(code, 2); self.assertIn(f"({OTHER})", err)
+
+    def test_an_unreadable_factory_file_surfaces_the_read_error_and_is_left_alone(self):
+        for comments in ([{"author": {"login": "operador"}, "body": signed(OTHER)}], []):
+            self.set_comments(*comments)
+            (self.jobs_dir / ".factory").mkdir(parents=True, exist_ok=True)
+            before = self.snapshot()
+            code, out, err = self.run_cmd("start", "12")
+            self.assertEqual((code, out), (2, ""), comments)
+            self.assertIn("existe pero no se puede leer", err)
+            self.assertIn("permisos", err)
+            self.assertIn(str(self.jobs_dir / ".factory"), err)
+            self.assertNotIn("perdiste", err)
+            self.assertEqual(self.snapshot(), before)
+            self.assertTrue((self.jobs_dir / ".factory").is_dir())
+            self.assertEqual(self.store.list_ids(), [])
+
+    def test_a_clean_start_asks_gh_for_the_user_once(self):
+        github.clear_operator_cache()
+        self.addCleanup(github.clear_operator_cache)
+        self.ok("start", "12")
+        self.assertEqual(len(self.gh_by("api", "user")), 1)
 
     def test_own_marker_does_not_block(self):
         own = factory.get_id(self.jobs_dir)

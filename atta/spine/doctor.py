@@ -593,11 +593,13 @@ def _other_factory(r: Report, root: Path, cfg: dict, jobs_dir=None, operator=Non
         r.ok(f"ninguna otra fábrica comenta en los issues de la cola{seen}")
     for other, numbers in sorted(found.items()):
         note = (" No pude verificar los permisos de quien comenta: cuento su marca."
-                if unverified else "")
+                if other in unverified else "")
         r.warn(f"otra fábrica ({other}) comenta en {', '.join(f'#{n}' for n in numbers)}: en un "
                f"repositorio corre una sola fábrica.{note}{seen}",
                "Apaga la otra fábrica (atta watch/work en otra máquina o checkout): dos fábricas "
-               "sobre el mismo repositorio se pisan los issues. " + factory.RECOVERY)
+               "sobre el mismo repositorio se pisan los issues. "
+               + factory.recovery(jobs_dir if jobs_dir is not None else project.jobs_dir(root),
+                                  root))
 
 
 def _has_guard_hook(settings) -> bool:

@@ -1337,11 +1337,11 @@ ajenas. Para que nadie bloquee un issue pegando una marca invisible, una marca a
 está donde Atta la firma (al comienzo del comentario, con a lo sumo una mención `@login ` antes; no
 dentro de una cita `>`, un bloque de código ni a mitad de texto) y si quien comenta es el operador o
 tiene permiso de escritura (`write`, `maintain` o `admin`); si la consulta del permiso falla, la
-marca cuenta y el aviso lo dice. Solo se revisan los comentarios, no el cuerpo del issue. `atta
+marca cuenta y el aviso lo dice (el aviso de `atta doctor` solo lo dice en el id que salió de un comentario sin verificar). Un comentario sin autor conocido también cuenta (falla cerrada: ante la duda, se niega). Solo se revisan los comentarios, no el cuerpo del issue. `atta
 doctor` revisa los primeros 100 issues de la cola y lo indica cuando la lista llega a ese tope.
 Si perdiste `atta/jobs/.factory`, la fábrica no reconoce sus propios comentarios y se bloquea a sí
-misma: escribe en `atta/jobs/.factory` el id que muestra el mensaje y vuelve a intentar. Un
-`.factory` que existe pero no se puede leer da un error en vez de crear un id nuevo. **Límite:** detecta después del primer comentario de la otra fábrica; no es un candado
+misma: escribe en `atta/jobs/.factory` el id que muestra el mensaje y vuelve a intentar (el mensaje nombra la ruta real de la carpeta de jobs en uso, relativa al proyecto cuando está dentro de él). Un
+`.factory` que existe pero no se puede leer da un error en vez de crear un id nuevo (también en `atta start`: «el archivo existe pero no se puede leer»; arregla los permisos, p. ej. `chmod u+r`). **Límite:** detecta después del primer comentario de la otra fábrica; no es un candado
 atómico, y una carrera exacta entre dos fábricas sigue siendo posible. `atta queue` no la mira (su
 `gh issue list` no trae comentarios y pedirlos costaría una llamada por issue).
 
@@ -1420,7 +1420,7 @@ issue #7: …») y el job sigue. Los bots y los issues sin autor no llevan label
 - el issue está cerrado;
 - no tiene la label `atta` («… Atta solo toma issues de la cola.»);
 - tiene `atta:needs-info` o `atta:needs-human` («… espera a una persona; quítala para empezar.»);
-- algún comentario de Atta en el issue lleva la marca de **otra fábrica** («#7: lo tomó otra fábrica (0123456789ab); en un repositorio corre una sola fábrica.»; también en `atta reopen`);
+- algún comentario de Atta en el issue lleva la marca de **otra fábrica** («#7: lo tomó otra fábrica (0123456789ab); en un repositorio corre una sola fábrica. Si ese id era de esta fábrica (perdiste atta/jobs/.factory), escríbelo en atta/jobs/.factory y vuelve a intentar.»; también en `atta reopen`);
 - el cuerpo dice «Depende de #n» y ese issue no está mergeado ni cerrado («#9 depende de #7, que todavía no está mergeado: no lo arranco.»; un bloqueador rechazado da su motivo, «decide una persona»);
 - con `gate.baseline` en `enforce`, la base está en rojo o su chequeo sigue corriendo en otro proceso
   (sección 9, «La base antes de trabajar»).

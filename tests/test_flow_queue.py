@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import support  # noqa: F401
-from atta.spine import baseline, cli, config, flow, issue as issue_md, machine, store
+from atta.spine import baseline, cli, config, flow, github, issue as issue_md, machine, store
 from atta.spine.events import read_events
 from atta.spine.timeutil import from_iso
 from flow_support import (
@@ -429,6 +429,10 @@ class RefreshTests(FlowBase):
 
 class StartTests(FlowBase):
     def test_start_writes_quoted_issue_with_author_and_operator_comments_only(self):
+        # the operator login is cached per process: start from an empty cache so the pinned
+        # count (exactly one `gh api user`) does not depend on which test ran before
+        github.clear_operator_cache()
+        self.addCleanup(github.clear_operator_cache)
         self.assertEqual(self.ok("start", "12"), f"{JID}\n")
         job = self.job()
         self.assertEqual((job["issue"], job["stage"], job["issue_url"]),
