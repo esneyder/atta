@@ -198,7 +198,7 @@ class CommentLabelTests(FlowBase):
                          "Comentario publicado en el issue #12.\n")
         call = self.state()["calls"][-1]
         self.assertEqual(call["argv"], ["issue", "comment", "12", "--body-file", "-"])
-        self.assertEqual(call["stdin"], "<!-- atta -->\nNecesito saber el formato de fecha.\n\n"
+        self.assertEqual(call["stdin"], "@autora <!-- atta -->\nNecesito saber el formato de fecha.\n\n"
                                         "— La Exploradora · Atta\n")
 
     def test_comment_goes_to_pr_when_there_is_one(self):
@@ -245,7 +245,7 @@ class CommentLabelTests(FlowBase):
         note.write_bytes("\ufeffListo.".encode("utf-8"))
         self.ok("comment", JID, "--role", "reina", "--file", str(note))
         self.assertEqual(self.state()["calls"][-1]["stdin"],
-                         "<!-- atta -->\nListo.\n\n— La Reina · Atta\n")
+                         "@autora <!-- atta -->\nListo.\n\n— La Reina · Atta\n")
 
     def write_intake(self, text):
         write(self.store.job_dir(JID) / "intake.md", text)

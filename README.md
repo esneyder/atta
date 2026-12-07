@@ -688,6 +688,14 @@ Reglas que aplica la espina:
 - Cada comentario en GitHub va firmado por su rol con el marcador `<!-- atta -->`: la Exploradora al
   decidir (`ACCEPT`, `NEEDS-INFO`, `REJECT`), la Cortadora al abrir el PR, la Reina al escalar y al
   mergear (el comentario con el que cierra el issue).
+- **Menciones (equipos).** Los comentarios con los que un job entra en `needs-human`, `needs-info`,
+  `awaiting-merge` o `rejected` empiezan con `@autor ` en la primera línea (antes del marcador, que
+  se reconoce en cualquier posición), para que GitHub le avise a quien pidió el ticket. No hay
+  mención si el autor es el operador (sin distinguir mayúsculas), un bot o el job no guarda autor, ni
+  en los demás comentarios (PR abierto, aceptación, cierre, bitácora). El operador se pregunta una sola
+  vez por proceso (`gh api user`); si falla, igual se menciona al autor (mencionar al operador es
+  inofensivo). `issue.md` sigue mostrando esos comentarios como «Atta» y la bitácora se sigue
+  descartando.
 - Telemetría: al pedir un `spawn` o `spawn-group`, `atta next` guarda en `job.json` el agente, el
   modelo y el tier decididos (`pending_agent`); el evento que deja esa etapa los lleva (sección 11) y
   `atta status --models` los muestra.
@@ -1448,7 +1456,8 @@ stderr y sale `0`: el PR ya está abierto).
 #### `comment <job> --role <rol> --file <archivo>|--voice intake-accepted [--on issue|pr]`
 
 Publica el archivo como comentario con el marcador `<!-- atta -->` y la firma del rol
-(«— La Reina · Atta»). Roles: `exploradora`, `guia`, `vigia`, `cortadora`, `filtro`, `jardineras`,
+(«— La Reina · Atta»). Con `--file`, si el autor del job es otra persona (no el operador ni un bot), el
+comentario empieza con `@autor ` (son las notas de espera y rechazo); con `--voice` no. Roles: `exploradora`, `guia`, `vigia`, `cortadora`, `filtro`, `jardineras`,
 `soldado`, `reina`. Por defecto comenta en el PR si existe y, si no, en el issue. Rechaza con `2` un
 archivo vacío o que no sea UTF-8 (un BOM se acepta).
 
@@ -1924,7 +1933,7 @@ vivo. Un supervisor por máquina; un `atta work` por proyecto; un hormiguero par
 ```text
 atta watch add [ruta] [--name X] | remove <nombre|ruta> | list
 atta watch run [--once] | status
-atta watch notify [--system on|off] [--webhook URL | --no-webhook] [--remind-hours N] [--test [--name X]]
+atta watch notify [--system on|off] [--webhook URL | --no-webhook] [--remind-hours N] [--mention LOGIN=ID] [--no-mention LOGIN] [--test [--name X]]
 atta watch install [--no-start] [--dry-run] | uninstall [--dry-run] | print-service
 ```
 
@@ -1935,7 +1944,7 @@ atta watch install [--no-start] [--dry-run] | uninstall [--dry-run] | print-serv
 | `list` | Muestra los proyectos registrados |
 | `run [--once]` | El supervisor, en primer plano (es lo que corre el servicio). `--once` hace una sola vuelta y sale (los hijos siguen corriendo) |
 | `status` | Lee el latido: dice si el supervisor está vivo, el estado de cada proyecto y la URL del hormiguero. Sale `0` si está vivo y `1` si está detenido |
-| `notify [opciones]` | Muestra o cambia los avisos de jobs que esperan a una persona (ver «Avisos» abajo). Sin opciones muestra la configuración (el webhook, enmascarado). `--system on\|off` activa o apaga la notificación del sistema; `--webhook URL` pone el webhook y `--no-webhook` lo apaga; `--remind-hours N` cambia el recordatorio (`0` = no repetir). `--test [--name X]` manda un aviso de prueba por cada canal activo; `--name` es un proyecto registrado (la opción global `--project <carpeta>` no interviene). Un valor rechazado sale `2` y no cambia nada |
+| `notify [opciones]` | Muestra o cambia los avisos de jobs que esperan a una persona (ver «Avisos» abajo). Sin opciones muestra la configuración (el webhook, enmascarado). `--system on\|off` activa o apaga la notificación del sistema; `--webhook URL` pone el webhook y `--no-webhook` lo apaga; `--remind-hours N` cambia el recordatorio (`0` = no repetir). `--mention LOGIN=ID` (repetible) mapea el login de GitHub de un autor a su ID de miembro de Slack y `--no-mention LOGIN` lo quita (ver «Avisos»). `--test [--name X]` manda un aviso de prueba por cada canal activo; `--name` es un proyecto registrado (la opción global `--project <carpeta>` no interviene). Un valor rechazado sale `2` y no cambia nada |
 | `install [--no-start] [--dry-run]` | Crea el servicio de usuario, lo arranca y registra el proyecto actual si es un proyecto Atta. Se puede repetir: reescribe la definición y la recarga. `--no-start` solo la escribe; `--dry-run` muestra archivo, contenido y comandos sin escribir ni ejecutar |
 | `uninstall [--dry-run]` | Detiene el servicio y borra su definición. No toca `watch.json` ni los proyectos |
 | `print-service` | Imprime la definición del servicio de este sistema con las rutas de esta máquina y los comandos para instalarla a mano |
@@ -1954,7 +1963,7 @@ Linux. Formato:
     {"path": "/Users/tu-usuario/repos/mi-app", "name": "mi-app"},
     "/Users/tu-usuario/repos/mi-api"
   ],
-  "notify": {"system": true, "webhook": null, "remind_hours": 4}
+  "notify": {"system": true, "webhook": null, "remind_hours": 4, "mentions": {"ana": "U0123"}}
 }
 ```
 
@@ -1970,12 +1979,13 @@ los demás. Nada en su bucle depende de señales POSIX. Al final de cada vuelta 
 
 **Avisos.** Un job que espera a una persona no debe quedarse horas sin que nadie lo vea.
 - *Qué avisa:* todo lo que espera a una persona: `needs-human`, `needs-info` (la Exploradora pregunta) y `awaiting-merge` (un PR listo para tu merge).
-- *Qué dice:* una línea con el proyecto, el issue y la causa (la misma del panel «te necesita» del hormiguero), más el enlace al issue o PR y la URL del hormiguero: `atta-video #21: la Exploradora pregunta: …`.
+- *Qué dice:* una línea con el proyecto, el issue y la causa (la misma del panel «te necesita» del hormiguero), más el enlace al issue o PR y la URL del hormiguero: `atta-video #21 @ana: la Exploradora pregunta: …` (con `@login` del autor del ticket cuando el job lo tiene y no es un bot).
 - *Canales:* la **notificación del sistema** (macOS `osascript`, Linux `notify-send`, Windows toast con PowerShell; activada por defecto; si falta la herramienta se anota un aviso y se sigue) y un **webhook** compatible con Slack (apagado hasta que pongas la URL).
+- *Menciones en Slack:* `notify.mentions` en `watch.json` (opcional) es un objeto `{"login de GitHub": "ID de Slack"}`, p. ej. `{"ana": "U0123"}`; con `atta watch notify --mention ana=U0123` y `--no-mention ana`. Si el autor está en la lista, el texto del webhook usa `<@U0123>` en lugar de `@ana` (la notificación del sistema siempre dice `@ana`). Los dos valores deben ser textos no vacíos (el ID sin espacios) y las claves desconocidas de `notify` se rechazan.
 - *Repetición:* un aviso al entrar en espera y un recordatorio cada 4 h mientras siga esperando (`--remind-hours N`; `0` = no repetir nunca; un valor menor de 10 minutos actúa como 10 minutos). Si el job sale de la espera y vuelve, es una espera nueva. Cada canal se lleva por separado: un canal que falla se reintenta como máximo cada 10 min (también con `--remind-hours 0`) y los canales que sí entregaron no se repiten; cada canal avisa una sola vez por espera, más sus recordatorios. Un canal que activas después recibe el aviso de las esperas en curso. Los jobs que ya esperaban cuando activas los avisos reciben un aviso, uno solo.
 - *Quién avisa:* el supervisor, al final de cada vuelta y para todos los proyectos. Sin servicio, `atta work` avisa por su proyecto (solo si no hay un supervisor vivo y mientras no esté en pausa; el supervisor avisa también cuando un conductor está en pausa). Aunque corran los dos, el estado de avisos (`<jobs>/.notify/state.json`, con su propio lock) evita los duplicados.
 - *Slack:* en <https://api.slack.com/apps> crea una app, activa «Incoming Webhooks», agrega un webhook al canal que quieras y copia su URL; luego `atta watch notify --webhook https://hooks.slack.com/services/…` y comprueba con `atta watch notify --test`. Cualquier URL `https://` que acepte un POST JSON con `text` sirve.
-- *Qué sale de la máquina:* con la notificación del sistema, nada. Con webhook, un POST con el texto de una línea y `{proyecto, job, issue, etapa, causa, enlace, URL del hormiguero}`; nunca archivos del job ni tokens. La URL del webhook es un secreto: queda en `watch.json` con permisos de solo tu usuario y nunca se imprime completa (`atta watch notify` muestra `https://hooks.slack.com…`) ni va a los registros.
+- *Qué sale de la máquina:* con la notificación del sistema, nada. Con webhook, un POST con el texto de una línea y `{proyecto, job, issue, autor, etapa, causa, enlace, URL del hormiguero}`; nunca archivos del job ni tokens. La URL del webhook es un secreto: queda en `watch.json` con permisos de solo tu usuario y nunca se imprime completa (`atta watch notify` muestra `https://hooks.slack.com…`) ni va a los registros.
 
 **Latido y estados.** Cada vuelta reescribe `watch-status.json` en la carpeta de Atta, y `atta watch
 status` lo lee: el supervisor está detenido si no hay latido, si el latido tiene más de 3 intervalos

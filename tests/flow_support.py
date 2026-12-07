@@ -287,7 +287,7 @@ class MergeBase(FlowBase):
 
 
 NEEDS_REVIEW = "atta:needs-review"
-HANDOFF_COMMENT = ("<!-- atta -->\nLa Reina aprobó este PR (riesgo medio). Atta no mergea solo "
+HANDOFF_COMMENT = ("@autora <!-- atta -->\nLa Reina aprobó este PR (riesgo medio). Atta no mergea solo "
                    "con riesgo medio en este proyecto: te toca revisarlo y mergearlo en "
                    "develop.\n\n— La Reina · Atta\n")
 

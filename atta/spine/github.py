@@ -101,6 +101,39 @@ def operator(*, cwd=None) -> str:
     return login
 
 
+_OPERATOR: dict[tuple, str] = {}
+
+
+def operator_cached(*, cwd=None) -> str | None:
+    """The operator's login, asked once per process (`gh api user`). None when the lookup fails:
+    the caller (a courtesy mention) then behaves as if the author were not the operator. A
+    failure is never cached."""
+    key = (tuple(command()), None if cwd is None else str(cwd))
+    if key not in _OPERATOR:
+        try:
+            _OPERATOR[key] = operator(cwd=cwd)
+        except GhError:
+            return None
+    return _OPERATOR[key]
+
+
+def clear_operator_cache() -> None:
+    _OPERATOR.clear()
+
+
+def mention_for(job: dict, *, cwd=None) -> str:
+    """`@login ` to open an Atta comment about a job that waits or was rejected (S6): the job's
+    author, unless it is missing, a bot or the operator (case-insensitive). If the operator
+    cannot be read, the author is still mentioned (mentioning the operator is harmless)."""
+    author = job.get("author")
+    if not isinstance(author, str) or not author or job.get("author_is_bot") is True \
+            or author.startswith("app/"):
+        return ""
+    if same_login(author, operator_cached(cwd=cwd)):
+        return ""
+    return f"@{author} "
+
+
 _PERMISSIONS: dict[tuple, str] = {}
 WRITE_PERMISSIONS = frozenset({"admin", "maintain", "write"})
 
@@ -212,13 +245,14 @@ def filter_comments(comments, issue_author: str | None, operator_login: str | No
 
 # ---------------------------------------------------------------- writes
 
-def sign(role: str, text: str) -> str:
-    """Body of an Atta comment: marker, text and the role signature."""
+def sign(role: str, text: str, mention: str = "") -> str:
+    """Body of an Atta comment: marker, text and the role signature. `mention` (`@login `, see
+    mention_for) opens the first line, before the marker: MARKER is matched anywhere in the body."""
     try:
         name = ROLES[role]
     except KeyError:
         raise GhError(f"Rol desconocido: {role}. Usa: {', '.join(ROLES)}.") from None
-    return f"{MARKER}\n{text.strip()}\n\n— {name} · Atta\n"
+    return f"{mention}{MARKER}\n{text.strip()}\n\n— {name} · Atta\n"
 
 
 _COMMENT_ID = re.compile(r"#issuecomment-(\d+)")

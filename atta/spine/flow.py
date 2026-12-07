@@ -1184,7 +1184,8 @@ def cmd_comment(args, cfg, jobs: JobStore) -> int:
         text = VOICES[args.voice](job, jobs)
     else:
         text = _read_comment_file(Path(args.file))
-    body = github.sign(args.role, text)
+    # S6: a `--file` note is the waiting/rejection note of a stage change; the voices are not.
+    body = github.sign(args.role, text, "" if args.voice else github.mention_for(job))
     target = args.on or ("pr" if job.get("pr") else "issue")
     number = job.get("pr") if target == "pr" else job["issue"]
     if not number:
@@ -1310,8 +1311,9 @@ def _escalate(jobs: JobStore, job: dict, reason: str, code: int, cfg: dict,
     _retire_decision(jobs.job_dir(jid))
     machine.advance(jobs, jid, "needs-human")
     try:
-        github.comment("pr", job["pr"], github.sign("reina", voice.reina_escalates(reason) + "\n\n"
-                                                    + voice.needs_human_reply()))
+        github.comment("pr", job["pr"], github.sign(
+            "reina", voice.reina_escalates(reason) + "\n\n" + voice.needs_human_reply(),
+            github.mention_for(job)))
     except GhError as exc:
         _err(f"Aviso: no se pudo comentar en el PR #{job['pr']}: {exc}")
     try:
@@ -2197,7 +2199,7 @@ def _finish_handoff(cfg, jobs: JobStore, job: dict, sha: str, *,
     comment = voice.handoff_comment(risk, integration)
     if escalation:
         comment = f"{comment} {escalation}"
-    body = github.sign("reina", comment)
+    body = github.sign("reina", comment, github.mention_for(job))
     _step(warnings, f"No se pudo comentar en el PR #{number}",
           lambda: github.comment("pr", number, body))
     _step(warnings, f"No se pudo poner la label {review} en el issue #{issue_n}",
