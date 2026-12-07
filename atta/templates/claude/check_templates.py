@@ -90,7 +90,8 @@ AGENTS = {
                    "system temp folder",
                    "`$TMPDIR` (`%TEMP%` on Windows), never `/tmp`",
                    "the Write tool does not expand variables",
-                   "use the absolute path it prints"),
+                   "use the absolute path it prints",
+                   "never create or write a file from the shell (`>`, `>>`, `tee`)"),
         "artifact": ("Summary", "Changes", "Tests", "Acceptance", "Risks", "Blocked"),
     },
     "atta-jardinera-code": {
