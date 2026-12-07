@@ -566,6 +566,7 @@ def _hold_on_red_base(args, cfg, jobs: JobStore, rows: list[dict]) -> None:
         for row in rows:
             if row["action"] == "new":
                 row.update(action="hold", reason=reason)
+                row.pop("turn", None)  # a held row never starts: no turn (T5)
         return
     if result["result"] == baseline.FAIL and baseline.mode_of(cfg) == "enforce":
         reason = (f"{baseline.red_text(cfg, sha, result)}; con gate.baseline en enforce no "
@@ -573,6 +574,7 @@ def _hold_on_red_base(args, cfg, jobs: JobStore, rows: list[dict]) -> None:
         for row in rows:
             if row["action"] == "new":
                 row.update(action="hold", reason=reason)
+                row.pop("turn", None)  # a held row never starts: no turn (T5)
         return
     line = baseline.warning(cfg, sha, result)
     if line:

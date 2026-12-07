@@ -223,5 +223,33 @@ class SingleAuthorTests(TurnBase):
         self.assertEqual(self.starts(2), [2, 3])
 
 
+class TurnFieldTests(TurnBase):
+    """Re-verification of T5: the conductor tolerates rows without `turn` and rows keep issue order."""
+
+    def test_conductor_tolerates_rows_without_turn(self):
+        rows = [{"issue": 7, "action": "new"},
+                {"issue": 2, "action": "resume", "stage": "needs-info", "job": "2-x"},
+                {"issue": 9, "action": "new"}, "junk", {"issue": 3, "action": "new", "turn": "x"}]
+        calls = []
+
+        def spine(root, jobs_dir, rest, timeout=0):
+            calls.append(list(rest))
+            return work.Proc(0, json.dumps(rows) if rest[0] == "queue" else "", "")
+
+        with mock.patch.object(work, "run_spine", spine), mock.patch.object(work, "_notify_pass"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            work.Conductor(self.root, self.store).run_pass()
+        self.assertEqual([(c[0], c[1]) for c in calls if c[0] in ("start", "refresh")],
+                         [("start", "7"), ("refresh", "2-x"), ("start", "9"), ("start", "3")])
+
+    def test_rows_stay_in_issue_order_and_turn_is_the_start_order(self):
+        self.put_by((1, "ana"), (2, "ana"), (3, "beto"), (4, "ana"), (5, "cris"))
+        self.make_job(1, "build", author="ana")
+        rows = self.rows(4)
+        self.assertEqual([(r["issue"], r["action"], r.get("turn")) for r in rows],
+                         [(1, "resume", None), (2, "new", 3), (3, "new", 1), (4, "wait", None),
+                          (5, "new", 2)])
+
+
 if __name__ == "__main__":
     unittest.main()
