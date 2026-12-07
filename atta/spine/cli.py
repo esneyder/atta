@@ -191,13 +191,29 @@ def _rounds(job: dict) -> str:
     return f"{machine.auto_rounds(job)}/{job['max_total_rounds']}" + (f"+{human}" if human else "")
 
 
+def _author(job: dict) -> str:
+    return f"@{job['author']}" if job.get("author") else "-"
+
+
+def _by_author(listed: list[dict], login: str | None) -> list[dict]:
+    """T1: the jobs of `login` (GitHub logins compare without case); all of them without one."""
+    if not login:
+        return listed
+    wanted = login.lstrip("@").casefold()
+    return [j for j in listed if str(j.get("author") or "").casefold() == wanted]
+
+
+def _no_jobs_of(login: str) -> str:
+    return f"No hay jobs de @{login.lstrip('@')}."
+
+
 def _table(jobs_list: list[dict], models: dict | None = None) -> list[str]:
     """The jobs table; with `models` ({job id: text}) it adds the MODELOS column."""
     now = utcnow()
-    header = ("JOB", "ISSUE", "ETAPA", "RONDAS", "COSTO", "TIEMPO")
+    header = ("JOB", "ISSUE", "AUTOR", "ETAPA", "RONDAS", "COSTO", "TIEMPO")
     rows = [header + (("MODELOS",) if models is not None else ())]
     for j in jobs_list:
-        row = (j["id"], f"#{j['issue']}", j["stage"],
+        row = (j["id"], f"#{j['issue']}", _author(j), j["stage"],
                _rounds(j), _cost(j.get("cost_usd")),
                _elapsed(j, now))
         rows.append(row + ((models.get(j["id"], "-"),) if models is not None else ()))
@@ -218,6 +234,10 @@ def cmd_status(args, cfg, jobs: store.JobStore) -> int:
     if not listed:
         print("No hay jobs.")
         return OK
+    listed = _by_author(listed, getattr(args, "author", None))
+    if not listed:
+        print(_no_jobs_of(args.author))
+        return OK
     models = None
     if getattr(args, "models", False):
         models = {j["id"]: _models_used(jobs.job_dir(j["id"])) for j in listed}
@@ -235,10 +255,29 @@ def cmd_status(args, cfg, jobs: store.JobStore) -> int:
     return OK
 
 
+def _per_person(listed: list[dict]) -> str | None:
+    """T1: `Por persona: @a N job(s) · <costo> · @b ...`, only when more than one author shows."""
+    groups: dict[str, list[dict]] = {}
+    for j in listed:
+        groups.setdefault(_author(j), []).append(j)
+    if len(groups) < 2:
+        return None
+    parts = []
+    for name, js in groups.items():
+        costs = [j["cost_usd"] for j in js if j.get("cost_usd") is not None]
+        parts.append(f"{name} {len(js)} {'job' if len(js) == 1 else 'jobs'} · "
+                     f"{_cost(round(sum(costs), 6) if costs else None)}")
+    return "Por persona: " + " · ".join(parts)
+
+
 def cmd_summary(args, cfg, jobs: store.JobStore) -> int:
     listed = _all(jobs)
     if not listed:
         print("No hay jobs.")
+        return OK
+    listed = _by_author(listed, getattr(args, "author", None))
+    if not listed:
+        print(_no_jobs_of(args.author))
         return OK
     running = sum(1 for j in listed if j["stage"] not in machine.TERMINAL)
     merged = sum(1 for j in listed if j["stage"] == "merged")
@@ -249,6 +288,9 @@ def cmd_summary(args, cfg, jobs: store.JobStore) -> int:
     lines = _table(listed)
     lines.append(f"Total: {len(listed)} {noun} · {running} en curso · {merged} merged · "
                  f"{rejected} rejected · costo {total}")
+    per_person = _per_person(listed)
+    if per_person:
+        lines.append(per_person)
     print("\n".join(lines))
     return OK
 
@@ -327,15 +369,22 @@ def build_parser() -> argparse.ArgumentParser:
     g.set_defaults(func=cmd_gate)
 
     s = sub.add_parser("status", help="Tabla de jobs (o de un job).",
-                       description="Tabla de jobs: id, issue, etapa, rondas, costo y tiempo. "
-                                   "Con --models agrega los modelos usados (events.jsonl).")
+                       description="Tabla de jobs: id, issue, autor, etapa, rondas, costo y tiempo. "
+                                   "Con --models agrega los modelos usados (events.jsonl); con "
+                                   "--author <login> muestra solo los jobs de esa persona.")
     s.add_argument("job", nargs="?", help="id del job (opcional)")
     s.add_argument("--models", action="store_true",
                    help="agrega la columna MODELOS: los modelos que corrieron en cada job")
+    s.add_argument("--author", metavar="<login>",
+                   help="solo los jobs que pidió esa persona (sin distinguir mayúsculas)")
     s.set_defaults(func=cmd_status)
 
     m = sub.add_parser("summary", help="Tabla de todos los jobs con totales.",
-                       description="Tabla de todos los jobs con totales.")
+                       description="Tabla de todos los jobs con totales y, si hay más de una "
+                                   "persona, una línea con los jobs y el costo de cada una. "
+                                   "Con --author <login> resume solo los jobs de esa persona.")
+    m.add_argument("--author", metavar="<login>",
+                   help="solo los jobs que pidió esa persona (sin distinguir mayúsculas)")
     m.set_defaults(func=cmd_summary)
 
     b = sub.add_parser("check-pr-base", help="Verifica la base de un PR (solo develop).",

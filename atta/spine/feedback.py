@@ -98,7 +98,11 @@ class NotWaiting(Exception):
     """The job is not in a stage that takes a person's feedback; nothing was written."""
 
 
-def submit(jobs, jid: str, text: str) -> tuple[Path, str, dict]:
+LOOKUP = object()  # answered_by: read the operator's login once the job is known to be waiting
+OPERATOR_TIMEOUT_S = 15
+
+
+def submit(jobs, jid: str, text: str, answered_by=None) -> tuple[Path, str, dict]:
     """Write `text` to the next `feedback-<k>.md` of a `needs-human` job and move it to
     `TARGET`; return (file, previous stage, new job). The single path for the CLI and the board.
 
@@ -108,6 +112,8 @@ def submit(jobs, jid: str, text: str) -> tuple[Path, str, dict]:
     job_dir = jobs.job_dir(jid)
     with job_lock(job_dir):
         _waiting(jobs.load(jid), jid)  # refuse early: a wrong stage leaves the job dir untouched
+    if answered_by is LOOKUP:  # only now: a job that does not wait never costs a `gh api user`
+        answered_by = operator_login()
     # One submission at a time per job, from check to advance: the job lock is released before
     # `machine.advance` (it takes it again), so without this gate two concurrent answers could
     # both pass the stage check and race on which one moves the job.
@@ -120,11 +126,21 @@ def submit(jobs, jid: str, text: str) -> tuple[Path, str, dict]:
             machine.check(job, TARGET)
             path = write_next(job_dir, text)
         try:
-            new = machine.advance(jobs, jid, TARGET, expect_from=stage)
+            new = machine.advance(jobs, jid, TARGET, expect_from=stage,
+                                  answered_by=answered_by)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
     return path, stage, new
+
+
+def operator_login() -> str | None:
+    """The operator's login for `answered_by` of CLI/board answers; None when it cannot be read
+    cheaply (cached per process): the journal then shows the old, unsigned format."""
+    try:
+        return github.operator_cached(timeout=OPERATOR_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 - audit courtesy, never blocks an answer
+        return None
 
 
 def escalated_at(job_dir: Path):
@@ -148,12 +164,32 @@ def consumed_comments(job_dir: Path) -> list[str] | None:
     return [str(i) for i in data] if isinstance(data, list) else None
 
 
-def operator_answer(job_dir: Path, operator_login: str | None, comments) -> dict | None:
-    """S5: the oldest comment that counts as the operator's answer to a needs-human job, or None.
+def _answerers(job: dict | None, operator_login: str) -> list[str]:
+    """Logins whose comment answers the job: the operator and, when the job's author is not a
+    bot and has write access to the repo, the author. A failed permission lookup leaves only the
+    operator (fail closed) and warns."""
+    allowed = [operator_login]
+    author = (job or {}).get("author")
+    if (not isinstance(author, str) or not author or (job or {}).get("author_is_bot")
+            or github.is_bot_author(author) or github.same_login(author, operator_login)):
+        return allowed
+    try:
+        if github.can_write(author):
+            allowed.append(author)
+    except github.GhError as exc:
+        print(f"Aviso: no pude consultar el permiso de @{author} en GitHub ({exc}): solo cuenta "
+              "la respuesta del operador.", file=sys.stderr)
+    return allowed
 
-    It counts only when its API author login is the operator's (case-insensitive; no operator
-    login, no answer), it was created after the escalation, it carries no Atta marker, it has an
-    id not yet consumed and a non-empty body. The claimed identity is never read from the body."""
+
+def operator_answer(job_dir: Path, operator_login: str | None, comments,
+                    job: dict | None = None) -> dict | None:
+    """S5/T2: the oldest comment that counts as the answer to a needs-human job, or None.
+
+    It counts only when its API author login is the operator's or, given the `job`, its
+    author's with write permission on the repo (case-insensitive; no operator login, no answer),
+    it was created after the escalation, it carries no Atta marker, it has an id not yet
+    consumed and a non-empty body. The claimed identity is never read from the body."""
     since = escalated_at(job_dir)
     if not operator_login or since is None:
         return None
@@ -163,6 +199,7 @@ def operator_answer(job_dir: Path, operator_login: str | None, comments) -> dict
               "hasta que lo revises (bórralo o corrígelo).", file=sys.stderr)
         return None
     seen = set(consumed)
+    allowed = None  # resolved lazily: the permission lookup only runs if a comment could count
     found = []
     for c in comments or ():
         if not isinstance(c, dict):
@@ -170,9 +207,12 @@ def operator_answer(job_dir: Path, operator_login: str | None, comments) -> dict
         login = github.login_of(c.get("author"))
         body = c.get("body")
         cid = c.get("id")
-        if (not login or login.casefold() != operator_login.casefold() or not cid
-                or str(cid) in seen or not isinstance(body, str) or not body.strip()
-                or github.MARKER in body):
+        if (not login or not cid or str(cid) in seen or not isinstance(body, str)
+                or not body.strip() or github.is_atta(body)):
+            continue
+        if allowed is None:
+            allowed = {x.casefold() for x in _answerers(job, operator_login)}
+        if login.casefold() not in allowed:
             continue
         try:
             created = from_iso(c.get("createdAt"))
@@ -184,9 +224,9 @@ def operator_answer(job_dir: Path, operator_login: str | None, comments) -> dict
 
 
 def submit_comment(jobs, jid: str, comment: dict) -> tuple[Path, str, dict]:
-    """Apply an operator comment exactly like `atta feedback <jid> "<body>"` (`submit`), then
-    record its id. Same errors as `submit`."""
-    done = submit(jobs, jid, comment["body"])
+    """Apply an operator or author comment exactly like `atta feedback <jid> "<body>"`
+    (`submit`), recording who answered, then record its id. Same errors as `submit`."""
+    done = submit(jobs, jid, comment["body"], github.login_of(comment.get("author")))
     job_dir = jobs.job_dir(jid)
     try:
         with job_lock(job_dir):
@@ -222,7 +262,7 @@ def cmd_feedback(args, cfg, jobs) -> int:
     jobs.load(jid)  # unknown job: StoreError → exit 2
     text = _read_text(args)
     try:
-        path, stage, new = submit(jobs, jid, text)
+        path, stage, new = submit(jobs, jid, text, LOOKUP)
     except NotWaiting as exc:
         raise _refuse(str(exc))
     print(f"Feedback guardado en {path.name}. {_voice_line(new, stage, TARGET, cfg)}")

@@ -105,7 +105,7 @@ import threading
 import tempfile
 from pathlib import Path
 
-from . import baseline, branches, config, deps, feedback, fresh, gate, github, intake, issue, journal, machine, memory, overlap, project, stall, voice
+from . import baseline, branches, config, deps, factory, feedback, fresh, gate, github, intake, issue, journal, machine, memory, overlap, project, stall, voice
 from .board import summary as artifact_summary
 from .github import GhError
 from .ids import InvalidId, job_id as make_job_id
@@ -394,7 +394,10 @@ def plan_queue(issues: list[dict], job_list: list[dict], cfg: dict,
     with no job whose body says «Depende de #n» gets the same `wait`/`hold` (U4 S4), takes no slot
     and creates no job; the order stays the issue number (S1). `overlaps` ({job id: verdict},
     `overlap.verdicts`, C3) holds a job in build that shares FILES: with a job that has open work:
-    the same `wait`, no slot.
+    the same `wait`, no slot. D5 (S4): when the issues that could start belong to more than one
+    author, the free slots go round-robin by author (`_turn_order`) and the `new` rows come in that
+    order (rows keep the issue-number order; each `new` row carries `turn`, its 1-based start
+    order); with one author the turn is the issue-number order. Each row carries `author`.
     """
     cap = cfg["concurrency"]
     blocked = {**(overlaps or {}), **_blocked(job_list, closed)}
@@ -402,10 +405,15 @@ def plan_queue(issues: list[dict], job_list: list[dict], cfg: dict,
     index = deps.with_candidates(issues, deps.by_issue(job_list))  # U4: body dependencies
     hold_labels = [cfg["labels"]["needs_human"], cfg["labels"]["needs_info"]]
     rows = []
+    candidates = []  # D5: (number, author) of the issues that could start but for the cupo
+    resumed = []  # D5: authors of answered needs-info jobs that take a slot
+    granted = 0
     for it in sorted(issues, key=lambda i: i["number"]):
         number = it["number"]
         job = _job_for_issue(job_list, number)
-        row = {"issue": number, "title": it.get("title"), "job": None, "stage": None}
+        row = {"issue": number, "title": it.get("title"), "job": None, "stage": None,
+               "author": github.login_of(it.get("author")) or
+               (github.login_of(job.get("author")) if job else None)}
         if job is not None:
             stage = job["stage"]
             row.update(job=job["id"], stage=stage)
@@ -419,6 +427,7 @@ def plan_queue(issues: list[dict], job_list: list[dict], cfg: dict,
                     row.update(action="resume",
                                reason="el autor respondió (needs-info): toca atta refresh.")
                     running += 1
+                    resumed.append(row["author"] or "")
                 else:
                     row.update(action="wait", reason=f"el autor respondió, pero sin cupo: "
                                                      f"{running} de {cap} jobs corriendo.")
@@ -440,12 +449,77 @@ def plan_queue(issues: list[dict], job_list: list[dict], cfg: dict,
             elif (verdict := deps.check(index[number], index, closed)) is not None:
                 # U4 (S4): «Depende de #n» of the body: no job, no slot.
                 row.update(action=verdict["action"], reason=verdict["reason"])
-            elif running < cap:
-                row.update(action="new", reason=f"sin job; hay cupo ({running} de {cap} corriendo).")
-                running += 1
             else:
-                row.update(action="wait", reason=f"sin cupo: {running} de {cap} jobs corriendo.")
+                candidates.append((number, row["author"] or ""))
+                if running < cap:
+                    row.update(action="new",
+                               reason=f"sin job; hay cupo ({running} de {cap} corriendo).")
+                    running += 1
+                    granted += 1
+                else:
+                    row.update(action="wait",
+                               reason=f"sin cupo: {running} de {cap} jobs corriendo.")
         rows.append(row)
+    return _author_turns(rows, candidates, granted, _busy(job_list, blocked, rows, resumed))
+
+
+def _busy(job_list: list[dict], blocked, rows: list[dict], extra=()) -> dict[str, int]:
+    """D5: running jobs per author (case-folded). A job without `author` counts for the author of
+    its issue row, so `--plan` (no backfill) and `queue` agree; `extra` are the authors of the
+    answered needs-info jobs that resume."""
+    issue_author = {r["issue"]: r["author"] for r in rows}
+    busy: dict[str, int] = {}
+    for j in job_list:
+        if j["stage"] in RUNNING and j["id"] not in blocked:
+            who = j.get("author") or issue_author.get(j.get("issue"))
+            key = _author_key(who)
+            busy[key] = busy.get(key, 0) + 1
+    for who in extra:
+        key = _author_key(who)
+        busy[key] = busy.get(key, 0) + 1
+    return busy
+
+
+def _author_key(author) -> str:
+    return (github.login_of(author) or "").casefold()
+
+
+def _turn_order(candidates: list[tuple[int, str]], busy: dict[str, int]) -> list[int]:
+    """D5 (S4): issue numbers in round-robin order by author: the author with fewest jobs running
+    first (each pick counts as running), a tie to the one whose oldest candidate is lowest; inside
+    an author, ascending number. One author (or none) gives plain ascending order."""
+    groups: dict[str, list[int]] = {}
+    for number, author in sorted(candidates):
+        groups.setdefault(_author_key(author), []).append(number)
+    count = {a: busy.get(a, 0) for a in groups}
+    order = []
+    while any(groups.values()):
+        pick = min((a for a in groups if groups[a]), key=lambda a: (count[a], groups[a][0]))
+        order.append(groups[pick].pop(0))
+        count[pick] += 1
+    return order
+
+
+def _author_turns(rows: list[dict], candidates: list[tuple[int, str]], granted: int,
+                  busy: dict[str, int]) -> list[dict]:
+    """D5: the free slots (`granted`, as counted in issue order) go to the first candidates of the
+    turn order. Rows stay in issue order; the `new` ones carry `turn` (1-based start order).
+    Dependencies, overlap and cupo are untouched."""
+    by_number = {r["issue"]: r for r in rows}
+    new_reasons = [r["reason"] for r in rows if r["action"] == "new"]
+    if len({_author_key(a) for _, a in candidates}) < 2:
+        for turn, row in enumerate((r for r in rows if r["action"] == "new"), 1):
+            row["turn"] = turn
+        return rows
+    chosen = _turn_order(candidates, busy)[:granted]
+    wait_reasons = [by_number[n]["reason"] for n, _ in candidates
+                    if by_number[n]["action"] == "wait"]
+    for n, _ in candidates:
+        row = by_number[n]
+        if n in chosen:
+            row.update(action="new", reason=new_reasons[chosen.index(n)], turn=chosen.index(n) + 1)
+        else:
+            row.update(action="wait", reason=wait_reasons[0])
     return rows
 
 
@@ -492,6 +566,7 @@ def _hold_on_red_base(args, cfg, jobs: JobStore, rows: list[dict]) -> None:
         for row in rows:
             if row["action"] == "new":
                 row.update(action="hold", reason=reason)
+                row.pop("turn", None)  # a held row never starts: no turn (T5)
         return
     if result["result"] == baseline.FAIL and baseline.mode_of(cfg) == "enforce":
         reason = (f"{baseline.red_text(cfg, sha, result)}; con gate.baseline en enforce no "
@@ -499,6 +574,7 @@ def _hold_on_red_base(args, cfg, jobs: JobStore, rows: list[dict]) -> None:
         for row in rows:
             if row["action"] == "new":
                 row.update(action="hold", reason=reason)
+                row.pop("turn", None)  # a held row never starts: no turn (T5)
         return
     line = baseline.warning(cfg, sha, result)
     if line:
@@ -579,6 +655,7 @@ def plan_waves(rows: list[dict], issues: list[dict], job_list: list[dict], cfg: 
     something outside the plan) and `held` (cycle, rejected blocker, label)."""
     cap = cfg["concurrency"]
     titles = {i["number"]: i.get("title") or "" for i in issues}
+    authors = {r["issue"]: r.get("author") for r in rows}
     index = deps.with_candidates(issues, deps.by_issue(job_list))
     placed = {r["issue"] for r in rows if r["job"] is not None and r["action"] in ("resume", "wait")
               and r["stage"] not in machine.TERMINAL and r["stage"] != "needs-info"}
@@ -592,7 +669,15 @@ def plan_waves(rows: list[dict], issues: list[dict], job_list: list[dict], cfg: 
                 for r in rows if r["stage"] == "needs-info" and r["action"] == "resume"]
     finished = [{"issue": r["issue"], "title": titles.get(r["issue"], ""), "stage": r["stage"]}
                 for r in rows if r["stage"] in machine.TERMINAL]
-    first = [r["issue"] for r in rows if r["action"] == "new"]
+    first = [r["issue"] for r in sorted((r for r in rows if r["action"] == "new"),
+                                        key=lambda r: r.get("turn") or 0)]
+    # D5: jobs already running keep their slots in every later wave; the free slots of a wave go
+    # by turns, counting them (and nothing else) as running.
+    busy: dict[str, int] = {}
+    for r in rows:
+        if r["issue"] in placed or (r["stage"] == "needs-info" and r["action"] == "resume"):
+            key = _author_key(authors.get(r["issue"]))
+            busy[key] = busy.get(key, 0) + 1
     waves = [{"wave": 1, "now": True, "issues": first, "after": []}] if first else []
     placed |= set(first)
     held = [{"issue": r["issue"], "reason": r["reason"]} for r in rows
@@ -606,7 +691,9 @@ def plan_waves(rows: list[dict], issues: list[dict], job_list: list[dict], cfg: 
             pending = deps.unresolved(index[n], index, closed)
             if all(b in placed for b in pending):
                 ready.append((n, pending))
-        ready = ready[:cap]
+        pending_of = dict(ready)
+        picked = _turn_order([(n, authors.get(n) or "") for n, _ in ready], busy)[:cap]
+        ready = [(n, pending_of[n]) for n in picked]
         if not ready:
             break
         free = [n for n, pending in ready if not pending]
@@ -625,7 +712,8 @@ def plan_waves(rows: list[dict], issues: list[dict], job_list: list[dict], cfg: 
         waiting.append({"issue": n, "reason": verdict["reason"] if verdict else
                         next(r["reason"] for r in rows if r["issue"] == n)})
     for w in waves:
-        w["issues"] = [{"issue": n, "title": titles.get(n, "")} for n in w["issues"]]
+        w["issues"] = [{"issue": n, "title": titles.get(n, ""), "author": authors.get(n)}
+                       for n in w["issues"]]
     for entry in held + waiting:
         entry["title"] = titles.get(entry["issue"], "")
     return {"waves": waves, "running": running, "human": human, "finished": finished,
@@ -634,7 +722,8 @@ def plan_waves(rows: list[dict], issues: list[dict], job_list: list[dict], cfg: 
 
 def _print_plan(plan: dict) -> None:
     def ref(i):
-        return f"#{i['issue']} {i['title']}".rstrip()
+        who = f" @{i['author']}" if i.get("author") else ""
+        return f"#{i['issue']}{who} {i['title']}".rstrip()
 
     for r in plan["running"]:
         print(f"En curso: {ref(r)} ({r['stage']})")
@@ -686,6 +775,7 @@ def _apply_operator_answers(jobs: JobStore, job_list: list[dict], issue_data=Non
         return
     for job in waiting:
         jid = job["id"]
+        pick = None
         try:
             data = issue_data if issue_data is not None else github.view_issue(job["issue"])
             # Same rule as `atta refresh`: a closed issue or one out of the queue is not answered.
@@ -697,16 +787,19 @@ def _apply_operator_answers(jobs: JobStore, job_list: list[dict], issue_data=Non
             found = [("issue", job["issue"], c) for c in data.get("comments") or ()]
             if job.get("pr"):
                 found += [("PR", job["pr"], c) for c in github.pr_comments(job["pr"])]
-            pick = feedback.operator_answer(jobs.job_dir(jid), login, [c for _, _, c in found])
+            pick = feedback.operator_answer(jobs.job_dir(jid), login, [c for _, _, c in found],
+                                            job)
             if pick is None:
                 continue
             where = next((k, n) for k, n, c in found if c is pick)
             path, _, _ = feedback.submit_comment(jobs, jid, pick)
         except (GhError, feedback.NotWaiting, machine.Refused, StoreError, LockTimeout,
                 OSError) as exc:
-            print(f"Aviso: no apliqué el comentario del operador a {jid}: {exc}", file=stream)
+            who = f"de @{github.login_of(pick.get('author'))} " if pick else "de respuesta "
+            print(f"Aviso: no apliqué el comentario {who}a {jid}: {exc}", file=stream)
             continue
-        print(f"Aviso: tu comentario en el {where[0]} #{where[1]} es la respuesta de {jid}: "
+        who = github.login_of(pick.get("author"))
+        print(f"Aviso: el comentario de @{who} en el {where[0]} #{where[1]} es la respuesta de {jid}: "
               f"guardado en {path.name}; el job vuelve a build.", file=stream)
 
 
@@ -728,6 +821,9 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
     issues = github.list_issues(label)
     closed = _issue_closed(i["number"] for i in issues)
     job_list = _all_jobs(jobs)
+    if not args.plan:
+        _backfill_author(jobs, job_list, issues)  # T1: jobs from before `author` existed
+        job_list = _all_jobs(jobs)
     if not args.plan:  # S5: answers to needs-human jobs written as comments
         _apply_operator_answers(jobs, job_list, queue_label=label)
         job_list = _all_jobs(jobs)
@@ -748,12 +844,12 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
     if not rows:
         print(f"No hay issues abiertos con la label {label}.")
         return OK
-    table = [("ACCIÓN", "ISSUE", "JOB", "ETAPA", "MOTIVO")]
-    table += [(r["action"], f"#{r['issue']}", r["job"] or "-", r["stage"] or "-", r["reason"])
-              for r in rows]
-    widths = [max(len(r[i]) for r in table) for i in range(4)]
+    table = [("ACCIÓN", "ISSUE", "AUTOR", "JOB", "ETAPA", "MOTIVO")]
+    table += [(r["action"], f"#{r['issue']}", f"@{r['author']}" if r.get("author") else "-",
+               r["job"] or "-", r["stage"] or "-", r["reason"]) for r in rows]
+    widths = [max(len(r[i]) for r in table) for i in range(5)]
     for r in table:
-        print("  ".join([*(c.ljust(w) for c, w in zip(r, widths)), r[4]]).rstrip())
+        print("  ".join([*(c.ljust(w) for c, w in zip(r, widths)), r[5]]).rstrip())
     return OK
 
 
@@ -771,6 +867,19 @@ def _start_prepare(args, cfg, jobs: JobStore, job_list: list[dict]) -> dict:
     data = github.view_issue(number)
     if str(data.get("state", "OPEN")).upper() != "OPEN":
         raise FlowError(f"El issue #{number} está cerrado.")
+    unverified: list[str] = []
+    try:
+        own_id = factory.existing_id(jobs.root, args.root)  # an unreadable .factory is an error, not «no id»
+    except RuntimeError as exc:
+        raise FlowError(str(exc)) from exc
+    other = factory.foreign(data.get("comments"), own_id,
+                            operator=github.operator_cached(), check_write=True,
+                            unverified=unverified)
+    if other:  # D6 (S7): detected after the other factory's first comment; nothing is written
+        why = (f" No pude verificar los permisos de @{unverified[0]}: cuento su marca."
+               if unverified else "")
+        raise FlowError(f"#{number}: lo tomó otra fábrica ({other}); en un repositorio corre "
+                        f"una sola fábrica.{why} {factory.recovery(jobs.root, args.root)}")
     labels = github.labels_of(data)
     queue_label = cfg["labels"]["queue"]
     if queue_label not in labels:
@@ -808,7 +917,8 @@ def _start_prepare(args, cfg, jobs: JobStore, job_list: list[dict]) -> dict:
                                 "no lo arranco.")
             raise FlowError(f"#{number}: {verdict['reason']}")
     comments = github.drop_journal(github.filter_comments(
-        data.get("comments"), github.login_of(data.get("author")), github.operator()))
+        data.get("comments"), github.login_of(data.get("author")),
+        github.operator_cached() or github.operator()))
     title = data.get("title") or ""
     # H3: the base is checked before a NEW job exists (nothing is stored when `enforce` refuses).
     base = _check_base(args, cfg, jobs)
@@ -822,13 +932,54 @@ def _start_prepare(args, cfg, jobs: JobStore, job_list: list[dict]) -> dict:
         if line:
             print(line, file=sys.stderr)
     return {"number": number, "title": title, "data": data, "labels": labels,
+            "author": github.login_of(data.get("author")),
+            "author_is_bot": github.is_bot_author(data.get("author")),
             "depends_on": depends_on, "comments": comments, "base": base}
+
+
+AUTHOR_LABEL_COLOR = "ededed"
+
+
+def _label_author(cfg, number: int, login: str | None, is_bot: bool) -> None:
+    """T1: label the issue `<labels.author_prefix><login>`; a failure is a notice, not an error."""
+    name = None if is_bot else config.author_label(cfg, login)
+    if name is None:
+        return
+    try:
+        github.edit_label(number, "add", name,
+                          create=(AUTHOR_LABEL_COLOR, f"Ticket pedido por @{login} (Atta)"))
+    except GhError as exc:
+        print(f"Aviso: no pude poner la label {name} en el issue #{number}: {exc}",
+              file=sys.stderr)
+
+
+def _backfill_author(jobs: JobStore, job_list: list[dict], items) -> None:
+    """T1: set `author` on jobs that lack it, from issues already read (no extra gh call)."""
+    authors = {}
+    for item in items:
+        login = github.login_of(item.get("author"))
+        if login and isinstance(item.get("number"), int):
+            authors[item["number"]] = (login, github.is_bot_author(item.get("author")))
+    for job in job_list:
+        found = authors.get(job.get("issue"))
+        if job.get("author") or found is None:
+            continue
+        with job_lock(jobs.job_dir(job["id"])):
+            fresh = jobs.load(job["id"])
+            if fresh.get("author"):
+                continue
+            fresh["author"] = found[0]
+            if found[1]:
+                fresh["author_is_bot"] = True
+            jobs.save(fresh)
 
 
 def _start_create(cfg, jobs: JobStore, prep: dict, job_id: str | None = None) -> dict:
     number, title, data, base = prep["number"], prep["title"], prep["data"], prep["base"]
     job = jobs.create(number, title, data.get("url"), cfg, labels=prep["labels"],
-                      depends_on=prep["depends_on"], job_id=job_id)
+                      depends_on=prep["depends_on"], job_id=job_id, author=prep["author"],
+                      author_is_bot=prep["author_is_bot"])
+    _label_author(cfg, number, prep["author"], prep["author_is_bot"])
     comments = prep["comments"]
     issue.write_issue_md(jobs.job_dir(job["id"]), number, title, data.get("body"), comments,
                          allowed_authors={c["author"] for c in comments})
@@ -969,8 +1120,11 @@ def cmd_refresh(args, cfg, jobs: JobStore) -> int:
     if queue_label not in github.labels_of(data):
         raise FlowError(f"El issue #{number} ya no tiene la label {queue_label}: salió de la "
                         f"cola; no actualicé {jid}.")
+    _backfill_author(jobs, [job], [{**data, "number": number}])
+    job = jobs.load(jid)  # the author may have just been filled in: the answer path needs it
     comments = github.drop_journal(github.filter_comments(
-        data.get("comments"), github.login_of(data.get("author")), github.operator()))
+        data.get("comments"), github.login_of(data.get("author")),
+        github.operator_cached() or github.operator()))
     text = issue.render(number, data.get("title") or job.get("title") or "", data.get("body"),
                         comments, allowed_authors={c["author"] for c in comments})
     job_dir = jobs.job_dir(jid)
@@ -1091,7 +1245,8 @@ def cmd_publish(args, cfg, jobs: JobStore) -> int:
     _push(wt, branch, cfg, job=job, jobs=jobs, lease=False)
     if pr is None:
         branches.check_pr_base(integration, cfg)
-        body = github.sign("cortadora", _pr_body(job, jobs, wt, integration))
+        body = github.sign("cortadora", _pr_body(job, jobs, wt, integration),
+                           factory_id=factory.id_or_warn(jobs.root))
         url = github.create_pr(branch, integration, job["title"], body)
         pr = github.view_pr(url)
         if pr.get("isCrossRepository"):
@@ -1107,7 +1262,8 @@ def cmd_publish(args, cfg, jobs: JobStore) -> int:
     if opened:
         try:
             github.comment("issue", job["issue"], github.sign(
-                "cortadora", voice.pr_opened(int(pr["number"]), integration)))
+                "cortadora", voice.pr_opened(int(pr["number"]), integration),
+                factory_id=factory.id_or_warn(jobs.root)))
         except GhError as exc:
             _err(f"Aviso: no se pudo comentar en el issue #{job['issue']}: {exc}")
     return OK
@@ -1138,7 +1294,9 @@ def cmd_comment(args, cfg, jobs: JobStore) -> int:
         text = VOICES[args.voice](job, jobs)
     else:
         text = _read_comment_file(Path(args.file))
-    body = github.sign(args.role, text)
+    # S6: a `--file` note is the waiting/rejection note of a stage change; the voices are not.
+    body = github.sign(args.role, text, "" if args.voice else github.mention_for(job),
+                       factory_id=factory.id_or_warn(jobs.root))
     target = args.on or ("pr" if job.get("pr") else "issue")
     number = job.get("pr") if target == "pr" else job["issue"]
     if not number:
@@ -1264,8 +1422,9 @@ def _escalate(jobs: JobStore, job: dict, reason: str, code: int, cfg: dict,
     _retire_decision(jobs.job_dir(jid))
     machine.advance(jobs, jid, "needs-human")
     try:
-        github.comment("pr", job["pr"], github.sign("reina", voice.reina_escalates(reason) + "\n\n"
-                                                    + voice.needs_human_reply()))
+        github.comment("pr", job["pr"], github.sign(
+            "reina", voice.reina_escalates(reason) + "\n\n" + voice.needs_human_reply(),
+            github.mention_for(job), factory_id=factory.id_or_warn(jobs.root)))
     except GhError as exc:
         _err(f"Aviso: no se pudo comentar en el PR #{job['pr']}: {exc}")
     try:
@@ -1839,7 +1998,8 @@ def _after_merge(args, cfg, jobs: JobStore, job: dict, wt: Path | None, sha: str
     warnings: list[str] = []
     number, pr, branch = job["issue"], job["pr"], job["branch"]
     integration, queue = cfg["integration_branch"], cfg["labels"]["queue"]
-    body = github.sign("reina", closing or voice.merged_issue(pr, integration, number))
+    body = github.sign("reina", closing or voice.merged_issue(pr, integration, number),
+                       factory_id=factory.id_or_warn(jobs.root))
     _step(warnings, f"No se pudo comentar el cierre en el issue #{number}",
           lambda: github.comment("issue", number, body))
     _step(warnings, f"No se pudo cerrar el issue #{number}", lambda: github.close_issue(number))
@@ -1911,7 +2071,7 @@ def _ratchet(root, cfg: dict, jobs: JobStore, jid: str) -> list[str]:
             if number is None:
                 body = github.sign("cultivadora", voice.ratchet_issue(
                     lesson.slug, lesson.rule, lesson.times, lesson.mechanizable, lesson.cases,
-                    queue))
+                    queue), factory_id=factory.id_or_warn(jobs.root))
                 number = github.create_issue(title, body, label, create=_label_style(cfg, label))
         except GhError:
             failed.append(lesson.slug)
@@ -2151,7 +2311,8 @@ def _finish_handoff(cfg, jobs: JobStore, job: dict, sha: str, *,
     comment = voice.handoff_comment(risk, integration)
     if escalation:
         comment = f"{comment} {escalation}"
-    body = github.sign("reina", comment)
+    body = github.sign("reina", comment, github.mention_for(job),
+                       factory_id=factory.id_or_warn(jobs.root))
     _step(warnings, f"No se pudo comentar en el PR #{number}",
           lambda: github.comment("pr", number, body))
     _step(warnings, f"No se pudo poner la label {review} en el issue #{issue_n}",
@@ -2402,7 +2563,7 @@ def register(subparsers) -> None:
     c = subparsers.add_parser("comment", help="Comenta en el issue o PR, firmado por un rol.",
                               description="Publica el archivo (o un texto de la espina con "
                                           "--voice) como comentario con el marcador "
-                                          f"{github.MARKER} y la firma del rol.")
+                                          "<!-- atta factory=<id> --> y la firma del rol.")
     c.add_argument("job", help="id del job")
     c.add_argument("--role", required=True, help="rol que firma: " + ", ".join(github.ROLES))
     text = c.add_mutually_exclusive_group(required=True)

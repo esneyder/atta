@@ -87,8 +87,10 @@ class ReopenTests(ReopenBase):
         self.assertTrue((self.root / ".worktrees" / new).is_dir())
         self.assertFalse(any("--delete" in c or "-D" in c or "remove" in c
                              for c in self.git_calls))
+        author = ["issue", "edit", "12", "--add-label", "by:@autora"]  # from each start
         self.assertEqual([c for c in self.gh_calls() if c[:2] not in (["issue", "view"],
-                                                                      ["api", "user"])], [])
+                                                                      ["api", "user"])],
+                         [author, author])
 
     def test_archive_is_ignored_by_list_queue_and_the_job_loader(self):
         self.rejected()

@@ -271,7 +271,8 @@ def add_cost(store: JobStore, jid: str, cost_usd) -> float | None:
 def advance(store: JobStore, jid: str, to: str, *, now: datetime | None = None,
             model: str | None = None, tier: str | None = None,
             tokens_in: int | None = None, tokens_out: int | None = None,
-            cost_usd: float | None = None, expect_from: str | None = None) -> dict:
+            cost_usd: float | None = None, expect_from: str | None = None,
+            answered_by: str | None = None) -> dict:
     """Move job `jid` to stage `to` under its lock; append the event, then save job.json.
 
     T12: the `pending_agent` that `atta next` recorded for the stage being left gives the event
@@ -308,6 +309,7 @@ def advance(store: JobStore, jid: str, to: str, *, now: datetime | None = None,
             job["id"], job["stage"], to, duration, now,
             model=model, tier=tier, tokens_in=tokens_in, tokens_out=tokens_out,
             cost_usd=event_cost, agent=agent, models=models, blocked_s=blocked,
+            answered_by=answered_by,
         )
         append_event(job_dir, event)
         store.save(new)

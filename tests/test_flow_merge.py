@@ -14,6 +14,7 @@ from atta.spine import config, flow, machine, store
 from atta.spine.events import read_events
 from atta.spine.timeutil import from_iso
 from flow_support import (
+    MARK,
     BASE_MAIN,
     BRANCH,
     FAIL_CHECK,
@@ -68,6 +69,16 @@ class MergeTests(MergeBase):
                               "La Reina integró el PR #101 en develop.\n")
         self.assertEqual(self.job()["stage"], "merged")
         self.assert_never_forced()
+
+    def test_unreadable_factory_id_after_the_merge_signs_without_it_and_warns(self):
+        # D6 (m3): the merge already happened; a bad .factory must not turn it into an error.
+        with mock.patch.object(flow.factory, "get_id", side_effect=PermissionError("denegado")):
+            code, out, err = self.merge()
+        self.assertEqual(code, 0, out)
+        self.assertIn("Aviso: no pude leer el id de la fábrica (denegado): firmé sin él.\n", err)
+        self.assertEqual(self.job()["stage"], "merged")
+        closing = [c for c in self.state().get("comments", []) if c["on"] == "issue"][-1]
+        self.assertTrue(closing["body"].startswith("<!-- atta -->\n"), closing["body"])
 
     # ---- T4b: the Cultivadora harvests the job once it is merged
 
@@ -141,7 +152,7 @@ class MergeTests(MergeBase):
                      if i.get("title") == "Ratchet: prohibir-eval")
         number = issue["number"]
         body = issue["body"]
-        self.assertTrue(body.startswith("<!-- atta -->\nLa Cultivadora vio esta lección en 2 "
+        self.assertTrue(body.startswith(MARK + "\nLa Cultivadora vio esta lección en 2 "
                                         "jobs y se puede convertir en una regla ast-grep del "
                                         "Filtro."), body)
         self.assertIn(f"Regla: {self.RATCHET_RULE}\n", body)

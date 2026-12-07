@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import support  # noqa: F401
-from atta.spine import baseline, cli, config, flow, issue as issue_md, machine, store
+from atta.spine import baseline, cli, config, flow, github, issue as issue_md, machine, store
 from atta.spine.events import read_events
 from atta.spine.timeutil import from_iso
 from flow_support import (
@@ -62,7 +62,7 @@ class QueueTests(FlowBase):
         self.assertEqual(reasons[5], "tiene la label atta:needs-info.")
         self.assertEqual(self.gh_by("issue", "list"),
                          [["issue", "list", "--label", "atta", "--state", "open", "--json",
-                           "number,title,body,url,labels", "--limit", "100"]])
+                           "number,title,body,url,labels,author", "--limit", "100"]])
 
     def test_concurrency_running_jobs_hold_slots(self):
         st = self.state()
@@ -94,7 +94,7 @@ class QueueTests(FlowBase):
     def test_table_output_in_spanish(self):
         out = self.ok("queue")
         lines = out.splitlines()
-        self.assertEqual(lines[0].split(), ["ACCIÓN", "ISSUE", "JOB", "ETAPA", "MOTIVO"])
+        self.assertEqual(lines[0].split(), ["ACCIÓN", "ISSUE", "AUTOR", "JOB", "ETAPA", "MOTIVO"])
         self.assertTrue(lines[1].startswith("new"))
         self.assertIn("#12", lines[1])
 
@@ -172,7 +172,7 @@ class StalledQueueTests(FlowBase):
         self.assertNotIn("sin avance", self.queue(10 ** 7)[1])
 
     def test_queue_writes_nothing_when_stalled(self):
-        jid = self.make_job(2, "build")
+        jid = self.make_job(2, "build", author="autora")  # queue backfills a missing author
         self.stamp(jid)
         path = self.jobs_dir / jid / "job.json"
         before = path.read_bytes()
@@ -185,7 +185,7 @@ class StalledQueueTests(FlowBase):
         self.assertNotIn("sin avance", out)
         self.assertIn("en curso en la etapa build.", out)
         row = json.loads(self.queue(5, "--json")[1])[0]
-        self.assertEqual(set(row), {"issue", "title", "job", "stage", "action", "reason"})
+        self.assertEqual(set(row), {"issue", "title", "job", "stage", "action", "reason", "author"})
 
 
 class BlockedByQueueTests(FlowBase):
@@ -384,7 +384,7 @@ class RefreshTests(FlowBase):
         self.assertEqual(job["stage"], "intake")
         last = read_events(self.store.job_dir(JID))[-1]
         self.assertEqual((last["from"], last["to"]), ("needs-info", "intake"))
-        self.assertEqual(self.gh_by("issue", "edit"),
+        self.assertEqual(self.gh_by("issue", "edit")[1:],
                          [["issue", "edit", "12", "--remove-label", "atta:needs-info"]])
         self.assertEqual(self.state()["issues"]["12"]["labels"], [{"name": "atta"}])
         self.assertEqual(self.gh_by("issue", "comment"), [])
@@ -397,7 +397,8 @@ class RefreshTests(FlowBase):
         self.assertEqual(self.job()["stage"], "intake")
         self.assertEqual([e for e in read_events(self.store.job_dir(JID))
                           if e.get("event") != "baseline"], [])
-        self.assertEqual(self.gh_by("issue", "edit"), [])
+        self.assertEqual(self.gh_by("issue", "edit"),
+                         [["issue", "edit", "12", "--add-label", "by:@autora"]])  # only start's
 
     def assert_refused(self, err_text):
         machine.advance(self.store, JID, "needs-info")
@@ -406,7 +407,8 @@ class RefreshTests(FlowBase):
         self.assertEqual((code, out, err), (2, "", err_text))
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.job()["stage"], "needs-info")
-        self.assertEqual(self.gh_by("issue", "edit"), [])
+        self.assertEqual(self.gh_by("issue", "edit"),
+                         [["issue", "edit", "12", "--add-label", "by:@autora"]])  # only start's
 
     def test_refused_when_the_issue_is_closed(self):
         self.answer(state="CLOSED")
@@ -427,6 +429,10 @@ class RefreshTests(FlowBase):
 
 class StartTests(FlowBase):
     def test_start_writes_quoted_issue_with_author_and_operator_comments_only(self):
+        # the operator login is cached per process: start from an empty cache so the pinned
+        # count (exactly one `gh api user`) does not depend on which test ran before
+        github.clear_operator_cache()
+        self.addCleanup(github.clear_operator_cache)
         self.assertEqual(self.ok("start", "12"), f"{JID}\n")
         job = self.job()
         self.assertEqual((job["issue"], job["stage"], job["issue_url"]),

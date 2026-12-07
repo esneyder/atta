@@ -36,22 +36,30 @@ def build(scratch):
         p.write_text(json.dumps(j, indent=2) + "\n")
         return dst / jid
 
-    d = clone(G, 38, "exportar-costo-csv", "Exportar el costo por job a CSV", "needs-info")
+    d = clone(G, 38, "exportar-costo-csv", "Exportar el costo por job a CSV", "needs-info",
+          author="Zoe")
     (d / "intake.md").write_text(
         "# Intake\nDECISION: NEEDS-INFO\n\n## Summary\nFalta saber el alcance.\n\n"
         "## Questions\n- ¿El CSV incluye los jobs cerrados o solo los activos?\n")
     clone("36-cifrar-tokens-de-sesion", 39, "redondeo-carrito",
           "Corregir el redondeo del total en el carrito", "awaiting-merge",
-          pr=52, pr_url="https://github.com/colonia/tienda/pull/52")
+          pr=52, pr_url="https://github.com/colonia/tienda/pull/52", author="Zoe")
     d = clone(G, 43, "hostil",
-              "Título hostil <img src=x onerror=alert(1)> y <script>alert(2)</script>", "spec")
+              "Título hostil <img src=x onerror=alert(1)> y <script>alert(2)</script>", "spec",
+              author="<img src=x onerror=window.__pwn=9>")
     (d / "spec.md").write_text(
         "# Spec <script>window.__pwn=1</script>\n\n"
         "<img src=x onerror=\"window.__pwn=2\"> texto\n\n"
         "[clic](javascript:window.__pwn=3) y [ok](https://example.org/x)\n\n"
         "**negrita** `<b>codigo</b>`\n\n```\n<script>window.__pwn=4</script>\n```\n")
     clone("36-cifrar-tokens-de-sesion", 53, "politica-reintentos",
-          "Revisar la política de reintentos del conductor", "needs-human")
+          "Revisar la política de reintentos del conductor", "needs-human", author="ana")
+
+    # T3 (S2): the first needs-human fixture job belongs to «ana» (the shared fixture has no authors).
+    p36 = dst / "36-cifrar-tokens-de-sesion" / "job.json"
+    j36 = json.loads(p36.read_text())
+    j36["author"] = "ana"
+    p36.write_text(json.dumps(j36, indent=2) + "\n")
 
     # T7 (S9): needs-human jobs, one per cause the panel checks. Their events say which stage sent
     # them to a person; the artifacts are written now, after that entry, so they count.

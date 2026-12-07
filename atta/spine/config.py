@@ -99,6 +99,21 @@ DEFAULTS = {
 OPTIONAL_LABELS = {"needs_review": "atta:needs-review", "ratchet": "atta:ratchet",
                    "bug": "bug"}
 
+# Optional `labels.author_prefix` (T1): prefix of the label that names who asked for a ticket
+# (`by:@ana`). Absent = DEFAULT_AUTHOR_PREFIX; an empty text turns the label off. At most 11
+# characters, so prefix + a 39-character login fits GitHub's 50-character label limit.
+DEFAULT_AUTHOR_PREFIX = "by:@"
+MAX_AUTHOR_PREFIX = 11
+
+
+def author_label(cfg: dict, login: str | None) -> str | None:
+    """The label that marks `login` as the author of a ticket, or None (no login or prefix off)."""
+    prefix = (cfg.get("labels") or {}).get("author_prefix", DEFAULT_AUTHOR_PREFIX)
+    if not login or not isinstance(prefix, str) or not prefix:
+        return None
+    return prefix + login
+
+
 MERGE_METHODS = ("merge", "squash", "rebase")
 BASELINE_MODES = ("off", "warn", "enforce")
 # C3: what a job does when its FILES: meet those of a job with open work (see overlap.py).
@@ -195,6 +210,10 @@ def validate(cfg: dict) -> dict:
     for key in OPTIONAL_LABELS:
         if key in labels and not (isinstance(labels[key], str) and labels[key]):
             raise _err(f"labels.{key} debe ser un texto no vacío.")
+    prefix = labels.get("author_prefix", DEFAULT_AUTHOR_PREFIX)
+    if not isinstance(prefix, str) or len(prefix) > MAX_AUTHOR_PREFIX:
+        raise _err(f"labels.author_prefix debe ser un texto de hasta {MAX_AUTHOR_PREFIX} "
+                   "caracteres (vacío apaga la label del autor).")
     if cfg["merge_method"] not in MERGE_METHODS:
         raise _err(f"merge_method «{cfg['merge_method']}» no es válido "
                    f"(usa: {', '.join(MERGE_METHODS)}).")

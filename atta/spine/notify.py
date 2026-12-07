@@ -123,6 +123,7 @@ def waiting(jobs_dir, project_name: str, now: datetime | None = None) -> list[di
         found.append({
             "project": project_name, "job": job["id"], "issue": job.get("issue"),
             "title": job.get("title"), "stage": job["stage"],
+            "author": None if job.get("author_is_bot") else job.get("author") or None,
             "since": job.get("stage_since"), "cause": cause_line(job, job_dir),
             "url": url, "issue_url": job.get("issue_url"), "pr_url": job.get("pr_url"),
         })
@@ -133,21 +134,33 @@ def board_url(port) -> str:
     return f"http://127.0.0.1:{port}/"
 
 
-def message(wait: dict, board_link: str) -> str:
-    """The notice as one line: «atta-video #21: la Exploradora pregunta: …» + links."""
+def who(wait: dict, mentions: dict | None = None) -> str:
+    """` @login` of the ticket's author, or ` <@ID>` (Slack) when `notify.mentions` maps it
+    (logins compare case-insensitively); empty without an author."""
+    author = wait.get("author")
+    if not author:
+        return ""
+    for login, member in (mentions or {}).items():
+        if login.casefold() == author.casefold():
+            return f" <@{member}>"
+    return f" @{author}"
+
+
+def message(wait: dict, board_link: str, mentions: dict | None = None) -> str:
+    """The notice as one line: «atta-video #21 @ana: la Exploradora pregunta: …» + links."""
     ref = f"#{wait['issue']}" if wait.get("issue") is not None else wait["job"]
-    parts = [f"{wait['project']} {ref}: {wait['cause']}"]
+    parts = [f"{wait['project']} {ref}{who(wait, mentions)}: {wait['cause']}"]
     if wait.get("url"):
         parts.append(wait["url"])
     parts.append(f"Hormiguero: {board_link}")
     return " — ".join(parts)
 
 
-def payload(wait: dict, board_link: str) -> dict:
+def payload(wait: dict, board_link: str, mentions: dict | None = None) -> dict:
     """Webhook body (Slack shows `text`). Only metadata: no file content, no secrets."""
-    return {"text": message(wait, board_link),
+    return {"text": message(wait, board_link, mentions),
             "atta": {"project": wait["project"], "job": wait["job"], "issue": wait.get("issue"),
-                     "stage": wait["stage"], "cause": wait["cause"], "url": wait.get("url"),
+                     "author": wait.get("author"), "stage": wait["stage"], "cause": wait["cause"], "url": wait.get("url"),
                      "board_url": board_link}}
 
 
@@ -244,12 +257,12 @@ class Channels:
         try:
             if channel == "sistema":
                 ref = f"#{wait['issue']}" if wait.get("issue") is not None else wait["job"]
-                body = f"{wait['project']} {ref}: {wait['cause']}"
+                body = f"{wait['project']} {ref}{who(wait)}: {wait['cause']}"
                 if wait.get("url"):
                     body += f"\n{wait['url']}"
                 return send_system(TITLE, body, runner=self._runner, which=self._which,
                                    platform=self._platform)
-            return send_webhook(self.settings["webhook"], payload(wait, board_link),
+            return send_webhook(self.settings["webhook"], payload(wait, board_link, self.settings.get("mentions")),
                                 opener=self._opener)
         except Exception as exc:
             return False, type(exc).__name__

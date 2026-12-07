@@ -53,7 +53,7 @@ class ScopeTests(HumanCommentBase):
             code, out, err = self.run_cmd("queue", "--json")
         self.assertEqual(code, 0, err)
         self.assert_untouched()
-        self.assertIn("Aviso: no apliqué el comentario del operador a", err)
+        self.assertIn("Aviso: no apliqué el comentario de @operador a", err)
         self.assertIn("disco", err)
 
 

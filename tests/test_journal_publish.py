@@ -63,7 +63,7 @@ class PostedTests(Base):
         self.assertEqual(len(found), 1)
         c = found[0]
         self.assertEqual((c["on"], c["number"]), ("issue", "12"))
-        self.assertTrue(c["body"].startswith(github.MARKER))
+        self.assertTrue(github.is_atta(c["body"]))
         self.assertIn(f"atta:journal job={JID} ", c["body"])
         self.assertIn("Agregar exportación a CSV", c["body"])
         self.assertIn("> Quiero exportar.", c["body"])

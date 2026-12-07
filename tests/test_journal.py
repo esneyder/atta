@@ -220,6 +220,17 @@ class EscalationTest(Base):
                          ["Desde: approve", "Por qué: No me animo sola.",
                           "Respuesta: Sigue, pero sin tocar la API."])
 
+    def test_answer_shows_who_answered_when_recorded(self):
+        d = self.job(stage="build")
+        write(d / "events.jsonl", "\n".join(json.dumps(e) for e in [
+            {"ts": "t1", "job": "5-a", "from": "review", "to": "needs-human"},
+            {"ts": "t2", "job": "5-a", "from": "needs-human", "to": "build",
+             "answered_by": "autora"},
+            {"ts": "t3", "job": "5-a", "from": "approve", "to": "needs-human"},
+        ]) + "\n")
+        write(d / "feedback-1.md", "listo")
+        self.assertIn("Respuesta de @autora: listo", self.render(d))
+
     def test_feedback_ten_is_newer_than_nine(self):
         d = self.job()
         write(d / "events.jsonl", json.dumps({"from": "gate", "to": "needs-human"}) + "\n")

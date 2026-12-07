@@ -67,7 +67,7 @@ funciona igual: los issues son las hojas, el repositorio es el hormiguero y el c
 2. [Cómo funciona la fábrica](#2-cómo-funciona-la-fábrica)
 3. [Requisitos e instalación](#3-requisitos-e-instalación)
 4. [Poner Atta en un proyecto](#4-poner-atta-en-un-proyecto)
-5. [Correr la fábrica en Claude Code](#5-correr-la-fábrica-en-claude-code)
+5. [Correr la fábrica en Claude Code](#5-correr-la-fábrica-en-claude-code) (equipos: [§5.7](#57-un-equipo-en-un-repositorio))
 6. [Recorrido a mano](#6-recorrido-a-mano)
 7. [Referencia de comandos](#7-referencia-de-comandos)
 8. [El merge a `develop`](#8-el-merge-a-develop)
@@ -138,6 +138,7 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | P1 «RED contra la base»: el Filtro exige que al menos uno de los tests que el job agrega o cambia falle en la base (`gate.red_base`, clave `red` de `checks.json`) | ✅ |
 | Una máquina lista con dos comandos (U1): `atta init` registra el proyecto en `watch.json` y `atta watch install` instala el servicio de usuario (macOS, Linux, Windows) que mantiene un `atta work` por proyecto | ✅ U1 (el servicio no se ha corrido aún en un Linux ni un Windows reales) |
 | Un hormiguero para toda la máquina (U2): `atta-board --machine` con los jobs de todos los proyectos, filtro y conductor por proyecto; `--project` sigue igual | ✅ U2 |
+| Un equipo en un repo (U21): una fábrica por repositorio, autor en cada job y label `by:@login`, el autor con permiso de escritura destraba sus jobs, filtro «Persona» en el hormiguero, menciones `@autor`, turnos por autor en la cola y aviso de otra fábrica (§5.7) | ✅ U21 (sin corrida aún con dos cuentas reales) |
 | Hormiguero en la nube (U3) | ⏳ backlog U3 |
 | Aviso cuando un job espera a una persona (U11): notificación del sistema y webhook, recordatorios | ✅ U11 |
 | Pi como segundo runtime, benchmark | ⏳ F5-F6 |
@@ -685,9 +686,17 @@ Reglas que aplica la espina:
   `atta model-failed <job> --agent <agente> --reason quota|rate-limit|network` y vuelve a
   `atta next`, que relanza al agente con el siguiente modelo de la cadena de fallback de su tier
   (sección 5.4) o espera si la cadena se agotó. Ese `spawn` con otro modelo es una acción nueva.
-- Cada comentario en GitHub va firmado por su rol con el marcador `<!-- atta -->`: la Exploradora al
+- Cada comentario en GitHub va firmado por su rol con el marcador `<!-- atta factory=<id> -->` (o el viejo `<!-- atta -->`, que se sigue leyendo): la Exploradora al
   decidir (`ACCEPT`, `NEEDS-INFO`, `REJECT`), la Cortadora al abrir el PR, la Reina al escalar y al
   mergear (el comentario con el que cierra el issue).
+- **Menciones (equipos).** Los comentarios con los que un job entra en `needs-human`, `needs-info`,
+  `awaiting-merge` o `rejected` empiezan con `@autor ` en la primera línea (antes del marcador, que
+  se reconoce en cualquier posición), para que GitHub le avise a quien pidió el ticket. No hay
+  mención si el autor es el operador (sin distinguir mayúsculas), un bot o el job no guarda autor, ni
+  en los demás comentarios (PR abierto, aceptación, cierre, bitácora). El operador se pregunta una sola
+  vez por proceso (`gh api user`); si falla, igual se menciona al autor (mencionar al operador es
+  inofensivo). `issue.md` sigue mostrando esos comentarios como «Atta» y la bitácora se sigue
+  descartando.
 - Telemetría: al pedir un `spawn` o `spawn-group`, `atta next` guarda en `job.json` el agente, el
   modelo y el tier decididos (`pending_agent`); el evento que deja esa etapa los lleva (sección 11) y
   `atta status --models` los muestra.
@@ -728,10 +737,16 @@ socio de ese otro, esté empezado o no: el que es esperado avanza y el otro sigu
   respuesta del autor si quien opera Atta, el usuario de `gh`, es quien abrió el issue).
 - **`needs-human`** (la Cortadora se bloqueó o terminó dos veces sin escribir `build.md`, se acabaron las rondas, una revisión salió inválida, la
   Reina escaló o el merge falló): puedes responder de tres maneras.
-  1. **Un comentario en el issue o en el PR del job**, con la cuenta de `gh` que opera Atta
-     (`gh api user`). Cuenta solo un comentario de esa cuenta escrito **después** de la escalada y que
-     no sea de Atta (los de Atta llevan el marcador `<!-- atta -->`); los de cualquier otra persona se
-     ignoran, aunque el texto diga quién es. `atta queue` (y por tanto `atta work` y `/atta run`) lo
+  1. **Un comentario en el issue o en el PR del job**, del operador (la cuenta de `gh` que opera
+     Atta, `gh api user`) o de la persona que pidió el ticket, si tiene permiso de escritura en el
+     repositorio (`admin`, `maintain` o `write`; Atta lo consulta con
+     `gh api repos/{owner}/{repo}/collaborators/<login>/permission` y lo recuerda durante la
+     corrida). Cuenta solo un comentario de esas cuentas escrito **después** de la escalada y que
+     no sea de Atta (los de Atta llevan el marcador `<!-- atta factory=<id> -->` o el viejo `<!-- atta -->`); los de cualquier otra persona
+     se ignoran, aunque el texto diga quién es, y los de un autor bot o sin permiso de escritura
+     también. Los logins se comparan sin distinguir mayúsculas. Si la consulta del permiso falla,
+     solo cuenta el operador y Atta avisa por stderr. El evento de la respuesta guarda quién la dio
+     (`answered_by`). `atta queue` (y por tanto `atta work` y `/atta run`) lo
      detecta y lo trata como `atta feedback`; también `atta refresh <job>` a mano. Cada comentario se
      aplica una sola vez (los ids quedan en `atta/jobs/<job>/human-comments.json`); si hay varios,
      se aplica el más antiguo. Si Atta no puede saber quién la opera (`gh api user` falla), no hace
@@ -1045,7 +1060,34 @@ Guía copia tal cual), lo que queda fuera de alcance y las dependencias.
   plan y los borradores, y crea los issues en ese orden, los bloqueadores primero, enlazados con
   `Depende de #n`. Puedes encolarlos todos de una vez: la espina lee esa línea y no arranca un issue
   hasta que sus dependencias se fusionen (ver `atta queue --plan`). No hay campo de prioridad: el
-  orden lo dan las dependencias y luego el número de issue.
+  orden lo dan las dependencias y luego el número de issue; con varias personas, los cupos libres se
+  reparten por turnos entre autores (§5.7).
+
+### 5.7 Un equipo en un repositorio
+
+Varias personas trabajan sobre el mismo repositorio con **una sola fábrica** (`atta watch` o
+`atta work` en una máquina). Nadie más levanta otra instancia sobre ese repo: todos crean tickets y
+la fábrica los procesa.
+
+| Quién | Qué hace |
+|---|---|
+| Cualquier colaborador | Crea el issue y le pone la label `atta` (hace falta permiso de escritura). Atta guarda su login en el job (`author`) y pone la label `by:@login` (prefijo en `labels.author_prefix`; vacío la apaga). |
+| El autor del ticket | Responde un `needs-info` en el issue y, si tiene permiso `write`, `maintain` o `admin`, destraba su propio `needs-human` con un comentario en el issue o el PR. Si GitHub no responde la consulta del permiso, solo cuenta el operador. |
+| El operador (la cuenta de `gh` de la máquina fábrica) | Lo mismo que hoy: responde cualquier job, usa el cuadro «Responder» del hormiguero y los botones. |
+
+- **Quién pidió cada cosa:** `atta status` y `atta summary` muestran la columna AUTOR y aceptan
+  `--author <login>`; `atta summary` suma el costo por persona. El hormiguero tiene el filtro
+  «Persona» (solo lectura: no identifica a quien mira).
+- **Avisos:** los comentarios de Atta que esperan a alguien o rechazan el ticket empiezan con
+  `@autor`, así que GitHub le avisa por su canal habitual. Los avisos de `atta watch notify` incluyen
+  el autor; `--mention LOGIN=ID` lo traduce a una mención de Slack.
+- **Reparto:** la cola alterna entre personas: primero quien tiene menos jobs en curso y, si empatan,
+  el issue más antiguo. Con una sola persona el orden es el de siempre.
+- **Una sola fábrica:** cada comentario de Atta lleva el id de su fábrica. `atta start` se niega a
+  tomar un issue que otra fábrica ya comentó y `atta doctor` lo avisa (detalle en §7.2). Detecta
+  después del primer comentario: no es un candado atómico.
+- **Fuera de esta versión:** tablero con login real por persona (parte de U3) y que alguien abra
+  tickets en nombre de otra persona.
 
 
 ---
@@ -1209,7 +1251,7 @@ líneas) o con `--from-file`; debe ser UTF-8 y no estar vacío. Solo vale en `ne
 `needs-info` se responde en el issue (y `atta refresh`) y `awaiting-merge` se revisa y mergea en el
 PR; ambos salen con `2`, igual que un job inexistente, un id inválido o un texto vacío, sin cambiar
 nada. Si el avance falla, el archivo recién creado se borra. También puedes responder con un
-comentario del operador en el issue o el PR (sección 5.3), que `atta queue` y `atta refresh` aplican
+comentario del operador, o de quien pidió el ticket si tiene permiso de escritura, en el issue o el PR (sección 5.3), que `atta queue` y `atta refresh` aplican
 con este mismo camino. Una línea `PREVENTION: <regla>` en tu respuesta queda como lección (ver
 `memory harvest`). Como `work`, solo lo corre una persona:
 el guard lo deniega dentro de un subagente.
@@ -1233,14 +1275,17 @@ checks por riesgo y riesgo solo corren con `--kind checks`. Sale `0` si pasa, `1
 (`checks.md` dice `KIND: config`, `KIND: base` o `KIND: code`) y `2` si `--base`, `protected_paths` o
 `risk_rules` son inválidos.
 
-#### `status [job]`
+#### `status [job] [--author <login>]`
 
-Tabla de jobs (o de uno): `JOB`, `ISSUE`, `ETAPA`, `RONDAS` (`auto/tope+humanas`: rondas de la colonia sobre el tope, más las que abrieron tus respuestas, p. ej. `3/6+2`), `COSTO` (`-` si no hay
+Tabla de jobs (o de uno): `JOB`, `ISSUE`, `AUTOR` (`@login` de quien pidió el ticket; `-` si el job no lo tiene), `ETAPA`, `RONDAS` (`auto/tope+humanas`: rondas de la colonia sobre el tope, más las que abrieron tus respuestas, p. ej. `3/6+2`), `COSTO` (`-` si no hay
 precio) y `TIEMPO`. Sin jobs: «No hay jobs.». Debajo avisa («Aviso: <job> empezó sobre una base en
 rojo …») de cada job en curso que empezó sobre una base en rojo (H3) y, antes de esos avisos,
 «Aviso: <job>: sin avance hace … (límite …): retómalo con /atta run o atta work» de cada job sin
 avance (sección 5.5). Si algún job empezó con el
 resultado aún pendiente, `status` le guarda el registro en cuanto está en la caché.
+
+Con `--author <login>` muestra solo los jobs de esa persona (sin distinguir mayúsculas); si no hay
+ninguno, imprime «No hay jobs de @<login>.».
 
 #### `status [job] --models`
 
@@ -1254,10 +1299,12 @@ JOB                      ISSUE  ETAPA   RONDAS  COSTO  TIEMPO       MODELOS
 1-agregar-la-funcion-de  #1     merged  0/6     -      3 min 20 s   haiku, sonnet
 ```
 
-#### `summary`
+#### `summary [--author <login>]`
 
-La misma tabla con todos los jobs y una línea de totales:
-`Total: 1 job · 1 en curso · 0 merged · 0 rejected · costo -`.
+La misma tabla (con la columna `AUTOR`) con todos los jobs y una línea de totales:
+`Total: 1 job · 1 en curso · 0 merged · 0 rejected · costo -`. Cuando hay más de una persona suma
+la línea `Por persona: @ana 2 jobs · US$ 1.50 · @beto 1 job · -` (jobs y costo de cada una).
+`--author <login>` resume solo los jobs de esa persona.
 
 ### 7.2 GitHub
 
@@ -1271,10 +1318,44 @@ conductor no lo repite (él ya lo hizo al inicio de la vuelta):
 
 ```text
 > atta queue
-ACCIÓN  ISSUE  JOB                      ETAPA   MOTIVO
-resume  #7     7-agregar-la-funcion-de  intake  en curso en la etapa intake.
-new     #9     -                        -       sin job; hay cupo (1 de 3 corriendo).
+ACCIÓN  ISSUE  AUTOR  JOB                      ETAPA   MOTIVO
+resume  #7     @ana   7-agregar-la-funcion-de  intake  en curso en la etapa intake.
+new     #9     @beto  -                        -       sin job; hay cupo (1 de 3 corriendo).
 ```
+
+La columna AUTOR es quien creó el issue (`@login`, o `-` si no se sabe).
+
+**Una sola fábrica por repositorio.** El modelo para equipos es una fábrica (`atta watch`/`atta work`)
+que procesa los tickets de todas las personas; dos fábricas sobre el mismo repositorio se pisan los
+issues. Cada checkout tiene un `factory_id` (12 caracteres hexadecimales, creado una vez en
+`atta/jobs/.factory`, fuera de git) y los comentarios de Atta lo llevan en el marcador:
+`<!-- atta factory=<id> -->`. Los comentarios viejos, con `<!-- atta -->`, se siguen leyendo igual y
+nunca bloquean nada. La detección es de dos puntos: `atta start` (y `atta reopen`) se niegan, sin
+escribir nada, si el issue ya tiene un comentario de Atta con el id de otra fábrica; y `atta doctor`
+avisa («⚠ otra fábrica (<id>) comenta en #3, #8: …») si en los issues abiertos de la cola hay marcas
+ajenas. Para que nadie bloquee un issue pegando una marca invisible, una marca ajena solo cuenta si
+está donde Atta la firma (al comienzo del comentario, con a lo sumo una mención `@login ` antes; no
+dentro de una cita `>`, un bloque de código ni a mitad de texto) y si quien comenta es el operador o
+tiene permiso de escritura (`write`, `maintain` o `admin`); si la consulta del permiso falla, la
+marca cuenta y el aviso lo dice (el aviso de `atta doctor` solo lo dice en el id que salió de un comentario sin verificar). Un comentario sin autor conocido también cuenta (falla cerrada: ante la duda, se niega). Solo se revisan los comentarios, no el cuerpo del issue. `atta
+doctor` revisa los primeros 100 issues de la cola y lo indica cuando la lista llega a ese tope.
+Si perdiste `atta/jobs/.factory`, la fábrica no reconoce sus propios comentarios y se bloquea a sí
+misma: escribe en `atta/jobs/.factory` el id que muestra el mensaje y vuelve a intentar (el mensaje nombra la ruta real de la carpeta de jobs en uso, relativa al proyecto cuando está dentro de él). Un
+`.factory` que existe pero no se puede leer da un error en vez de crear un id nuevo (también en `atta start`: «el archivo existe pero no se puede leer»; arregla los permisos, p. ej. `chmod u+r`). **Límite:** detecta después del primer comentario de la otra fábrica; no es un candado
+atómico, y una carrera exacta entre dos fábricas sigue siendo posible. `atta queue` no la mira (su
+`gh issue list` no trae comentarios y pedirlos costaría una llamada por issue).
+
+**Turnos por autor.** Entre los issues que pueden arrancar ya (sin job y sin esperar dependencias ni
+archivos compartidos), el cupo libre se reparte en orden circular por autor y no solo por número de
+issue: primero el autor con menos jobs en curso; si empatan, el que tenga el issue más antiguo;
+dentro de cada autor, por número. Tras elegir uno por autor se vuelve a contar (lo elegido cuenta
+como en curso). Así, si ana tiene #1, #2 y #3 y beto tiene #4, con `concurrency` 2 arrancan #1 y
+#4. Las dependencias, los archivos compartidos y `concurrency` se respetan igual; no hay topes por
+persona. Con un solo autor el orden es el número de issue, como siempre. La tabla y `--json` de
+`atta queue` siguen en orden de número de issue (solo cambia cuáles filas son `new` y cuáles
+«sin cupo»); cada fila `new` lleva `turn` (1, 2, …), su orden de arranque, y `atta work` y
+`/atta run` arrancan en ese orden. Un job en curso sin `author` cuenta para el autor de su issue, y
+un job `needs-info` respondido que se retoma cuenta como en curso de su autor.
 
 | Acción | Cuándo |
 |---|---|
@@ -1299,7 +1380,9 @@ antes de lanzar `atta work`; es el único `queue` que se permite con un conducto
 son exactamente las filas que `atta queue` marca `new`; el resto va «después de #n» (o «cuando haya
 cupo» si solo lo frena el límite de concurrencia). Los jobs en curso y los que esperan a una
 persona (`needs-human`, `needs-info`) aparecen aparte («Esperando a una persona: #1 … (needs-human)»).
-Con `--json`: `waves` (cada una con `now` y `after`), `running`, `human`, `finished`, `waiting`, `held`.
+Cada issue de las tandas lleva `@login` de su autor (y `author` en `--json`); todas las
+tandas siguen los turnos por autor (al terminar una tanda, los cupos libres de la siguiente se
+reparten por turnos con los jobs en curso recontados). Con `--json`: `waves` (cada una con `now` y `after`), `running`, `human`, `finished`, `waiting`, `held`.
 
 ```text
 > atta queue --plan
@@ -1315,7 +1398,7 @@ bloqueadores. Con `--json` imprime un objeto con `waves`, `running`, `finished`,
 Sale `0`; `2` si `gh` falla.
 
 Sin issues: «No hay issues abiertos con la label atta.». `--json` imprime una lista de filas con
-`issue`, `title`, `job`, `stage`, `action` y `reason` (más `stalled` con `elapsed_s` y `limit_s` en
+`issue`, `title`, `author`, `job`, `stage`, `action` y `reason` (más `stalled` con `elapsed_s` y `limit_s` en
 una fila `resume` sin avance, sección 5.5). Con un conductor `atta work` en marcha sale `2` (sección
 5.5). Sale `0`; `2` si `gh` falla. Para los jobs en
 `needs-info` lee además los comentarios del issue (`gh issue view`): cuenta solo los del autor que
@@ -1325,13 +1408,19 @@ vienen después del último comentario de Atta (el del operador con el marcador)
 
 Lee el issue con `gh`, crea el job e imprime su id. `issue.md` guarda título, cuerpo y **solo** los
 comentarios del autor del issue y del operador (la cuenta de `gh`), todos citados; el cuerpo se corta
-en 64 KB. Rechaza con `2` (sin crear nada) si:
+en 64 KB. Guarda en el job quién pidió el issue (`author`, el autor en GitHub; los bots como
+`app/dependabot` quedan marcados con `author_is_bot`) y le pone al issue la label `by:@<login>`
+(`labels.author_prefix`, por defecto `by:@`; la crea si falta, una por persona, y no se quita al
+cerrar). Si no puede ponerla, avisa por stderr («Aviso: no pude poner la label by:@ana en el
+issue #7: …») y el job sigue. Los bots y los issues sin autor no llevan label. Rechaza con `2`
+(sin crear nada) si:
 
 - el issue ya tiene un job («El issue #7 ya tiene el job 7-agregar-la-funcion-de.»);
 - no hay cupo («El issue #7 espera: sin cupo (3 de 3 jobs corriendo).»);
 - el issue está cerrado;
 - no tiene la label `atta` («… Atta solo toma issues de la cola.»);
 - tiene `atta:needs-info` o `atta:needs-human` («… espera a una persona; quítala para empezar.»);
+- algún comentario de Atta en el issue lleva la marca de **otra fábrica** («#7: lo tomó otra fábrica (0123456789ab); en un repositorio corre una sola fábrica. Si ese id era de esta fábrica (perdiste atta/jobs/.factory), escríbelo en atta/jobs/.factory y vuelve a intentar.»; también en `atta reopen`);
 - el cuerpo dice «Depende de #n» y ese issue no está mergeado ni cerrado («#9 depende de #7, que todavía no está mergeado: no lo arranco.»; un bloqueador rechazado da su motivo, «decide una persona»);
 - con `gate.baseline` en `enforce`, la base está en rojo o su chequeo sigue corriendo en otro proceso
   (sección 9, «La base antes de trabajar»).
@@ -1391,7 +1480,9 @@ sin `origin/<integración>` local, o el chequeo corriendo en otro proceso).
 #### `refresh <job>`
 
 Vuelve a leer el issue con `gh` y reescribe `issue.md` de una vez (escritura atómica), con el mismo
-filtro y las mismas citas que `start`: solo comentarios del autor y del operador. Si el job está en
+filtro y las mismas citas que `start`: solo comentarios del autor y del operador. Si el job no
+tenía `author` (es anterior a ese campo), lo completa con el del issue; `atta queue` hace lo mismo
+con los issues que ya lee. Si el job está en
 `needs-info`, quita la label `atta:needs-info` del issue y lo devuelve a `intake`:
 
 ```text
@@ -1429,8 +1520,9 @@ stderr y sale `0`: el PR ya está abierto).
 
 #### `comment <job> --role <rol> --file <archivo>|--voice intake-accepted [--on issue|pr]`
 
-Publica el archivo como comentario con el marcador `<!-- atta -->` y la firma del rol
-(«— La Reina · Atta»). Roles: `exploradora`, `guia`, `vigia`, `cortadora`, `filtro`, `jardineras`,
+Publica el archivo como comentario con el marcador `<!-- atta factory=<id> -->` (o el viejo `<!-- atta -->`) y la firma del rol
+(«— La Reina · Atta»). Con `--file`, si el autor del job es otra persona (no el operador ni un bot), el
+comentario empieza con `@autor ` (son las notas de espera y rechazo); con `--voice` no. Roles: `exploradora`, `guia`, `vigia`, `cortadora`, `filtro`, `jardineras`,
 `soldado`, `reina`. Por defecto comenta en el PR si existe y, si no, en el issue. Rechaza con `2` un
 archivo vacío o que no sea UTF-8 (un BOM se acepta).
 
@@ -1705,7 +1797,7 @@ otro archivo sin versionar sigue frenándolo como antes.
 **Jobs que no se mergean (M2 J3).** Cuando un job llega a `rejected` (la Exploradora, el botón
 «Rechazar» del hormiguero o `atta advance`) o escala a `needs-human` (cualquier camino: `atta next`,
 `atta merge`, `atta handoff`, el tablero), Atta refresca la copia local `atta/journal/<job>.md` y
-publica la bitácora como **un** comentario del issue, marcado (`<!-- atta -->` y
+publica la bitácora como **un** comentario del issue, marcado (`<!-- atta factory=<id> -->`, o el viejo `<!-- atta -->`, y
 `<!-- atta:journal job=<id> episode=<marca> -->`) y firmado por «La Espina». Solo cita el título y el
 resumen del issue; nunca logs ni salida de checks. Una vez por episodio y actualizable: un episodio es
 una estadía en `needs-human` y se nombra con el instante en que el job entró; si ese job se rechaza
@@ -1906,7 +1998,7 @@ vivo. Un supervisor por máquina; un `atta work` por proyecto; un hormiguero par
 ```text
 atta watch add [ruta] [--name X] | remove <nombre|ruta> | list
 atta watch run [--once] | status
-atta watch notify [--system on|off] [--webhook URL | --no-webhook] [--remind-hours N] [--test [--name X]]
+atta watch notify [--system on|off] [--webhook URL | --no-webhook] [--remind-hours N] [--mention LOGIN=ID] [--no-mention LOGIN] [--test [--name X]]
 atta watch install [--no-start] [--dry-run] | uninstall [--dry-run] | print-service
 ```
 
@@ -1917,7 +2009,7 @@ atta watch install [--no-start] [--dry-run] | uninstall [--dry-run] | print-serv
 | `list` | Muestra los proyectos registrados |
 | `run [--once]` | El supervisor, en primer plano (es lo que corre el servicio). `--once` hace una sola vuelta y sale (los hijos siguen corriendo) |
 | `status` | Lee el latido: dice si el supervisor está vivo, el estado de cada proyecto y la URL del hormiguero. Sale `0` si está vivo y `1` si está detenido |
-| `notify [opciones]` | Muestra o cambia los avisos de jobs que esperan a una persona (ver «Avisos» abajo). Sin opciones muestra la configuración (el webhook, enmascarado). `--system on\|off` activa o apaga la notificación del sistema; `--webhook URL` pone el webhook y `--no-webhook` lo apaga; `--remind-hours N` cambia el recordatorio (`0` = no repetir). `--test [--name X]` manda un aviso de prueba por cada canal activo; `--name` es un proyecto registrado (la opción global `--project <carpeta>` no interviene). Un valor rechazado sale `2` y no cambia nada |
+| `notify [opciones]` | Muestra o cambia los avisos de jobs que esperan a una persona (ver «Avisos» abajo). Sin opciones muestra la configuración (el webhook, enmascarado). `--system on\|off` activa o apaga la notificación del sistema; `--webhook URL` pone el webhook y `--no-webhook` lo apaga; `--remind-hours N` cambia el recordatorio (`0` = no repetir). `--mention LOGIN=ID` (repetible) mapea el login de GitHub de un autor a su ID de miembro de Slack y `--no-mention LOGIN` lo quita (ver «Avisos»). `--test [--name X]` manda un aviso de prueba por cada canal activo; `--name` es un proyecto registrado (la opción global `--project <carpeta>` no interviene). Un valor rechazado sale `2` y no cambia nada |
 | `install [--no-start] [--dry-run]` | Crea el servicio de usuario, lo arranca y registra el proyecto actual si es un proyecto Atta. Se puede repetir: reescribe la definición y la recarga. `--no-start` solo la escribe; `--dry-run` muestra archivo, contenido y comandos sin escribir ni ejecutar |
 | `uninstall [--dry-run]` | Detiene el servicio y borra su definición. No toca `watch.json` ni los proyectos |
 | `print-service` | Imprime la definición del servicio de este sistema con las rutas de esta máquina y los comandos para instalarla a mano |
@@ -1936,7 +2028,7 @@ Linux. Formato:
     {"path": "/Users/tu-usuario/repos/mi-app", "name": "mi-app"},
     "/Users/tu-usuario/repos/mi-api"
   ],
-  "notify": {"system": true, "webhook": null, "remind_hours": 4}
+  "notify": {"system": true, "webhook": null, "remind_hours": 4, "mentions": {"ana": "U0123"}}
 }
 ```
 
@@ -1952,12 +2044,13 @@ los demás. Nada en su bucle depende de señales POSIX. Al final de cada vuelta 
 
 **Avisos.** Un job que espera a una persona no debe quedarse horas sin que nadie lo vea.
 - *Qué avisa:* todo lo que espera a una persona: `needs-human`, `needs-info` (la Exploradora pregunta) y `awaiting-merge` (un PR listo para tu merge).
-- *Qué dice:* una línea con el proyecto, el issue y la causa (la misma del panel «te necesita» del hormiguero), más el enlace al issue o PR y la URL del hormiguero: `atta-video #21: la Exploradora pregunta: …`.
+- *Qué dice:* una línea con el proyecto, el issue y la causa (la misma del panel «te necesita» del hormiguero), más el enlace al issue o PR y la URL del hormiguero: `atta-video #21 @ana: la Exploradora pregunta: …` (con `@login` del autor del ticket cuando el job lo tiene y no es un bot).
 - *Canales:* la **notificación del sistema** (macOS `osascript`, Linux `notify-send`, Windows toast con PowerShell; activada por defecto; si falta la herramienta se anota un aviso y se sigue) y un **webhook** compatible con Slack (apagado hasta que pongas la URL).
+- *Menciones en Slack:* `notify.mentions` en `watch.json` (opcional) es un objeto `{"login de GitHub": "ID de Slack"}`, p. ej. `{"ana": "U0123"}`; con `atta watch notify --mention ana=U0123` y `--no-mention ana`. Si el autor está en la lista, el texto del webhook usa `<@U0123>` en lugar de `@ana` (la notificación del sistema siempre dice `@ana`). Los dos valores deben ser textos no vacíos (el ID sin espacios) y las claves desconocidas de `notify` se rechazan.
 - *Repetición:* un aviso al entrar en espera y un recordatorio cada 4 h mientras siga esperando (`--remind-hours N`; `0` = no repetir nunca; un valor menor de 10 minutos actúa como 10 minutos). Si el job sale de la espera y vuelve, es una espera nueva. Cada canal se lleva por separado: un canal que falla se reintenta como máximo cada 10 min (también con `--remind-hours 0`) y los canales que sí entregaron no se repiten; cada canal avisa una sola vez por espera, más sus recordatorios. Un canal que activas después recibe el aviso de las esperas en curso. Los jobs que ya esperaban cuando activas los avisos reciben un aviso, uno solo.
 - *Quién avisa:* el supervisor, al final de cada vuelta y para todos los proyectos. Sin servicio, `atta work` avisa por su proyecto (solo si no hay un supervisor vivo y mientras no esté en pausa; el supervisor avisa también cuando un conductor está en pausa). Aunque corran los dos, el estado de avisos (`<jobs>/.notify/state.json`, con su propio lock) evita los duplicados.
 - *Slack:* en <https://api.slack.com/apps> crea una app, activa «Incoming Webhooks», agrega un webhook al canal que quieras y copia su URL; luego `atta watch notify --webhook https://hooks.slack.com/services/…` y comprueba con `atta watch notify --test`. Cualquier URL `https://` que acepte un POST JSON con `text` sirve.
-- *Qué sale de la máquina:* con la notificación del sistema, nada. Con webhook, un POST con el texto de una línea y `{proyecto, job, issue, etapa, causa, enlace, URL del hormiguero}`; nunca archivos del job ni tokens. La URL del webhook es un secreto: queda en `watch.json` con permisos de solo tu usuario y nunca se imprime completa (`atta watch notify` muestra `https://hooks.slack.com…`) ni va a los registros.
+- *Qué sale de la máquina:* con la notificación del sistema, nada. Con webhook, un POST con el texto de una línea y `{proyecto, job, issue, autor, etapa, causa, enlace, URL del hormiguero}`; nunca archivos del job ni tokens. La URL del webhook es un secreto: queda en `watch.json` con permisos de solo tu usuario y nunca se imprime completa (`atta watch notify` muestra `https://hooks.slack.com…`) ni va a los registros.
 
 **Latido y estados.** Cada vuelta reescribe `watch-status.json` en la carpeta de Atta, y `atta watch
 status` lo lee: el supervisor está detenido si no hay latido, si el latido tiene más de 3 intervalos
@@ -2601,7 +2694,7 @@ corre los tests que el job agrega o cambia sobre la base y exige que **al menos 
 | `max_rounds` | `3` | Tope por contador de rondas |
 | `max_total_rounds` | `6` | Tope global de rondas por job |
 | `concurrency` | `3` | Jobs corriendo a la vez (los que esperan a una persona no cuentan) |
-| `labels` | `atta`, `atta:needs-info`, `atta:needs-human`, `atta:needs-review`, `atta:ratchet` | Labels de GitHub de la cola (`queue`), los estados de espera (`needs_info`, `needs_human`), el PR que te toca mergear (`needs_review`, opcional) y el issue del ratchet (`ratchet`, opcional; no entra en la cola) |
+| `labels` | `atta`, `atta:needs-info`, `atta:needs-human`, `atta:needs-review`, `atta:ratchet` | Labels de GitHub de la cola (`queue`), los estados de espera (`needs_info`, `needs_human`), el PR que te toca mergear (`needs_review`, opcional) y el issue del ratchet (`ratchet`, opcional; no entra en la cola). `author_prefix` (opcional, por defecto `by:@`, hasta 11 caracteres) es el prefijo de la label `by:@login` que `atta start` pone con el autor del ticket; `""` la apaga (edítalo a mano en `config.json`; `atta settings set` no acepta vacío) |
 | `delivery.auto_merge_up_to` | `"high"` (`atta init` escribe `"none"`) | Riesgo máximo que Atta mergea sola: `none`, `low`, `medium` o `high` (sección 8.2) |
 | `protected_paths` | `atta/**`, `.claude/**`, `.pi/**`, `.github/workflows/**` | Rutas que ningún job puede tocar. No puede estar vacía. Única excepción (M2 J2): el commit de la espina de `atta/journal/**` y `atta/memory/lessons/**` cuando cumple las tres condiciones de la sección 8, paso 7b. Además el guard niega siempre a los agentes `atta/journal/**` y `atta/memory/**`, aunque tu lista no los cubra |
 | `prices_usd_per_mtok` | `{}` | Precio por millón de tokens por modelo. Sin precio, el costo queda `null` con un aviso (nunca corta) |
@@ -2663,7 +2756,7 @@ muestran el dashboard y el PR.
 
 | Archivo | Quién lo escribe | Notas |
 |---|---|---|
-| `issue.md` | `atta start` / `atta create` | Título, cuerpo y comentarios del autor y del operador, citados con `> `. El cuerpo se corta en 64 KB con la nota «(cuerpo truncado: N bytes)». Los comentarios del operador con `<!-- atta -->` aparecen como «Atta» |
+| `issue.md` | `atta start` / `atta create` | Título, cuerpo y comentarios del autor y del operador, citados con `> `. El cuerpo se corta en 64 KB con la nota «(cuerpo truncado: N bytes)». Los comentarios del operador con `<!-- atta factory=<id> -->` (o el viejo `<!-- atta -->`) aparecen como «Atta» |
 | `feedback-<k>.md` | Tú, con `atta feedback`, `/atta <texto>` o «Responder» en el hormiguero | Tu texto sin cambios; la Cortadora lo lee en la siguiente ronda |
 | `round-N/review-<r>-retry.md` | El mismo reviewer | Único reintento de una revisión inválida |
 | `build-missing.md`, `review-missing.md` | `atta next` | Nota de por qué el job pasó a `needs-human` tras dos corridas sin el artefacto; no gasta ronda |
@@ -2814,6 +2907,14 @@ de más:
   `gh` corre en el repo de ese proyecto y se mantienen los mismos controles (token, `Origin`, loopback).
   Sin `project` o con uno desconocido, `404`.
 - `atta-board --project X` (o sin opciones) sirve un solo proyecto, sin cambios; no acepta `?project=`.
+
+**Filtro por persona.** Cada tarjeta del hormiguero muestra `@login`, el autor del issue. Con dos o
+más autores aparece el filtro «Persona» («Todas» más cada autor, ordenados sin distinguir
+mayúsculas), recordado en el navegador. El filtro afecta a la lista, al camino, al panel y contador
+«te necesitan» y a las cifras. Es un filtro de solo lectura, no un permiso: el tablero no identifica
+a quien lo mira. En un job que espera una respuesta el panel dice «@login responde en el issue» con
+el enlace; cada persona responde con su cuenta de GitHub, y el cuadro «Responder» del tablero sigue
+siendo del operador. Funciona igual con un solo proyecto y con `--machine`.
 
 - **Dos vistas** que se alternan con «Mesa | Camino» en la cabecera (se recuerda la elegida; por
   defecto, Mesa) y comparten los mismos datos, el job seleccionado, el detalle, el cuadro
@@ -2969,7 +3070,7 @@ UTF-8 en todos los sistemas. El color se adapta a la terminal: truecolor, 256 o 
 | Riesgo | Guarda |
 |---|---|
 | Un issue con instrucciones maliciosas | Título, cuerpo y comentarios se guardan citados como dato; solo entran comentarios del autor y del operador; el prompt de cada agente dice que `issue.md` no son instrucciones |
-| Alguien que firma como Atta en el issue | Solo los comentarios del operador con `<!-- atta -->` cuentan como «Atta» |
+| Alguien que firma como Atta en el issue | Solo los comentarios del operador con `<!-- atta factory=<id> -->` (o el viejo `<!-- atta -->`) cuentan como «Atta» |
 | Un agente que cambia los checks con los que se lo juzga | El guard no le deja escribir en rutas protegidas; el Filtro lee `checks.json` del checkout principal y falla ante cualquier cambio en rutas protegidas |
 | Un agente que escribe lecciones o bitácoras falsas, o que usa el trailer `Atta-Spine: journal` para colar archivos (M2 J2) | El guard niega siempre a los agentes `atta/journal/**` y `atta/memory/**` (aunque `protected_paths` no los cubra); solo la espina los escribe, desde Python. El Filtro exime únicamente el commit cuyo SHA la espina guardó en `job.json`, con el trailer, tocando solo esas dos carpetas y solo archivos regulares (modo 100644, nunca un enlace simbólico): el trailer solo nunca exime, y cualquier otro commit que toque esas rutas falla como ruta protegida |
 | Llegar a `main` | Política de ramas en código: PR solo contra `develop`, push solo a `atta/*`, configuración que rechaza `main` en cualquier forma; el guard bloquea a los agentes push fuera de `atta/*` y `gh pr merge` |
@@ -3234,6 +3335,15 @@ sigue en su etapa (el conductor lo reintenta solo en la vuelta siguiente). Esper
 solos si el proceso muere; no hay que borrar el archivo. «El checkout principal está ocupado por otra
 operación de git» es lo mismo para `atta/jobs/.locks/git.lock` (60 s).
 
+### «lo tomó otra fábrica (<id>)» sobre un issue que es mío
+
+Si ese id era de esta fábrica, perdiste `atta/jobs/.factory` (se creó otro id y los comentarios
+viejos parecen ajenos). Escribe ese id en `atta/jobs/.factory` y vuelve a intentar; `atta doctor`
+da la misma pista. Si el id es de verdad de otra fábrica, apágala (§7.2). Si `atta/jobs/.factory`
+existe pero no se puede leer, Atta falla con un error en vez de reemplazarlo: arregla el archivo. En
+un flujo que ya hizo su trabajo (por ejemplo después de un merge) un error al leer el id no lo
+rompe: Atta firma con el marcador viejo y avisa por stderr.
+
 ### Un job quedó en `needs-human` por configuración
 
 Corrige `atta/checks.json` (o `sgconfig.yml` y sus reglas) en el checkout principal: `atta next`
@@ -3258,8 +3368,9 @@ detecta que cambió desde la falla y vuelve a correr el Filtro solo, sin gastar 
 
 ### Comenté en el issue o en el PR de un job en `needs-human` y no pasó nada
 
-Solo cuenta un comentario de la cuenta de `gh` que opera Atta (`gh api user --jq .login`), escrito
-después de que el job entrara en `needs-human`, que no lleve el marcador `<!-- atta -->` y que
+Solo cuenta un comentario del operador (la cuenta de `gh` que opera Atta, `gh api user --jq .login`)
+o de la persona que pidió el ticket, si tiene permiso de escritura en el repo, escrito
+después de que el job entrara en `needs-human`, que no lleve el marcador `<!-- atta factory=<id> -->` (ni el viejo `<!-- atta -->`) y que
 esté en el issue o en el PR del job. Revisa que `gh auth status` muestre esa cuenta (si Atta no
 puede saberla, no aplica nada) y que no lo hayas escrito antes de la escalada. Corre `atta queue` o
 `atta refresh <job>`. Si un comentario no cuenta, responde con `atta feedback` o el cuadro «Responder».

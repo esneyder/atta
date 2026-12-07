@@ -228,7 +228,7 @@ class OverlapQueueTests(DepsBase):
         self.assertEqual([w["issues"][0]["issue"] for w in out["waves"]], [3])
         self.assertEqual(self.ok("queue", "--plan"),
                          "En curso: #1 Tarea 1 (gate)\nEn curso: #2 Tarea 2 (build)\n"
-                         "Tanda 1 (arranca ya): #3 Tarea 3\n")
+                         "Tanda 1 (arranca ya): #3 @autora Tarea 3\n")
 
     def test_start_does_not_count_the_held_job(self):
         cfg = config.with_defaults({"concurrency": 2})
@@ -244,7 +244,7 @@ class OverlapQueueTests(DepsBase):
 
     def test_table_shows_the_reason(self):
         out = self.ok("queue")
-        self.assertRegex(out, r"(?m)^wait\s+#2\s+2-tarea-2\s+build\s+espera a #1: comparte "
+        self.assertRegex(out, r"(?m)^wait\s+#2\s+@autora\s+2-tarea-2\s+build\s+espera a #1: comparte "
                               r"calc\.py\.$")
 
 
@@ -257,8 +257,8 @@ class PlanTests(DepsBase):
                  (4, "Depende de #5"), (5, "Depende de #4"), (9, "Depende de #7 y #8"))
         out = self.plan(cfg=config.with_defaults({"concurrency": 3}))
         self.assertEqual(out.splitlines(), [
-            "Tanda 1 (arranca ya): #1 Tarea 1",
-            "Tanda 2 (después de #1): #2 Tarea 2, #3 Tarea 3",
+            "Tanda 1 (arranca ya): #1 @autora Tarea 1",
+            "Tanda 2 (después de #1): #2 @autora Tarea 2, #3 @autora Tarea 3",
             "Detenido: #4 dependencia circular (#4 → #5 → #4): decide una persona.",
             "Detenido: #5 dependencia circular (#5 → #4 → #5): decide una persona.",
             "En espera: #9 espera a #7 y #8: todavía no están mergeados.",
@@ -273,9 +273,9 @@ class PlanTests(DepsBase):
         # A3: #2 is held only by capacity, so it does not borrow #3's blocker.
         self.assertEqual(out.splitlines(), [
             "En curso: #4 Tarea 4 (build)",
-            "Tanda 1 (arranca ya): #1 Tarea 1",
-            "Tanda 2 (cuando haya cupo): #2 Tarea 2",
-            "Tanda 3 (después de #4): #3 Tarea 3",
+            "Tanda 1 (arranca ya): #1 @autora Tarea 1",
+            "Tanda 2 (cuando haya cupo): #2 @autora Tarea 2",
+            "Tanda 3 (después de #4): #3 @autora Tarea 3",
         ])
         data = json.loads(self.plan("--json", cfg=config.with_defaults({"concurrency": 2})))
         self.assertEqual([(w["wave"], w["now"], w["after"]) for w in data["waves"]],
@@ -289,7 +289,7 @@ class PlanTests(DepsBase):
         out = self.plan(cfg=cfg)
         self.assertNotIn("arranca ya", out)
         self.assertEqual(out.splitlines(), ["En curso: #1 Tarea 1 (intake)",
-                                            "Tanda 1 (después de #1): #2 Tarea 2"])
+                                            "Tanda 1 (después de #1): #2 @autora Tarea 2"])
         data = json.loads(self.plan("--json", cfg=cfg))
         self.assertEqual([w["now"] for w in data["waves"]], [False])
 
@@ -298,9 +298,9 @@ class PlanTests(DepsBase):
                  (4, "Depende de #2 y #3"))
         out = self.plan(cfg=config.with_defaults({"concurrency": 3}))
         self.assertEqual(out.splitlines(), [
-            "Tanda 1 (arranca ya): #1 Tarea 1",
-            "Tanda 2 (después de #1): #2 Tarea 2, #3 Tarea 3",
-            "Tanda 3 (después de #2 y #3): #4 Tarea 4",
+            "Tanda 1 (arranca ya): #1 @autora Tarea 1",
+            "Tanda 2 (después de #1): #2 @autora Tarea 2, #3 @autora Tarea 3",
+            "Tanda 3 (después de #2 y #3): #4 @autora Tarea 4",
         ])
         self.assertEqual(self.store.list_ids(), [])
 

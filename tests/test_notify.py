@@ -330,7 +330,7 @@ class ChannelTests(Base):
             "text": "atta-video #21: PR listo para tu merge — https://github.com/o/r/pull/7 — "
                     "Hormiguero: http://127.0.0.1:8765/",
             "atta": {"project": "atta-video", "job": body["atta"]["job"], "issue": 21,
-                     "stage": "awaiting-merge", "cause": "PR listo para tu merge",
+                     "author": None, "stage": "awaiting-merge", "cause": "PR listo para tu merge",
                      "url": "https://github.com/o/r/pull/7",
                      "board_url": "http://127.0.0.1:8765/"}})
 
@@ -552,6 +552,106 @@ class WatchNotifyCommandTests(Base):
         for needle in ("--system", "--webhook", "--no-webhook", "--remind-hours", "--test",
                        "Slack", "secreto"):
             self.assertIn(needle, text)
+
+
+class MentionTests(Base):
+    """T4 (multiusuario, S6): the author in the waiting item, the text line and the payload;
+    `notify.mentions` swaps `@login` for Slack's `<@ID>` in the webhook text."""
+    URL = "https://hooks.slack.com/services/T0/B0/X"
+
+    def test_waiting_item_carries_the_author(self):
+        self.job(author="Ana")
+        wait, = notify.waiting(self.jobs_dir, "atta-video", at(0))
+        self.assertEqual(wait["author"], "Ana")
+
+    def test_waiting_item_has_no_author_for_old_jobs_and_bots(self):
+        self.job(21)
+        self.job(22, author="app/dependabot", author_is_bot=True)
+        waits = {w["issue"]: w for w in notify.waiting(self.jobs_dir, "p", at(0))}
+        self.assertIsNone(waits[21]["author"])
+        self.assertIsNone(waits[22]["author"])
+
+    def test_text_line_with_and_without_author(self):
+        base = {"project": "p", "job": "j", "issue": 21, "cause": "te necesita", "url": None}
+        self.assertEqual(notify.message(base, "B"), "p #21: te necesita — Hormiguero: B")
+        self.assertEqual(notify.message({**base, "author": "ana"}, "B"),
+                         "p #21 @ana: te necesita — Hormiguero: B")
+
+    def test_mapped_author_uses_the_slack_id_case_insensitively(self):
+        wait = {"project": "p", "job": "j", "issue": 21, "cause": "c", "url": None, "author": "Ana"}
+        self.assertEqual(notify.message(wait, "B", {"ana": "U0123"}), "p #21 <@U0123>: c — Hormiguero: B")
+        self.assertEqual(notify.message(wait, "B", {"bea": "U9"}), "p #21 @Ana: c — Hormiguero: B")
+
+    def test_webhook_payload_has_author_and_mapped_text(self):
+        self.job(author="ana")
+        self.go(at(0), system=False, webhook=self.URL, mentions={"ana": "U0123"})
+        _, body, _ = self.hooks[0]
+        self.assertEqual(body["atta"]["author"], "ana")
+        self.assertTrue(body["text"].startswith("atta-video #21 <@U0123>: "), body["text"])
+
+    def test_webhook_payload_without_mapping_and_without_author(self):
+        self.job(21, author="ana")
+        self.go(at(0), system=False, webhook=self.URL)
+        self.assertTrue(self.hooks[0][1]["text"].startswith("atta-video #21 @ana: "))
+        self.job(22)
+        self.go(at(1), system=False, webhook=self.URL)
+        body = self.hooks[-1][1]
+        self.assertIsNone(body["atta"]["author"])
+        self.assertTrue(body["text"].startswith("atta-video #22: "))
+
+    def test_system_notification_names_the_login_never_the_slack_id(self):
+        self.job(author="ana")
+        self.go(at(0), mentions={"ana": "U0123"})
+        argv, env = self.sent[0]
+        text = " ".join(argv) + " " + " ".join((env or {}).values()) if env else " ".join(argv)
+        self.assertIn("@ana", text)
+        self.assertNotIn("U0123", text)
+
+    def test_registry_validates_mentions(self):
+        home = self.home
+        home.mkdir(parents=True, exist_ok=True)
+
+        def conf(value):
+            (home / "watch.json").write_text(json.dumps({"notify": {"mentions": value}}),
+                                             encoding="utf-8")
+        conf({"ana": "U0123"})
+        self.assertEqual(registry.load()["notify"]["mentions"], {"ana": "U0123"})
+        for bad in ([], "ana", {"ana": 5}, {"ana": ""}, {"": "U1"}, {"ana": "U 1"}, {"ana": None}):
+            with self.subTest(bad=bad):
+                conf(bad)
+                with self.assertRaises(registry.RegistryError) as ctx:
+                    registry.load()
+                self.assertIn("notify.mentions", str(ctx.exception))
+
+    def test_unknown_notify_keys_are_still_refused(self):
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "watch.json").write_text(json.dumps({"notify": {"mention": {}}}),
+                                              encoding="utf-8")
+        with self.assertRaises(registry.RegistryError) as ctx:
+            registry.load()
+        self.assertIn("mention", str(ctx.exception))
+
+    def test_watch_notify_sets_and_clears_a_mapping(self):
+        code, out, err = run_watch("notify", "--mention", "@Ana=U0123", "--mention", "bea=U9")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("@Ana → U0123", out)
+        stored = json.loads((self.home / "watch.json").read_text(encoding="utf-8"))
+        self.assertEqual(stored["notify"]["mentions"], {"Ana": "U0123", "bea": "U9"})
+        code, out, err = run_watch("notify", "--no-mention", "ana")
+        self.assertEqual((code, err), (0, ""))
+        stored = json.loads((self.home / "watch.json").read_text(encoding="utf-8"))
+        self.assertEqual(stored["notify"]["mentions"], {"bea": "U9"})
+        run_watch("notify", "--no-mention", "bea")
+        stored = json.loads((self.home / "watch.json").read_text(encoding="utf-8"))
+        self.assertNotIn("mentions", stored["notify"])
+
+    def test_watch_notify_refuses_a_bad_mention_and_changes_nothing(self):
+        run_watch("notify", "--mention", "ana=U1")
+        before = (self.home / "watch.json").read_text(encoding="utf-8")
+        for bad in ("ana", "ana=", "=U1"):
+            code, out, err = run_watch("notify", "--mention", bad)
+            self.assertEqual(code, 2, bad)
+            self.assertEqual((self.home / "watch.json").read_text(encoding="utf-8"), before)
 
 
 class CliRegression(Base):

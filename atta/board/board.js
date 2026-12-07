@@ -55,6 +55,8 @@
   let railOpen = true;
   let allJobs = [];        // modo máquina: todos los jobs; data.jobs es lo que deja pasar el filtro de proyecto
   let projFilter = "";     // modo máquina: "" (Todos) o el nombre de un proyecto; «all» es un nombre válido
+  let authFilter = "";     // filtro «Persona»: "" (Todas) o un login en minúsculas (GitHub no distingue mayúsculas)
+  const AUTHOR_KEY = "atta-author-v1";
   const PROJECT_KEY = "atta-project-v2";  // la clave anterior guardaba «all» para Todos: se descarta
 
   // --- DOM helpers (sin HTML) ---------------------------------------------------------------
@@ -165,10 +167,41 @@
   }
   // La etiqueta del proyecto de un job (solo en modo máquina).
   const projChip = (j) => (typeof j.project === "string" ? h("span", { class: "chip proj", title: "Proyecto " + j.project }, j.project) : null);
+  // Persona (D3): quién pidió el ticket. Los logins se comparan sin distinguir mayúsculas.
+  const authorKey = (j) => (typeof j.author === "string" ? j.author.toLowerCase() : "");
+  // «@login» de un job: texto (nunca HTML); un bot lleva su marca en el título.
+  const authorChip = (j) => (j.author ? h("span", { class: "chip who", title: (j.author_is_bot ? "Bot: " : "Pidió ") + j.author }, "@" + j.author) : null);
+  function authorList() {
+    const seen = new Map();
+    for (const j of allJobs) if (authorKey(j) && !seen.has(authorKey(j))) seen.set(authorKey(j), j.author);
+    return [...seen].sort((a, b) => a[0].localeCompare(b[0])).map(([key, login]) => ({ key, login }));
+  }
   function applyProject() {
-    if (!machine()) return;
-    if (projFilter && !data.projects.some((p) => p.name === projFilter)) projFilter = "";
-    data.jobs = !projFilter ? allJobs : allJobs.filter((j) => j.project === projFilter);
+    if (machine() && projFilter && !data.projects.some((p) => p.name === projFilter)) projFilter = "";
+    // Un login que ya no está entre los jobs vuelve a «Todas» (sin borrar lo recordado: puede volver).
+    const names = authorList();
+    const who = names.length >= 2 && names.some((a) => a.key === authFilter) ? authFilter : "";
+    data.jobs = allJobs.filter((j) => (!machine() || !projFilter || j.project === projFilter) && (!who || authorKey(j) === who));
+    data.author = who;
+  }
+  // Con un filtro de persona las cifras salen de sus jobs (el servidor no las separa por persona).
+  function authorStats(jobs) {
+    const merged = jobs.filter((j) => j.stage === "merged").length;
+    const closed = jobs.filter((j) => j.stage === "merged" || j.stage === "rejected").length;
+    const human = jobs.filter((j) => j.stage === "needs-human" || j.stage === "awaiting-merge").length;
+    const costs = jobs.filter((j) => typeof j.cost_usd === "number").map((j) => j.cost_usd);
+    const median = (xs) => { const v = xs.slice().sort((a, b) => a - b), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
+    const pick = (field) => {
+      const out = {};
+      for (const k of ["intake", "spec", "spec-review", "build", "gate", "review", "approve", "merging"]) {
+        const xs = jobs.filter((j) => j[field] && typeof j[field][k] === "number").map((j) => j[field][k]);
+        if (xs.length) out[k] = median(xs);
+      }
+      return out;
+    };
+    return { active: jobs.length - closed - human, needs_human: human, merged, closed,
+      merge_rate: closed ? Math.round(100 * merged / closed) : null,
+      cost_usd: costs.length ? costs.reduce((a, b) => a + b, 0) : null, p50: pick("durations"), blocked: pick("blocked") };
   }
 
   function status(state, label, mini) {
@@ -303,7 +336,7 @@
     return h("button", { class: "row" + (sel ? " sel" : ""), type: "button", "data-id": j.id, "data-fid": "row-" + j.id,
         "aria-current": sel ? "true" : null, "aria-controls": "detail" },
       h("span", { class: "r-t" }, j.title),
-      h("span", { class: "r-m" }, projChip(j), badge(j, true), stallChip(j), draftChip(j), h("span", null, metaLine(j, true))),
+      h("span", { class: "r-m" }, projChip(j), authorChip(j), badge(j, true), stallChip(j), draftChip(j), h("span", null, metaLine(j, true))),
       why ? h("span", { class: "r-why" }, why) : null,
       waitingNote(j, true),
       conductorNote(j, true));
@@ -357,7 +390,7 @@
         "aria-current": sel ? "true" : null, "aria-controls": "detail" },
       h("span", { class: "c-title" }, j.title),
       h("span", { class: "c-meta" }, metaLine(j, false)),
-      h("span", { class: "c-state" }, projChip(j), badge(j, true), stallChip(j), draftChip(j)),
+      h("span", { class: "c-state" }, projChip(j), authorChip(j), badge(j, true), stallChip(j), draftChip(j)),
       waitingNote(j, true),
       conductorNote(j, true));
   }
@@ -418,7 +451,7 @@
         h("div", { class: "rail-h" }, toggle),
         h("ul", { class: "mini", id: "rail-mini", "aria-label": "Jobs que te necesitan" },
           att.map((j) => h("li", null, h("button", { class: "btn", type: "button", "data-act": "mini", "data-id": j.id, "data-fid": "mg-" + j.id,
-              "aria-label": (j.project ? j.project + " " : "") + "#" + (j.issue ?? j.jid) + " " + j.title + ": " + stateLabel(j) }, "#" + (j.issue ?? "—"))))));
+              "aria-label": (j.project ? j.project + " " : "") + (j.author ? "@" + j.author + " " : "") + "#" + (j.issue ?? j.jid) + " " + j.title + ": " + stateLabel(j) }, "#" + (j.issue ?? "—"))))));
     }
   }
 
@@ -576,7 +609,7 @@
       h("span", { "aria-hidden": "true" }, "← "), view === "mesa" ? "Volver a la lista" : "Volver al camino");
     const close = h("button", { class: "d-close", type: "button", id: "d-close", "data-act": "close", "aria-label": "Cerrar detalle" }, "✕");
     return h("div", { class: "d-head" }, back, close,
-      h("span", { class: "meta mono" }, projChip(j), j.project ? " " : null, issueTag(j) + " · rama ", h("code", null, j.branch || "—")),
+      h("span", { class: "meta mono" }, projChip(j), j.project ? " " : null, authorChip(j), j.author ? " " : null, issueTag(j) + " · rama ", h("code", null, j.branch || "—")),
       h("h2", { id: "d-title", tabindex: "-1" }, j.title),
       h("div", { class: "d-tools" }, badge(j), stallChip(j), draftChip(j)),
       h("div", { class: "d-tools" },
@@ -1252,6 +1285,16 @@
     return box;
   }
 
+  // D3: quien pidió el ticket responde con su cuenta en GitHub; el cuadro de abajo es del operador.
+  function authorNote(j) {
+    if (!j.author || j.author_is_bot) return null;
+    const url = issueUrl(j);
+    const text = "@" + j.author + " responde en el issue";
+    const link = typeof url === "string" && SAFE_URL.test(url)
+      ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, text) : text;
+    return h("p", { class: "meta who-note", id: "who-note" }, link);
+  }
+
   function humanPanel(j, state) {
     const human = j.human;
     const head = h("p", { class: "need-h" }, h("b", null, "⚑ Te necesita · " + human.title));
@@ -1288,10 +1331,10 @@
     const msg = h("p", { class: "reply-msg", id: "reply-msg", role: "status", tabindex: "-1" });
     const row = h("div", { class: "reply-row" }, btn, h("span", { class: "meta" }, "Lo que escribes se conserva como borrador mientras esta página siga abierta."), msg);
     const kids = panel
-      ? [...humanPanel(j, state),
+      ? [...humanPanel(j, state), authorNote(j),
         canReply ? h("label", { class: "reply-l", for: "reply-text" }, replyLabel) : h("p", { class: "meta reply-guide", id: "reply-guide" }, replyLabel),
         ...(canReply ? [ta, row] : [])]
-      : [lead, question, h("label", { class: "sr", for: "reply-text" }, "Responder"), ta, row];
+      : [lead, question, authorNote(j), h("label", { class: "sr", for: "reply-text" }, "Responder"), ta, row];
     const el = h("div", { class: "reply-box" + (panel ? " need-box" : "") }, ...kids);
     Object.assign(state, { el, ta: canReply ? ta : null, btn: canReply ? btn : null, msg });
     if (canReply) {
@@ -1358,7 +1401,8 @@
   function renderStats() {
     // Con un filtro de proyecto, las cifras son las de ese proyecto.
     const mine = machine() && projFilter ? data.projects.find((p) => p.name === projFilter) : null;
-    const st = mine ? (mine.stats || { active: 0, needs_human: 0, merged: 0, closed: 0, merge_rate: null, cost_usd: null, p50: {}, blocked: {} }) : data.stats;
+    let st = mine ? (mine.stats || { active: 0, needs_human: 0, merged: 0, closed: 0, merge_rate: null, cost_usd: null, p50: {}, blocked: {} }) : data.stats;
+    if (data.author) st = authorStats(data.jobs);
     const waiting = data.jobs.filter(needsYou).length;
     $("branch").textContent = headerBranch();
     $("s-active").textContent = String(st.active);
@@ -1401,6 +1445,19 @@
     box.setAttribute("role", "group");
     box.setAttribute("aria-label", "Filtrar por proyecto");
     box.replaceChildren(mk("", "Todos"), ...data.projects.map((p) => mk(p.name, p.name)));
+    box.hidden = false;
+  }
+
+  // Filtro de persona: «Todas» y un botón por autor; se oculta con menos de dos autores.
+  function renderAuthors() {
+    const box = $("authors");
+    const names = authorList();
+    if (names.length < 2) { box.hidden = true; box.replaceChildren(); return; }
+    const mk = (key, label) => h("button", { class: "btn", type: "button", "data-act": "author", "data-author": key,
+      "data-fid": key ? "a-" + key : "a--todas", "aria-pressed": String((data.author || "") === key) }, label);
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", "Filtrar por persona");
+    box.replaceChildren(h("span", { class: "meta" }, "Persona"), mk("", "Todas"), ...names.map((a) => mk(a.key, "@" + a.login)));
     box.hidden = false;
   }
 
@@ -1471,6 +1528,7 @@
 
   function render() {
     renderProjects();
+    renderAuthors();
     renderStats();
     renderConductor();
     renderView();
@@ -1502,7 +1560,11 @@
             if (at > 0 && data.projects.some((p) => p.name === want.slice(0, at))) projFilter = want.slice(0, at);
           }
           applyProject();
-        } else for (const j of data.jobs) j.jid = j.id;
+        } else {
+          for (const j of data.jobs) j.jid = j.id;
+          allJobs = data.jobs;
+          applyProject();
+        }
         render();
         if (first) {
           $("announce").textContent = data.jobs.length + " jobs en el hormiguero.";
@@ -1604,6 +1666,19 @@
     try { localStorage.setItem(PROJECT_KEY, projFilter); } catch (err) { /* sin almacenamiento */ }
     applyProject();
     render();
+  });
+
+  // Filtro de persona: recordado entre visitas, como el de proyecto.
+  try { authFilter = (localStorage.getItem(AUTHOR_KEY) || "").toLowerCase(); } catch (err) { /* sin almacenamiento */ }
+  $("authors").addEventListener("click", (e) => {
+    const b = e.target.closest('[data-act="author"]');
+    if (!b || !data) return;
+    authFilter = b.getAttribute("data-author") || "";
+    try { localStorage.setItem(AUTHOR_KEY, authFilter); } catch (err) { /* sin almacenamiento */ }
+    applyProject();
+    render();
+    const back = document.querySelector('[data-fid="' + CSS.escape(b.getAttribute("data-fid")) + '"]');
+    if (back) back.focus({ preventScroll: true });
   });
 
   // Vista y riel recordados; el riel arranca plegado en pantallas estrechas.
