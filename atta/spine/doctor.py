@@ -224,7 +224,7 @@ def _project(r: Report, root: Path) -> tuple[bool, dict]:
         checks = gate.load_checks(root)["checks"]
     except gate.GateError as exc:
         r.fail(f"atta/checks.json: {exc}",
-               "Corre atta init y llena atta/checks.json (README, sección 4.2).")
+               "Corre atta init y llena atta/checks.json (docs/GUIA.md, sección 4.2).")
     else:
         if checks:
             r.ok(f"atta/checks.json tiene {_plural(len(checks), 'check')}")
@@ -232,7 +232,7 @@ def _project(r: Report, root: Path) -> tuple[bool, dict]:
             _lint(r, root, checks)
         else:
             r.fail("atta/checks.json no tiene checks: el Filtro siempre falla",
-                   "Agrega los checks reales del proyecto (README, sección 4.2).")
+                   "Agrega los checks reales del proyecto (docs/GUIA.md, sección 4.2).")
     _ast_grep(r, root)
     return is_repo, cfg
 

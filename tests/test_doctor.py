@@ -844,7 +844,7 @@ class FailureTest(DoctorBase):
         code, out = self.run_doctor()
         self.assertEqual(code, 1, out)
         self.assert_line(out, "✗ atta/checks.json no tiene checks: el Filtro siempre falla",
-                         "Agrega los checks reales del proyecto (README, sección 4.2).")
+                         "Agrega los checks reales del proyecto (docs/GUIA.md, sección 4.2).")
 
     # F3 upgrade: a routing copied before the Rastreador existed never gets it.
     def test_own_routing_without_rastreador_is_a_warning(self):
