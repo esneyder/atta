@@ -138,7 +138,7 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | P1 «RED contra la base»: el Filtro exige que al menos uno de los tests que el job agrega o cambia falle en la base (`gate.red_base`, clave `red` de `checks.json`) | ✅ |
 | Una máquina lista con dos comandos (U1): `atta init` registra el proyecto en `watch.json` y `atta watch install` instala el servicio de usuario (macOS, Linux, Windows) que mantiene un `atta work` por proyecto | ✅ U1 (el servicio no se ha corrido aún en un Linux ni un Windows reales) |
 | Un hormiguero para toda la máquina (U2): `atta-board --machine` con los jobs de todos los proyectos, filtro y conductor por proyecto; `--project` sigue igual | ✅ U2 |
-| Un equipo en un repo (U21): una fábrica por repositorio, autor en cada job y label `by:@login`, el autor con permiso de escritura destraba sus jobs, filtro «Persona» en el hormiguero, menciones `@autor`, turnos por autor en la cola y aviso de otra fábrica (§5.7) | ✅ U21 (sin corrida aún con dos cuentas reales) |
+| Un equipo en un repo (U21): una fábrica por repositorio, autor en cada job y label `by:@login`, el autor con permiso de escritura destraba sus jobs, filtro «Persona» en el hormiguero, menciones `@autor`, turnos por autor en la cola y aviso de otra fábrica (§5.7) | ✅ U21 (probado en vivo con dos cuentas en el sandbox) |
 | Hormiguero en la nube (U3) | ⏳ backlog U3 |
 | Aviso cuando un job espera a una persona (U11): notificación del sistema y webhook, recordatorios | ✅ U11 |
 | Pi como segundo runtime, benchmark | ⏳ F5-F6 |
