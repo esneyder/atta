@@ -1290,10 +1290,21 @@ conductor no lo repite (él ya lo hizo al inicio de la vuelta):
 
 ```text
 > atta queue
-ACCIÓN  ISSUE  JOB                      ETAPA   MOTIVO
-resume  #7     7-agregar-la-funcion-de  intake  en curso en la etapa intake.
-new     #9     -                        -       sin job; hay cupo (1 de 3 corriendo).
+ACCIÓN  ISSUE  AUTOR  JOB                      ETAPA   MOTIVO
+resume  #7     @ana   7-agregar-la-funcion-de  intake  en curso en la etapa intake.
+new     #9     @beto  -                        -       sin job; hay cupo (1 de 3 corriendo).
 ```
+
+La columna AUTOR es quien creó el issue (`@login`, o `-` si no se sabe).
+
+**Turnos por autor.** Entre los issues que pueden arrancar ya (sin job y sin esperar dependencias ni
+archivos compartidos), el cupo libre se reparte en orden circular por autor y no solo por número de
+issue: primero el autor con menos jobs en curso; si empatan, el que tenga el issue más antiguo;
+dentro de cada autor, por número. Tras elegir uno por autor se vuelve a contar (lo elegido cuenta
+como en curso). Así, si ana tiene #1, #2 y #3 y beto tiene #4, con `concurrency` 2 arrancan #1 y
+#4. Las dependencias, los archivos compartidos y `concurrency` se respetan igual; no hay topes por
+persona. Con un solo autor el orden es el número de issue, como siempre. `atta work` y `/atta run`
+arrancan en ese orden.
 
 | Acción | Cuándo |
 |---|---|
@@ -1318,7 +1329,8 @@ antes de lanzar `atta work`; es el único `queue` que se permite con un conducto
 son exactamente las filas que `atta queue` marca `new`; el resto va «después de #n» (o «cuando haya
 cupo» si solo lo frena el límite de concurrencia). Los jobs en curso y los que esperan a una
 persona (`needs-human`, `needs-info`) aparecen aparte («Esperando a una persona: #1 … (needs-human)»).
-Con `--json`: `waves` (cada una con `now` y `after`), `running`, `human`, `finished`, `waiting`, `held`.
+Cada issue de las tandas lleva `@login` de su autor (y `author` en `--json`); la tanda 1 sigue los
+turnos por autor. Con `--json`: `waves` (cada una con `now` y `after`), `running`, `human`, `finished`, `waiting`, `held`.
 
 ```text
 > atta queue --plan
@@ -1334,7 +1346,7 @@ bloqueadores. Con `--json` imprime un objeto con `waves`, `running`, `finished`,
 Sale `0`; `2` si `gh` falla.
 
 Sin issues: «No hay issues abiertos con la label atta.». `--json` imprime una lista de filas con
-`issue`, `title`, `job`, `stage`, `action` y `reason` (más `stalled` con `elapsed_s` y `limit_s` en
+`issue`, `title`, `author`, `job`, `stage`, `action` y `reason` (más `stalled` con `elapsed_s` y `limit_s` en
 una fila `resume` sin avance, sección 5.5). Con un conductor `atta work` en marcha sale `2` (sección
 5.5). Sale `0`; `2` si `gh` falla. Para los jobs en
 `needs-info` lee además los comentarios del issue (`gh issue view`): cuenta solo los del autor que

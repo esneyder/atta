@@ -94,7 +94,7 @@ class QueueTests(FlowBase):
     def test_table_output_in_spanish(self):
         out = self.ok("queue")
         lines = out.splitlines()
-        self.assertEqual(lines[0].split(), ["ACCIÓN", "ISSUE", "JOB", "ETAPA", "MOTIVO"])
+        self.assertEqual(lines[0].split(), ["ACCIÓN", "ISSUE", "AUTOR", "JOB", "ETAPA", "MOTIVO"])
         self.assertTrue(lines[1].startswith("new"))
         self.assertIn("#12", lines[1])
 
@@ -185,7 +185,7 @@ class StalledQueueTests(FlowBase):
         self.assertNotIn("sin avance", out)
         self.assertIn("en curso en la etapa build.", out)
         row = json.loads(self.queue(5, "--json")[1])[0]
-        self.assertEqual(set(row), {"issue", "title", "job", "stage", "action", "reason"})
+        self.assertEqual(set(row), {"issue", "title", "job", "stage", "action", "reason", "author"})
 
 
 class BlockedByQueueTests(FlowBase):
