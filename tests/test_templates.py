@@ -236,6 +236,12 @@ class StructuredContractTests(TempDirMixin, unittest.TestCase):
         self._pinned("atta-cortadora", "never pass code to `python` or `python3` through a heredoc")
         self._pinned("atta-cortadora", "system temp folder")
 
+    def test_cortadora_never_writes_files_from_the_shell(self):
+        # Sandbox #95: «No se puede verificar el destino «$TMPDIR/p95.py» de la escritura; usa una
+        # ruta literal.» The script was written with a shell redirect; the guard denies variables
+        # in shell write targets on purpose (T7 dropped: expanding them opens a bypass).
+        self._pinned("atta-cortadora", "never create or write a file from the shell (`>`, `>>`, `tee`)")
+
     def test_cortadora_resolves_the_temp_folder_to_a_literal_path(self):
         # Sandbox #93: Write to «$TMPDIR/edit93.py» was denied («No se puede verificar el destino
         # … usa una ruta literal»): the Write tool does not expand variables.

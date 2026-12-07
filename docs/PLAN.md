@@ -374,7 +374,7 @@ ese `atta next`. Si la sesión termina con agentes en curso, nada avisa.
 
 **Estado:** A1 y A3 están hechas (A1 con `stall.py`). A2 ya no hace falta si el conductor es el camino principal; `/atta run` sigue disponible a mano. Pendiente de validar: una corrida real en el sandbox (Windows, cuota o red reales de `claude`). Lo que sigue de la fábrica automática (disparador por tablero, servicio por sistema operativo, varios checkouts) está en [`docs/design/fabrica-automatica.md`](design/fabrica-automatica.md).
 
-### 6.8 Experiencia de uso con varias máquinas y proyectos (backlog U1-U19; pendiente: U3)
+### 6.8 Experiencia de uso con varias máquinas y proyectos (backlog U1-U20; pendiente: U3, U20)
 
 Hallazgos del usuario al usar la versión con `atta work`, el hormiguero interactivo y la skill
 `atta-ticket` desde Pi (2026-12-03). Las citas son textuales.
@@ -400,6 +400,7 @@ Hallazgos del usuario al usar la versión con `atta work`, el hormiguero interac
 | U17 ✅ | «Un rechazo no tiene vuelta atrás» | `rejected` era final; había que mover la carpeta a mano. | **Hecho** (T3): `atta reopen <issue>` archiva el job en `atta/jobs/.archive/` y crea uno nuevo con el issue releído; ids `-r2`, `-r3` si la rama o el PR viejo siguen. |
 | U18 ✅ | «que needs-human también acepte la respuesta como comentario en el issue o en el PR» (decisión: «Solo el operador de Atta») | needs-human solo se respondía por terminal o el hormiguero. | **Hecho** (T4): un comentario de la cuenta de `gh` que opera Atta, posterior a la escalada, en el issue o el PR, cuenta como `atta feedback`, una sola vez. |
 | U19 ✅ | «cuando una tarea tenga que intervenir, pueda tener claro que es lo que me esta pidiendo» | El panel decía «La colonia lo deja en tus manos» para 13 causas distintas. | **Hecho** (T7): el hormiguero muestra la causa, la pregunta real, el archivo con el detalle, qué hará la respuesta y botones que actúan (rechazar, reintentar el Filtro, reintentar la entrega) con confirmación. |
+| U20 | Huecos del guard vistos al verificar T7 de `odd/tasks/guard-intentos-p1.md` (L11-L12): `cp`/`mv`/`install` no revisan su destino (`cp a /etc/x` pasa); un destino de escritura de la shell con llaves o backticks después de una ruta temporal literal (`<tmp>/{a,../evil/f}`, `` <tmp>/a`echo /../evil/f` ``) pasa y zsh escribe fuera | Revisar el destino de `cp`/`mv`/`install` como el de `>`; negar llaves, backticks y `$(…)` en cualquier parte de un destino de escritura. Risk: item 2 → verify | Script | El guard es la frontera de los agentes |
 
 **Hechos en `feat/backlog-u9-u10-u13-red`** (`odd/tasks/backlog-u9-u10-u13-red.md`): U9, todo comando que crea o modifica un job se niega junto a un conductor en marcha (salvo sus hijos y sus agentes, que heredan `ATTA_CONDUCTOR`); U10, los pasos de la espina corren en su propia sesión o grupo de procesos, así que Ctrl+C los deja terminar (la segunda señal los corta); U13, `python -m tests.run_parallel [-j N]` reparte los módulos entre núcleos (sin tocar el CI todavía: queda partir `test_flow` y usarlo en el CI, con verificación aparte). También quedó la regla opcional «un bugfix empieza en rojo» (`gate.bugfix_red`, `labels.bug`), pendiente desde F3. U6 se hizo en el PR #60 y U12 en el PR #63.
 
