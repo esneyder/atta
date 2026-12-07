@@ -128,6 +128,15 @@ def submit(jobs, jid: str, text: str, answered_by: str | None = None) -> tuple[P
     return path, stage, new
 
 
+def operator_login() -> str | None:
+    """The operator's login for `answered_by` of CLI/board answers; None when it cannot be read
+    cheaply (cached per process): the journal then shows the old, unsigned format."""
+    try:
+        return github.operator_cached()
+    except Exception:  # noqa: BLE001 - audit courtesy, never blocks an answer
+        return None
+
+
 def escalated_at(job_dir: Path):
     """When the job last entered needs-human (its last transition event), or None."""
     try:
@@ -247,7 +256,7 @@ def cmd_feedback(args, cfg, jobs) -> int:
     jobs.load(jid)  # unknown job: StoreError → exit 2
     text = _read_text(args)
     try:
-        path, stage, new = submit(jobs, jid, text)
+        path, stage, new = submit(jobs, jid, text, operator_login())
     except NotWaiting as exc:
         raise _refuse(str(exc))
     print(f"Feedback guardado en {path.name}. {_voice_line(new, stage, TARGET, cfg)}")

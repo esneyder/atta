@@ -135,6 +135,7 @@ def mention_for(job: dict, *, cwd=None) -> str:
 
 
 _PERMISSIONS: dict[tuple, str] = {}
+_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 WRITE_PERMISSIONS = frozenset({"admin", "maintain", "write"})
 
 
@@ -146,7 +147,11 @@ def permission(login: str, *, cwd=None) -> str:
     """The login's permission on this repo (admin, maintain, write, triage, read or none), cached
     per login for the process. GitHub logins are case-insensitive. GhError if the lookup fails
     (a failure is never cached)."""
-    key = (tuple(command()), None if cwd is None else str(cwd), login.casefold())
+    if not isinstance(login, str) or not _LOGIN_RE.fullmatch(login):
+        # Fail closed without calling gh: never interpolate an arbitrary string into the API path.
+        raise GhError(f"el login {login!r} no es un login válido de GitHub.")
+    key = (tuple(command()), os.path.realpath(os.getcwd() if cwd is None else str(cwd)),
+           login.casefold())
     if key not in _PERMISSIONS:
         out = run(["api", f"repos/{{owner}}/{{repo}}/collaborators/{login}/permission",
                    "--jq", ".permission"], cwd=cwd).strip().lower()

@@ -1181,7 +1181,7 @@ def reply_to_job(jobs: JobStore, jid: str, text: str, *,
 
 def _reply_needs_human(jobs: JobStore, jid: str, text: str) -> tuple[int, object]:
     try:
-        path, _, new = feedback.submit(jobs, jid, text)  # same path as `atta feedback`
+        path, _, new = feedback.submit(jobs, jid, text, feedback.operator_login())  # same path as `atta feedback`
     except feedback.NotWaiting:
         return 409, "El job ya no espera una respuesta tuya: recarga la página."
     except LockTimeout:

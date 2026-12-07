@@ -686,6 +686,7 @@ def _apply_operator_answers(jobs: JobStore, job_list: list[dict], issue_data=Non
         return
     for job in waiting:
         jid = job["id"]
+        pick = None
         try:
             data = issue_data if issue_data is not None else github.view_issue(job["issue"])
             # Same rule as `atta refresh`: a closed issue or one out of the queue is not answered.
@@ -705,9 +706,11 @@ def _apply_operator_answers(jobs: JobStore, job_list: list[dict], issue_data=Non
             path, _, _ = feedback.submit_comment(jobs, jid, pick)
         except (GhError, feedback.NotWaiting, machine.Refused, StoreError, LockTimeout,
                 OSError) as exc:
-            print(f"Aviso: no apliqué el comentario del operador a {jid}: {exc}", file=stream)
+            who = f"de @{github.login_of(pick.get('author'))} " if pick else "de respuesta "
+            print(f"Aviso: no apliqué el comentario {who}a {jid}: {exc}", file=stream)
             continue
-        print(f"Aviso: tu comentario en el {where[0]} #{where[1]} es la respuesta de {jid}: "
+        who = github.login_of(pick.get("author"))
+        print(f"Aviso: el comentario de @{who} en el {where[0]} #{where[1]} es la respuesta de {jid}: "
               f"guardado en {path.name}; el job vuelve a build.", file=stream)
 
 
@@ -1015,6 +1018,7 @@ def cmd_refresh(args, cfg, jobs: JobStore) -> int:
         raise FlowError(f"El issue #{number} ya no tiene la label {queue_label}: salió de la "
                         f"cola; no actualicé {jid}.")
     _backfill_author(jobs, [job], [{**data, "number": number}])
+    job = jobs.load(jid)  # the author may have just been filled in: the answer path needs it
     comments = github.drop_journal(github.filter_comments(
         data.get("comments"), github.login_of(data.get("author")), github.operator()))
     text = issue.render(number, data.get("title") or job.get("title") or "", data.get("body"),

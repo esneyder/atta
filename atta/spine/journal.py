@@ -313,8 +313,10 @@ def _render(job_dir: Path, root, findings_cap: int, files_cap: int, size: int) -
                 escalation.append(_cut(f"Por qué: {why}", size))
         answer = _one_line(_latest_feedback(job_dir))
         if answer:
-            who = next((e.get("answered_by") for e in reversed(events)
-                        if e.get("from") == "needs-human" and e.get("answered_by")), None)
+            # Only the most recent event leaving needs-human: an older answer is never credited
+            # to someone else's later one.
+            left = next((e for e in reversed(events) if e.get("from") == "needs-human"), {})
+            who = left.get("answered_by")
             by = f" de @{_field(who, 40)}" if who else ""
             escalation.append(_cut(f"Respuesta{by}: {answer}", size))
 

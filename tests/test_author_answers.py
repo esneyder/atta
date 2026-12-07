@@ -8,6 +8,8 @@ import support  # noqa: F401
 from test_flow import JID
 from test_needs_human_comment import HumanCommentBase, comment, EARLY
 
+from unittest import mock
+
 from atta.spine import github
 from atta.spine.events import read_events
 
@@ -126,6 +128,87 @@ class AuthorAnswerTests(AuthorBase):
         code, out, err = self.run_cmd("refresh", JID)
         self.assertEqual(code, 0, err)
         self.assertEqual(self.job()["stage"], "build")
+
+
+class JournalAttributionTests(AuthorBase):
+    def test_later_cli_answer_is_not_attributed_to_the_author(self):
+        from atta.spine import feedback, journal, machine
+        self.perms(autora="write")
+        self.put([comment("IC_1", "autora", "de la autora")])
+        self.queue_rows()
+        machine.advance(self.store, JID, "needs-human")
+        feedback.submit(self.store, JID, "del operador por CLI")
+        text = journal.render(self.store.job_dir(JID), self.root)
+        self.assertNotIn("Respuesta de @autora: del operador por CLI", text)
+
+    def test_cli_answer_records_the_operator(self):
+        import argparse
+        from atta.spine import feedback
+        args = argparse.Namespace(job=JID, texto=["desde", "la", "CLI"], from_file=None)
+        self.assertEqual(feedback.cmd_feedback(args, {}, self.store), 0)
+        self.assertEqual(read_events(self.store.job_dir(JID))[-1]["answered_by"], "operador")
+
+    def test_cli_answer_without_operator_has_no_answered_by(self):
+        with mock.patch.object(github, "operator_cached", return_value=None):
+            import argparse
+            from atta.spine import feedback
+            args = argparse.Namespace(job=JID, texto=["sin", "login"], from_file=None)
+            self.assertEqual(feedback.cmd_feedback(args, {}, self.store), 0)
+        self.assertNotIn("answered_by", read_events(self.store.job_dir(JID))[-1])
+
+
+class UnexpectedPermissionTests(AuthorBase):
+    def test_unexpected_values_never_grant(self):
+        for value in ("none", "triage", '{"permission":"write"}', "write admin", "writer", ""):
+            with self.subTest(value=value):
+                github.clear_permission_cache()
+                self.perms(autora=value)
+                self.put([])
+                self.queue_rows()
+                self.put([comment("IC_1", "autora", "hola")])
+                before = self.snapshot()
+                self.queue_rows()
+                self.assertEqual(self.snapshot(), before)
+                self.assert_untouched()
+
+
+class PermissionKeyTests(AuthorBase):
+    def test_cache_is_per_cwd(self):
+        self.perms(ana="write")
+        github.permission("ana", cwd="/tmp")
+        github.permission("ana")
+        calls = [c for c in self.state()["calls"] if "permission" in " ".join(c["argv"])]
+        self.assertEqual(len(calls), 2)
+
+    def test_none_cwd_equals_current_dir(self):
+        import os
+        self.perms(ana="write")
+        github.permission("ana")
+        github.permission("ana", cwd=os.getcwd())
+        calls = [c for c in self.state()["calls"] if "permission" in " ".join(c["argv"])]
+        self.assertEqual(len(calls), 1)
+
+    def test_invalid_login_is_no_permission_without_calling_gh(self):
+        self.perms(**{"a/../b": "write"})
+        for bad in ("a/../b", "-x", "a b", "x" * 40, "", "a?b=1"):
+            with self.subTest(login=bad):
+                with self.assertRaises(github.GhError):
+                    github.permission(bad)
+        calls = [c for c in self.state()["calls"] if "permission" in " ".join(c["argv"])]
+        self.assertEqual(calls, [])
+
+
+class RefreshBackfillTests(AuthorBase):
+    def test_old_job_author_is_considered_on_the_same_refresh(self):
+        self.perms(autora="write")
+        job = self.job()
+        job.pop("author", None)
+        self.store.save(job)
+        self.put([comment("IC_1", "autora", "hola")])
+        code, out, err = self.run_cmd("refresh", JID)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.job()["stage"], "build")
+        self.assertIn("el comentario de @autora en el issue #12 es la respuesta de", out)
 
 
 class LookupFailureTests(AuthorBase):
