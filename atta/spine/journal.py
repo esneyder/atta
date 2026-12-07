@@ -59,7 +59,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import github, lock, memory
+from . import factory, github, lock, memory
 from .ids import sanitize_id
 from .paths import project_rel
 from .scope import parse_files
@@ -313,7 +313,12 @@ def _render(job_dir: Path, root, findings_cap: int, files_cap: int, size: int) -
                 escalation.append(_cut(f"Por qué: {why}", size))
         answer = _one_line(_latest_feedback(job_dir))
         if answer:
-            escalation.append(_cut(f"Respuesta: {answer}", size))
+            # Only the most recent event leaving needs-human: an older answer is never credited
+            # to someone else's later one.
+            left = next((e for e in reversed(events) if e.get("from") == "needs-human"), {})
+            who = left.get("answered_by")
+            by = f" de @{_field(who, 40)}" if who else ""
+            escalation.append(_cut(f"Respuesta{by}: {answer}", size))
 
     sections = [
         ("Issue", [f"> {_cut(body, size)}"] if body else [EMPTY]),
@@ -403,9 +408,9 @@ def _episode(prev: dict, frm: str, to: str, job: dict) -> str:
     return str(job.get("stage_since") or "")
 
 
-def _body(jid: str, episode: str, to: str, text: str) -> str:
+def _body(jid: str, episode: str, to: str, text: str, factory_id: str | None = None) -> str:
     head = f"{github.JOURNAL_MARKER} job={jid} episode={episode} -->\n**Bitácora de `{jid}`** · {to}"
-    return github.sign("espina", f"{head}\n\n{text}")
+    return github.sign("espina", f"{head}\n\n{text}", factory_id=factory_id)
 
 
 LOCK_NAME = ".journal.lock"
@@ -496,7 +501,7 @@ def _publish_locked(store, job: dict, frm: str, to: str, root, jid: str, job_dir
     if isinstance(number, int) and not isinstance(number, bool) and _comment_enabled(root):
         episode = _episode(state, frm, to, job)
         try:
-            body = _body(jid, episode, to, render(job_dir, root))
+            body = _body(jid, episode, to, render(job_dir, root), factory.id_or_warn(store.root))
             action, cid = _post_or_edit(state, episode, body, number, root,
                                         github.repo_of(job.get("issue_url")))
             posted = {"id": cid, "episode": episode, "stage": to, "action": action}

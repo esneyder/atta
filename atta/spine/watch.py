@@ -3,7 +3,7 @@
 Subcommands: `add [ruta] [--name X]`, `remove <nombre|ruta>`, `list`, `run [--once]` (the
 supervisor, what the service runs), `status`, `install [--no-start] [--dry-run]`,
 `uninstall [--dry-run]`, `print-service`, `notify [--system on|off] [--webhook URL |
---no-webhook] [--remind-hours N] [--test [--name X]]` (U11: how a job waiting for a person is
+--no-webhook] [--remind-hours N] [--mention LOGIN=ID] [--no-mention LOGIN] [--test [--name X]]` (U11: how a job waiting for a person is
 announced).
 """
 
@@ -110,6 +110,10 @@ def _remind_text(hours) -> str:
     return "nunca (solo el aviso al entrar en espera)" if not hours else f"cada {hours:g} h"
 
 
+def _mentions_text(mentions) -> str:
+    return ", ".join(f"@{k} → {v}" for k, v in sorted(mentions.items())) if mentions else "ninguna"
+
+
 def _notify_summary(cfg: dict, port: int) -> str:
     system = "activada" if cfg["system"] else "apagada"
     hook = notify.mask_url(cfg["webhook"]) if cfg["webhook"] else "apagado"
@@ -117,6 +121,7 @@ def _notify_summary(cfg: dict, port: int) -> str:
                        f"  Notificación del sistema: {system}",
                        f"  Webhook: {hook}",
                        f"  Recordatorio: {_remind_text(cfg['remind_hours'])}",
+                       f"  Menciones de Slack: {_mentions_text(cfg.get('mentions'))}",
                        f"  Hormiguero en el aviso: {notify.board_url(port)}"])
 
 
@@ -143,6 +148,16 @@ def cmd_notify(args, cfg, jobs, runner=None, opener=None) -> int:
             changes["webhook"] = args.webhook
         if args.no_webhook:
             changes["clear_webhook"] = True
+        if args.mention:
+            pairs = {}
+            for item in args.mention:
+                login, sep, member = item.partition("=")
+                if not sep:
+                    raise registry.RegistryError(f"--mention espera LOGIN=ID (ej. ana=U0123), no «{item}».")
+                pairs[login.strip().lstrip("@")] = member.strip()
+            changes["mention"] = pairs
+        if args.no_mention:
+            changes["unmention"] = tuple(m.strip().lstrip("@") for m in args.no_mention)
         if args.remind_hours is not None:
             changes["remind_hours"] = _parse_hours(args.remind_hours)
         if args.name and not args.test:
@@ -332,6 +347,11 @@ def register(subparsers) -> None:
     nt.add_argument("--no-webhook", action="store_true", help="apaga el webhook")
     nt.add_argument("--remind-hours", metavar="N",
                     help="horas entre recordatorios mientras el job espera (0 = no repetir)")
+    nt.add_argument("--mention", metavar="LOGIN=ID", action="append",
+                    help="webhook: menciona a LOGIN (autor del ticket) como <@ID> de Slack "
+                         "(se puede repetir)")
+    nt.add_argument("--no-mention", metavar="LOGIN", action="append",
+                    help="quita la mención de Slack de LOGIN")
     nt.add_argument("--test", action="store_true", help="manda un aviso de prueba por cada canal activo")
     nt.add_argument("--name", metavar="NOMBRE",
                     help="con --test: nombre del proyecto registrado que lleva el aviso")

@@ -13,6 +13,7 @@ import support  # noqa: F401
 from atta.spine import cli, config, flow, store
 from atta.spine.lock import job_lock
 from flow_support import (
+    MARK,
     BASE_MAIN,
     BRANCH,
     FORK,
@@ -57,7 +58,7 @@ class PublishTests(FlowBase):
             self.assertEqual(argv[argv.index(flag) + 1], value)
         self.assertIn("--draft", argv)
         body = self.state()["prs"][0]["body"]
-        self.assertIn("<!-- atta -->", body)
+        self.assertIn(MARK, body)
         self.assertIn("Closes #12", body)
         job = self.job()
         self.assertEqual((job["pr"], job["pr_url"]), (101, "https://github.com/o/r/pull/101"))
@@ -85,7 +86,7 @@ class PublishTests(FlowBase):
         write(self.store.job_dir(JID) / "round-1" / "build.md", text)
 
     def body(self, changes):
-        return ("<!-- atta -->\n## Resumen\n\nLa Cortadora agregó la constante x.\n\n"
+        return (MARK + "\n## Resumen\n\nLa Cortadora agregó la constante x.\n\n"
                 f"## Cambios\n\n{changes}\n\n"
                 "## Pruebas\n\n- `python -m pytest` → `1 passed in 0.01s`\n\n"
                 "## Criterios de aceptación\n\n- ✓ «Existe x.» — tests/test_x.py::test_x\n\n"
@@ -112,7 +113,7 @@ class PublishTests(FlowBase):
             "- En build.md pero no en el diff: `src/fantasma.py`"))
 
     def test_pr_body_falls_back_without_the_build_md_sections(self):
-        fallback = ("<!-- atta -->\nLa Cortadora abre este PR para el issue #12. Se integra "
+        fallback = (MARK + "\nLa Cortadora abre este PR para el issue #12. Se integra "
                     "solo en develop, cuando la Reina lo apruebe.\n\nCloses #12\n\n"
                     "— La Cortadora · Atta\n")
         self.commit_in_wt()
@@ -124,7 +125,7 @@ class PublishTests(FlowBase):
         self.commit_in_wt()
         self.ok("publish", JID)
         self.assertTrue(self.state()["prs"][0]["body"].startswith(
-            "<!-- atta -->\nLa Cortadora abre este PR para el issue #12."))
+            MARK + "\nLa Cortadora abre este PR para el issue #12."))
 
     def test_existing_pr_keeps_its_body(self):
         self.commit_in_wt()
@@ -143,7 +144,7 @@ class PublishTests(FlowBase):
         self.ok("publish", JID)
         self.assertEqual(self.issue_comments(), [{
             "on": "issue", "number": "12",
-            "body": "<!-- atta -->\nLa Cortadora abrió el PR #101 contra develop.\n\n"
+            "body": MARK + "\nLa Cortadora abrió el PR #101 contra develop.\n\n"
                     "— La Cortadora · Atta\n"}])
         self.assertEqual(self.gh_by("issue", "comment"),
                          [["issue", "comment", "12", "--body-file", "-"]])
@@ -198,7 +199,7 @@ class CommentLabelTests(FlowBase):
                          "Comentario publicado en el issue #12.\n")
         call = self.state()["calls"][-1]
         self.assertEqual(call["argv"], ["issue", "comment", "12", "--body-file", "-"])
-        self.assertEqual(call["stdin"], "<!-- atta -->\nNecesito saber el formato de fecha.\n\n"
+        self.assertEqual(call["stdin"], "@autora " + MARK + "\nNecesito saber el formato de fecha.\n\n"
                                         "— La Exploradora · Atta\n")
 
     def test_comment_goes_to_pr_when_there_is_one(self):
@@ -245,7 +246,7 @@ class CommentLabelTests(FlowBase):
         note.write_bytes("\ufeffListo.".encode("utf-8"))
         self.ok("comment", JID, "--role", "reina", "--file", str(note))
         self.assertEqual(self.state()["calls"][-1]["stdin"],
-                         "<!-- atta -->\nListo.\n\n— La Reina · Atta\n")
+                         "@autora " + MARK + "\nListo.\n\n— La Reina · Atta\n")
 
     def write_intake(self, text):
         write(self.store.job_dir(JID) / "intake.md", text)
@@ -261,7 +262,7 @@ class CommentLabelTests(FlowBase):
         call = self.state()["calls"][-1]
         self.assertEqual(call["argv"], ["issue", "comment", "12", "--body-file", "-"])
         self.assertEqual(call["stdin"],
-                         "<!-- atta -->\nLa Exploradora aceptó el issue #12 (riesgo medio). "
+                         MARK + "\nLa Exploradora aceptó el issue #12 (riesgo medio). "
                          "La Guía sigue con la spec.\n\nAlcance: Exportar pedidos a CSV.\n\n"
                          "— La Exploradora · Atta\n")
 
@@ -269,7 +270,7 @@ class CommentLabelTests(FlowBase):
         self.write_intake("DECISION: ACCEPT\nRISK: low\nSURFACES: none\n")
         self.ok("comment", JID, "--role", "exploradora", "--voice", "intake-accepted")
         self.assertEqual(self.state()["calls"][-1]["stdin"],
-                         "<!-- atta -->\nLa Exploradora aceptó el issue #12 (riesgo bajo). "
+                         MARK + "\nLa Exploradora aceptó el issue #12 (riesgo bajo). "
                          "La Guía sigue con la spec.\n\n— La Exploradora · Atta\n")
 
     def test_intake_accepted_voice_refused_without_an_accepted_intake(self):
@@ -300,7 +301,7 @@ class CommentLabelTests(FlowBase):
             with self.subTest(argv=argv), self.assertRaises(SystemExit), \
                     contextlib.redirect_stderr(io.StringIO()):
                 self.run_cmd("comment", JID, "--role", "reina", *argv)
-        self.assertEqual(self.gh_calls()[2:], [])
+        self.assertEqual(self.gh_calls()[3:], [])  # view, api user, start's author label
 
     def test_label_add_and_remove_on_issue(self):
         self.assertEqual(self.ok("label", JID, "add", "atta:needs-info"),
@@ -308,6 +309,7 @@ class CommentLabelTests(FlowBase):
         self.assertEqual(self.ok("label", JID, "remove", "atta:needs-info"),
                          "Label atta:needs-info quitada del issue #12.\n")
         self.assertEqual(self.gh_by("issue", "edit"), [
+            ["issue", "edit", "12", "--add-label", "by:@autora"],  # start's author label
             ["issue", "edit", "12", "--add-label", "atta:needs-info"],
             ["issue", "edit", "12", "--remove-label", "atta:needs-info"],
         ])

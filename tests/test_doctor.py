@@ -146,6 +146,7 @@ class DoctorBase(TempDirMixin, unittest.TestCase):
             "✓ gh tiene una sesión iniciada",
             "✓ la cuenta operador de gh ve el repo proj",
             "✓ labels de Atta en el repo: " + ", ".join(LABELS),
+            "✓ ninguna otra fábrica comenta en los issues de la cola",
             "✓ .claude/agents: los 12 agentes de Atta",
             "✓ .claude/skills/atta/SKILL.md existe",
             "✓ /atta registrado (.claude/commands/atta.md)",
@@ -161,7 +162,7 @@ class HealthyTest(DoctorBase):
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         self.assertEqual(out.splitlines(), self.healthy_lines() + [
-            "Resumen: 21 bien, 0 avisos, 0 fallas.",
+            "Resumen: 22 bien, 0 avisos, 0 fallas.",
             "Todo listo para correr /atta.",
             "— Atta",
         ])
@@ -197,6 +198,141 @@ class HealthyTest(DoctorBase):
                                       "Listo para correr /atta; revisa los avisos.", "— Atta"])
 
 
+class OtherFactoryTest(DoctorBase):
+    OTHER = "0123456789ab"
+
+    def set_issues(self, issues):
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        state["issues"] = {str(i["number"]): i for i in issues}
+        self.set_gh(state)
+
+    def issue(self, number, *bodies, label="atta"):
+        return {"number": number, "title": "t", "state": "OPEN", "labels": [{"name": label}],
+                "comments": [{"author": {"login": "operador"}, "body": b} for b in bodies]}
+
+    def foreign(self):
+        return f"<!-- atta factory={self.OTHER} -->\nhola"
+
+    def test_ok_line_when_no_other_factory_comments(self):
+        self.set_issues([self.issue(3, "<!-- atta -->\nviejo", "hola")])
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertIn("✓ ninguna otra fábrica comenta en los issues de la cola", out.splitlines())
+        self.assertIn(["issue", "list", "--label", "atta", "--state", "open", "--json",
+                       "number,comments", "--limit", "100"], self.gh_calls())
+
+    def test_warns_with_the_other_id_and_the_issues(self):
+        self.set_issues([self.issue(3, self.foreign()), self.issue(5, "hola"),
+                         self.issue(8, self.foreign())])
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        lines = out.splitlines()
+        i = lines.index(f"⚠ otra fábrica ({self.OTHER}) comenta en #3, #8: en un repositorio "
+                        "corre una sola fábrica.")
+        self.assertTrue(lines[i + 1].lstrip().startswith("→"), lines[i + 1])
+
+    def test_one_issue_list_call_and_no_factory_file_created(self):
+        self.set_issues([self.issue(3, self.foreign())])
+        code, out = self.run_doctor()
+        lists = [c for c in self.gh_calls() if c[:2] == ["issue", "list"]]
+        self.assertEqual(len(lists), 1, lists)
+        self.assertFalse((project.jobs_dir(self.root) / ".factory").exists())
+
+    def test_no_github_makes_no_call(self):
+        self.set_issues([self.issue(3, self.foreign())])
+        code, out = self.run_doctor(no_github=True)
+        self.assertEqual(self.gh_calls(), [])
+        self.assertNotIn("otra fábrica", out)
+
+    def test_gh_failure_on_the_list_is_a_warning_line(self):
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        state["fail"] = {"issue list": "HTTP 502"}
+        self.set_gh(state)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertIn("⚠ no pude revisar si otra fábrica comenta en la cola: HTTP 502",
+                      out.splitlines())
+
+    def test_warning_carries_the_recovery_hint(self):
+        from atta.spine import factory
+        self.set_issues([self.issue(3, self.foreign())])
+        code, out = self.run_doctor()
+        self.assertIn(factory.recovery(project.jobs_dir(self.root), self.root), out)
+
+    def test_marker_from_a_commenter_without_write_is_not_a_warning(self):
+        issue = self.issue(3, self.foreign())
+        issue["comments"][0]["author"]["login"] = "extrano"
+        self.set_issues([issue])
+        code, out = self.run_doctor()
+        self.assertNotIn("otra fábrica (", out)
+
+    def test_marker_not_at_the_signed_position_makes_no_permission_call(self):
+        issue = self.issue(3, f"> {self.foreign()}", f"hola {self.foreign()}")
+        issue["comments"][0]["author"]["login"] = "extrano"
+        self.set_issues([issue])
+        code, out = self.run_doctor()
+        self.assertNotIn("otra fábrica (", out)
+        self.assertEqual([c for c in self.gh_calls() if c[:1] == ["api"] and
+                          any("collaborators" in a for a in c)], [])
+
+    def test_collaborator_with_write_is_a_warning(self):
+        issue = self.issue(3, self.foreign())
+        issue["comments"][0]["author"]["login"] = "colaboradora"
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        state["permissions"] = {"colaboradora": "maintain"}
+        self.set_gh(state)
+        self.set_issues([issue])
+        code, out = self.run_doctor()
+        self.assertIn(f"otra fábrica ({self.OTHER}) comenta en #3", out)
+
+    def test_reader_and_misplaced_markers_do_not_warn_and_one_list_call(self):
+        a = self.issue(4); a["comments"] = [{"author": {"login": "lector"}, "body": self.foreign()}]
+        b = self.issue(6, "x " + self.foreign())
+        self.set_issues([a, b])
+        code, out = self.run_doctor()
+        self.assertIn("✓ ninguna otra fábrica comenta en los issues de la cola", out.splitlines())
+        self.assertEqual(sum(c[:2] == ["issue", "list"] for c in self.gh_calls()), 1)
+        self.assertFalse((project.jobs_dir(self.root) / ".factory").exists())
+
+    def test_99_rows_have_no_limit_note(self):
+        self.set_issues([self.issue(n, "hola") for n in range(1, 100)])
+        code, out = self.run_doctor()
+        self.assertNotIn("revisé los primeros", out)
+
+    def test_the_unverified_note_only_goes_on_the_ids_that_came_from_an_unverified_comment(self):
+        second = "e123456789ab"
+        a = self.issue(3, self.foreign())
+        a["comments"][0]["author"]["login"] = "colab"
+        b = self.issue(5, f"<!-- atta factory={second} -->\nhola")  # the operator: no lookup
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        state["fail"] = {"api repos/{owner}/{repo}/collaborators/colab/permission": "HTTP 502"}
+        self.set_gh(state)
+        self.set_issues([a, b])
+        code, out = self.run_doctor()
+        lines = out.splitlines()
+        first = next(l for l in lines if f"otra fábrica ({self.OTHER})" in l)
+        other = next(l for l in lines if f"otra fábrica ({second})" in l)
+        self.assertIn("No pude verificar los permisos", first)
+        self.assertNotIn("No pude verificar", other)
+
+    def test_a_full_page_says_only_the_first_100_were_checked(self):
+        self.set_issues([self.issue(n, "hola") for n in range(1, 101)])
+        code, out = self.run_doctor()
+        self.assertIn("✓ ninguna otra fábrica comenta en los issues de la cola "
+                      "(revisé los primeros 100 issues de la cola)", out.splitlines())
+
+    def test_gh_missing_prints_a_skip_line_for_the_factory_check(self):
+        code, out = self.run_doctor(env={"ATTA_GH": str(self.tmp / "no-existe")})
+        self.assertIn("⚠ otras fábricas en la cola: salteado (gh no está listo)", out.splitlines())
+
+    def test_own_factory_marker_is_not_a_warning(self):
+        from atta.spine import factory
+        own = factory.get_id(project.jobs_dir(self.root))
+        self.set_issues([self.issue(3, f"<!-- atta factory={own} -->\nhola")])
+        code, out = self.run_doctor()
+        self.assertNotIn("otra fábrica (", out)
+
+
 class FiltroConfigTest(DoctorBase):
     """S5: uncommitted checks.json / config.json, and a Filtro without lint or ast-grep rules."""
 
@@ -230,7 +366,7 @@ class FiltroConfigTest(DoctorBase):
         self.assertEqual(code, 0, out)
         self.assert_line(out, self.CHECKS_WARNING, self.COMMIT_HINT)
         self.assertNotIn("atta/config.json tiene cambios", out)
-        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", out.splitlines())
+        self.assertIn("Resumen: 22 bien, 1 aviso, 0 fallas.", out.splitlines())
         self.assertEqual(tree(self.root), before)
 
     def test_modified_config_json_warns_with_the_configured_branch(self):
@@ -272,7 +408,7 @@ class FiltroConfigTest(DoctorBase):
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         self.assert_line(out, self.LINT_WARNING, self.LINT_HINT)
-        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", out.splitlines())
+        self.assertIn("Resumen: 22 bien, 1 aviso, 0 fallas.", out.splitlines())
 
     def test_lint_by_name_or_by_command_is_silent(self):
         for check in ({"name": "lint", "run": "python -m unittest"},
@@ -374,7 +510,7 @@ class CIAuditTest(DoctorBase):
         lines = out.splitlines()
         at = lines.index(self.NO_CI)
         self.assertEqual(lines[at + 1], self.NO_CI_HINT)
-        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", lines)
+        self.assertIn("Resumen: 22 bien, 1 aviso, 0 fallas.", lines)
 
     def test_yaml_extension_counts_and_a_workflow_silences_the_warning(self):
         os.rename(self.root / ".github" / "workflows" / "ci.yml",
@@ -416,7 +552,7 @@ class CIAuditTest(DoctorBase):
                          self.healthy_lines()[1:3])
         self.assertNotIn("no vienen de un job de Atta", out)
         self.assertNotIn("no viene de un job de Atta", out)
-        self.assertIn("Resumen: 21 bien, 0 avisos, 0 fallas.", out.splitlines())
+        self.assertIn("Resumen: 22 bien, 0 avisos, 0 fallas.", out.splitlines())
 
     def test_lookalike_branches_are_not_atta_jobs(self):
         self.commit_on_develop("Merge pull request #9 from me/not-atta/x",
@@ -490,7 +626,7 @@ class StalledJobsTest(DoctorBase):
         self.assertIn(f"⚠ {self.job['id']}: sin avance hace 1 h 0 min (límite 1 h 0 min): "
                       "retómalo con /atta run o atta work", out.splitlines())
         self.assertEqual(sum("sin avance" in line for line in out.splitlines()), 1)
-        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", out)
+        self.assertIn("Resumen: 22 bien, 1 aviso, 0 fallas.", out)
         self.assertEqual(tree(self.root), before)
 
     def test_one_warning_per_stalled_job(self):
@@ -505,7 +641,7 @@ class StalledJobsTest(DoctorBase):
         code, out = self.doctor_at(600)
         self.assertEqual(code, 0)
         self.assertEqual(out.splitlines()[:len(self.healthy_lines())], self.healthy_lines())
-        self.assertIn("Resumen: 21 bien, 0 avisos, 0 fallas.", out)
+        self.assertIn("Resumen: 22 bien, 0 avisos, 0 fallas.", out)
 
     def test_pending_agent_and_custom_limit(self):
         path = self.root / "atta" / "config.json"
@@ -561,7 +697,7 @@ class LessonsHealthTest(DoctorBase):
                   self.lesson("b", "otra regla bien distinta de la anterior", 2)])
         code, out = self.run_doctor()
         self.assertEqual((code, self.warnings(out)), (0, []))
-        self.assertIn("Resumen: 21 bien, 0 avisos, 0 fallas.", out)
+        self.assertIn("Resumen: 22 bien, 0 avisos, 0 fallas.", out)
 
     def test_near_duplicates_are_counted_and_exit_stays_0(self):
         self.put([self.lesson("a", "alpha beta gamma delta"),
@@ -659,7 +795,7 @@ class FailureTest(DoctorBase):
                          "develop")
         self.assertFalse(any("está al día con origin/develop" in line
                              for line in out.splitlines()), out)
-        self.assertIn("Resumen: 20 bien, 0 avisos, 1 falla.", out.splitlines())
+        self.assertIn("Resumen: 21 bien, 0 avisos, 1 falla.", out.splitlines())
         self.assertEqual(tree(self.root), before)
 
     def test_detached_main_checkout_fails(self):
@@ -742,7 +878,7 @@ class FailureTest(DoctorBase):
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         self.assert_line(out, self.MATRIX_WARNING, self.MATRIX_HINT)
-        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", out)
+        self.assertIn("Resumen: 22 bien, 1 aviso, 0 fallas.", out)
         self.assertEqual(tree(self.root), before)
 
     def set_red_base(self, value):
@@ -778,7 +914,7 @@ class FailureTest(DoctorBase):
         code, out = self.run_doctor()
         self.assertEqual(code, 0, out)
         self.assert_line(out, self.SCOPE_WARNING, self.SCOPE_HINT)
-        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", out)
+        self.assertIn("Resumen: 22 bien, 1 aviso, 0 fallas.", out)
         self.assertEqual(tree(self.root), before)
 
     def test_scope_enforce_true_adds_no_line(self):
@@ -961,7 +1097,7 @@ class AgentsMdTest(DoctorBase):
         self.assertIn(line, lines, out)
         self.assertEqual(lines[lines.index(line) + 1],
                          "    → Corre atta init en tu terminal (lo crea sin tocar lo tuyo).")
-        self.assertIn("Resumen: 21 bien, 1 aviso, 0 fallas.", lines)
+        self.assertIn("Resumen: 22 bien, 1 aviso, 0 fallas.", lines)
 
     def test_present_agents_md_has_no_warning(self):
         code, out = self.run_doctor(no_github=True)

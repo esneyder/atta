@@ -16,7 +16,8 @@ from atta.spine.settings_registry import Setting
 
 KEYS = ("integration_branch", "forbidden_branches", "branch_prefix", "max_rounds",
         "max_total_rounds", "concurrency", "merge_method", "labels.queue", "labels.needs_info",
-        "labels.needs_human", "labels.needs_review", "labels.ratchet", "labels.bug", "protected_paths",
+        "labels.needs_human", "labels.needs_review", "labels.ratchet", "labels.bug", "labels.author_prefix",
+        "protected_paths",
         "delivery.auto_merge_up_to", "scope.enforce", "scope.max_files",
         "scope.overlap",
         "gate.baseline", "gate.bugfix_red", "gate.red_base", "journal_comment", "guard.deny_commands", "prices_usd_per_mtok", "routing", "risk_rules", "models",

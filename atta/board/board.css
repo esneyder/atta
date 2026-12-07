@@ -346,4 +346,6 @@ table.models td.n, table.models th.n { text-align: right; padding-right: 0; font
 /* modo máquina: etiqueta de proyecto y una línea de conductor por proyecto */
 .chip.proj { font-family: var(--font-mono, inherit); max-width: 16ch; overflow: hidden; text-overflow: ellipsis; }
 .strip .cline { flex-basis: 100%; }
-#projects[role="group"] .btn[aria-pressed="true"] { background: var(--tinta); border-color: var(--tinta); color: var(--fondo); font-weight: 700; }
+.chip.who { font-family: var(--font-mono, inherit); max-width: 22ch; overflow: hidden; text-overflow: ellipsis; }
+.authors { flex-wrap: wrap; }
+#projects[role="group"] .btn[aria-pressed="true"], #authors[role="group"] .btn[aria-pressed="true"] { background: var(--tinta); border-color: var(--tinta); color: var(--fondo); font-weight: 700; }

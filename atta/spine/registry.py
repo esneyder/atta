@@ -8,10 +8,12 @@ Format (a bare path string is also accepted as a project; its name is the folder
 
     {"interval_s": 60, "board_port": 8765,
      "projects": [{"path": "/abs/checkout", "name": "checkout"}],
-     "notify": {"system": true, "webhook": null, "remind_hours": 4}}
+     "notify": {"system": true, "webhook": null, "remind_hours": 4,
+                "mentions": {"ana": "U0123"}}}
 
 `notify` (U11) says how a job waiting for a person is announced; `webhook` may hold a secret URL,
-so watch.json is written readable by its owner only (0600 on POSIX).
+so watch.json is written readable by its owner only (0600 on POSIX). `notify.mentions` is optional:
+{github login: Slack member ID}; the webhook text then writes `<@ID>` for that author.
 
 Names are unique: they identify a project on the board and in `atta watch`.
 """
@@ -88,6 +90,21 @@ def default_notify() -> dict:
     return {"system": True, "webhook": None, "remind_hours": DEFAULT_REMIND_HOURS}
 
 
+def check_mentions(data, where) -> dict:
+    """`notify.mentions`: {github_login: slack_member_id}, both non-empty strings."""
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise RegistryError(f"{where}: «notify.mentions» debe ser un objeto {{login de GitHub: "
+                            "ID de miembro de Slack}.")
+    for login, member in data.items():
+        if not isinstance(login, str) or not login.strip() or not isinstance(member, str) \
+                or not member.strip() or any(c.isspace() for c in member):
+            raise RegistryError(f"{where}: «notify.mentions» necesita textos no vacíos "
+                                f"(login de GitHub y ID de Slack, sin espacios); revisa «{login}».")
+    return dict(data)
+
+
 def check_webhook(url, where) -> str | None:
     """The URL when it is a valid webhook (https, or http on this machine), None for none."""
     if url is None:
@@ -112,7 +129,7 @@ def parse_notify(data, where: Path) -> dict:
         return default_notify()
     if not isinstance(data, dict):
         raise RegistryError(f"{where}: «notify» debe ser un objeto.")
-    unknown = sorted(set(data) - {"system", "webhook", "remind_hours"})
+    unknown = sorted(set(data) - {"system", "webhook", "remind_hours", "mentions"})
     if unknown:
         raise RegistryError(f"{where}: «notify» no conoce «{unknown[0]}».")
     system = data.get("system", True)
@@ -123,8 +140,12 @@ def parse_notify(data, where: Path) -> dict:
             or not math.isfinite(hours) or hours < 0:
         raise RegistryError(f"{where}: «notify.remind_hours» debe ser un número de horas "
                             "mayor o igual a 0 (0 = no repetir).")
-    return {"system": system, "webhook": check_webhook(data.get("webhook"), where),
-            "remind_hours": hours}
+    out = {"system": system, "webhook": check_webhook(data.get("webhook"), where),
+           "remind_hours": hours}
+    mentions = check_mentions(data.get("mentions"), where)
+    if mentions:                       # optional: absent (not {}) when nobody is mapped
+        out["mentions"] = mentions
+    return out
 
 
 def parse(data, where: Path | None = None) -> dict:
@@ -258,7 +279,8 @@ def add(path: str | Path, name: str | None = None) -> tuple[dict, str]:
 
 
 def update_notify(*, system: bool | None = None, webhook: str | None = None,
-                  clear_webhook: bool = False, remind_hours: float | None = None) -> dict:
+                  clear_webhook: bool = False, remind_hours: float | None = None,
+                  mention: dict | None = None, unmention: tuple = ()) -> dict:
     """Change the `notify` settings under the machine lock; returns the new block. A refused
     value raises RegistryError and changes nothing."""
     where = watch_file()
@@ -274,6 +296,16 @@ def update_notify(*, system: bool | None = None, webhook: str | None = None,
         if remind_hours is not None:
             new["remind_hours"] = int(remind_hours) if float(remind_hours).is_integer() \
                 else remind_hours
+        if mention or unmention:
+            mentions = dict(new.get("mentions") or {})
+            for login in unmention:
+                for key in [k for k in mentions if k.casefold() == login.casefold()]:
+                    del mentions[key]
+            for login, member in (mention or {}).items():
+                for key in [k for k in mentions if k.casefold() == login.casefold()]:
+                    del mentions[key]
+                mentions[login] = member
+            new["mentions"] = mentions
         reg["notify"] = parse_notify(new, where)
         return reg["notify"], True
 

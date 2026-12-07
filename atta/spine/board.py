@@ -781,6 +781,7 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
         "pr": _int(raw.get("pr")),
         "pr_url": _pr_url(raw.get("pr_url")),
         "issue_url": _pr_url(raw.get("issue_url")),
+        "author": _str(raw.get("author")) or None,
         "branch": _str(raw.get("branch")),
         "stage": stage,
         "stage_since": _str(raw.get("stage_since")),
@@ -813,6 +814,8 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
         "models": models,
         "warnings": warnings,
     }
+    if job["author"] and raw.get("author_is_bot") is True:
+        job["author_is_bot"] = True
     if stage == "needs-human":
         branch = (cfg or {}).get("integration_branch")
         job["human"] = build_human(jid, job_dir, raw, events,
@@ -1146,7 +1149,7 @@ def _reply_text(raw: bytes):
         text.encode("utf-8")
     except UnicodeEncodeError:
         return ("El texto no es UTF-8 válido.",)
-    if github.MARKER in text:
+    if github.is_atta(text):
         return ("El texto no puede incluir la marca interna de Atta.",)
     return text
 
@@ -1178,7 +1181,7 @@ def reply_to_job(jobs: JobStore, jid: str, text: str, *,
 
 def _reply_needs_human(jobs: JobStore, jid: str, text: str) -> tuple[int, object]:
     try:
-        path, _, new = feedback.submit(jobs, jid, text)  # same path as `atta feedback`
+        path, _, new = feedback.submit(jobs, jid, text, feedback.LOOKUP)  # same path as `atta feedback`
     except feedback.NotWaiting:
         return 409, "El job ya no espera una respuesta tuya: recarga la página."
     except LockTimeout:

@@ -357,7 +357,7 @@ class BranchPolicyTest(CliBase):
                          (0, f"Atta puede empujar a atta/{JID}.\n", ""))
 
 
-ROW = re.compile(r"(\S+)\s+(#\d+)\s+(\S+)\s+(\d+/\d+(?:\+\d+)?)\s+(\S+(?: \S+)?)\s+(\d+ s|\d+ min \d+ s|\d+ h \d+ min)\Z")
+ROW = re.compile(r"(\S+)\s+(#\d+)\s+(\S+)\s+(\S+)\s+(\d+/\d+(?:\+\d+)?)\s+(\S+(?: \S+)?)\s+(\d+ s|\d+ min \d+ s|\d+ h \d+ min)\Z")
 
 
 class StatusTest(CliBase):
@@ -367,7 +367,7 @@ class StatusTest(CliBase):
 
     def rows(self, out):
         lines = out.splitlines()
-        self.assertEqual(lines[0].split(), ["JOB", "ISSUE", "ETAPA", "RONDAS", "COSTO", "TIEMPO"])
+        self.assertEqual(lines[0].split(), ["JOB", "ISSUE", "AUTOR", "ETAPA", "RONDAS", "COSTO", "TIEMPO"])
         return lines
 
     def test_status_table_lists_every_job(self):
@@ -378,8 +378,8 @@ class StatusTest(CliBase):
         self.assertEqual(len(lines), 3)
         parsed = [ROW.match(line).groups()[:5] for line in lines[1:]]
         self.assertEqual(parsed, [
-            ("12-agregar-exportacion-a-csv", "#12", "intake", "0/6", "-"),
-            ("7-arreglar-login", "#7", "spec", "0/6", "-"),
+            ("12-agregar-exportacion-a-csv", "#12", "-", "intake", "0/6"),
+            ("7-arreglar-login", "#7", "-", "spec", "0/6"),
         ])
 
     def test_status_of_one_job(self):
@@ -406,9 +406,9 @@ class StatusTest(CliBase):
         self.create()
         out = self.ok("status")
         lines = out.splitlines()
-        self.assertEqual(lines[0], "JOB                           ISSUE  ETAPA   RONDAS  COSTO  TIEMPO")
+        self.assertEqual(lines[0], "JOB                           ISSUE  AUTOR  ETAPA   RONDAS  COSTO  TIEMPO")
         self.assertEqual(ROW.match(lines[1]).groups()[:5],
-                         (JID, "#12", "intake", "0/6", "-"))
+                         (JID, "#12", "-", "intake", "0/6"))
         self.assertNotIn("MODELOS", out)
 
     def test_status_rounds_add_the_human_ones(self):
@@ -417,7 +417,7 @@ class StatusTest(CliBase):
         for s in ("spec", "build", "gate", "build", "needs-human", "build"):
             self.ok("advance", JID, s)
         lines = self.ok("status").splitlines()
-        self.assertEqual(ROW.match(lines[1]).groups()[3], "1/6+1")
+        self.assertEqual(ROW.match(lines[1]).groups()[4], "1/6+1")
 
     def write_events(self, jid, *evs):
         with open(self.job_dir(jid) / "events.jsonl", "a", encoding="utf-8") as fh:
@@ -436,7 +436,7 @@ class StatusTest(CliBase):
                 {"agent": "atta-soldado", "model": "opus", "tier": "T3"}]})
         lines = self.ok("status", "--models").splitlines()
         self.assertEqual(lines[0].split(),
-                         ["JOB", "ISSUE", "ETAPA", "RONDAS", "COSTO", "TIEMPO", "MODELOS"])
+                         ["JOB", "ISSUE", "AUTOR", "ETAPA", "RONDAS", "COSTO", "TIEMPO", "MODELOS"])
         self.assertTrue(lines[1].startswith(JID), lines)
         self.assertTrue(lines[1].endswith("  haiku, sonnet, opus"), lines[1])
         self.assertTrue(lines[2].startswith("7-arreglar-login"), lines)
@@ -618,7 +618,7 @@ class StatusStallTest(TempDirMixin, unittest.TestCase):
         rows = out.splitlines()
         self.assertEqual(err, "")
         self.assertEqual(len(rows), 3)
-        self.assertEqual(rows[0].split(), ["JOB", "ISSUE", "ETAPA", "RONDAS", "COSTO", "TIEMPO"])
+        self.assertEqual(rows[0].split(), ["JOB", "ISSUE", "AUTOR", "ETAPA", "RONDAS", "COSTO", "TIEMPO"])
         self.assertTrue(rows[1].endswith("5 s"), rows[1])
         self.assertEqual(self.main("summary", now=start + timedelta(seconds=5))[1].count("sin avance"), 0)
 

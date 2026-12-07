@@ -18,12 +18,18 @@ import subprocess
 import sys
 
 ENV_VAR = "ATTA_GH"
-MARKER = "<!-- atta -->"
+MARKER = "<!-- atta -->"  # the unsigned (pre-D6) form; readers recognise it through is_atta()
+# One regex for «an Atta comment» and its factory id: `<!-- atta -->` (old) or
+# `<!-- atta factory=<id> -->` (D6, S7; the id is exactly 12 lowercase hex). Matched anywhere in
+# the body for recognition; `signed_factory_of` only where Atta signs it (start of the body,
+# after at most one `@login ` mention).
+_ATTA_MARK = re.compile(r"<!-- atta(?: factory=([0-9a-f]{12}))? -->")
+_SIGNED_MARK = re.compile(r"\A(?:@[A-Za-z0-9][A-Za-z0-9_-]{0,38} )?<!-- atta factory=([0-9a-f]{12}) -->")
 ATTA_AUTHOR = "Atta"
 GH_TIMEOUT_S = 120
 MERGE_METHODS = ("merge", "squash", "rebase")
 ISSUE_FIELDS = "number,title,body,url,state,author,labels,comments"
-QUEUE_FIELDS = "number,title,body,url,labels"
+QUEUE_FIELDS = "number,title,body,url,labels,author"
 PR_FIELDS = "number,url,state,baseRefName,headRefName,isDraft,isCrossRepository"
 # What a resumed merge needs to know: did GitHub merge it, and at which head (L22).
 # `mergeable` (MERGEABLE, CONFLICTING or UNKNOWN while GitHub computes it) lets a PR that waits
@@ -58,9 +64,11 @@ def command() -> list[str]:
     return [exe]
 
 
-def run(args: list[str], *, input: str | None = None, cwd=None) -> str:
+def run(args: list[str], *, input: str | None = None, cwd=None, timeout: float | None = None) -> str:
     """Run `gh <args>` and return stdout; GhError on any failure. `cwd` is the directory gh runs
-    in (gh picks the repository from it); None keeps the caller's directory."""
+    in (gh picks the repository from it); None keeps the caller's directory. `timeout` (seconds)
+    replaces GH_TIMEOUT_S for this call."""
+    limit = GH_TIMEOUT_S if timeout is None else timeout
     argv = [*command(), *[str(a) for a in args]]
     label = " ".join(str(a) for a in args[:2])
     if cwd is not None and not os.path.isdir(cwd):
@@ -69,12 +77,12 @@ def run(args: list[str], *, input: str | None = None, cwd=None) -> str:
         proc = subprocess.run(argv, input=input, capture_output=True, text=True,
                               encoding="utf-8", errors="replace",
                               stdin=None if input is not None else subprocess.DEVNULL,
-                              timeout=GH_TIMEOUT_S, cwd=None if cwd is None else str(cwd))
+                              timeout=limit, cwd=None if cwd is None else str(cwd))
     except FileNotFoundError:
         raise GhError(f"No se encontró gh ({argv[0]}). Instálalo desde https://cli.github.com "
                       "y corre `gh auth login`.") from None
     except subprocess.TimeoutExpired:
-        raise GhError(f"gh {label} no respondió en {GH_TIMEOUT_S} s.") from None
+        raise GhError(f"gh {label} no respondió en {limit:g} s.") from None
     except OSError as exc:
         raise GhError(f"No se pudo ejecutar gh: {exc}.") from exc
     if proc.returncode != 0:
@@ -94,11 +102,80 @@ def run_json(args: list[str], **kw):
 
 # ---------------------------------------------------------------- reads
 
-def operator(*, cwd=None) -> str:
-    login = run(["api", "user", "--jq", ".login"], cwd=cwd).strip()
+def operator(*, cwd=None, timeout: float | None = None) -> str:
+    login = run(["api", "user", "--jq", ".login"], cwd=cwd, timeout=timeout).strip()
     if not login:
         raise GhError("gh api user no devolvió el usuario; corre `gh auth login`.")
     return login
+
+
+_OPERATOR: dict[tuple, str] = {}
+
+
+def operator_cached(*, cwd=None, timeout: float | None = None) -> str | None:
+    """The operator's login, asked once per process (`gh api user`). None when the lookup fails:
+    the caller (a courtesy mention) then behaves as if the author were not the operator. A
+    failure is never cached."""
+    key = (tuple(command()), None if cwd is None else str(cwd))
+    if key not in _OPERATOR:
+        try:
+            _OPERATOR[key] = operator(cwd=cwd, timeout=timeout)
+        except GhError:
+            return None
+    return _OPERATOR[key]
+
+
+def clear_operator_cache() -> None:
+    _OPERATOR.clear()
+
+
+def mention_for(job: dict, *, cwd=None) -> str:
+    """`@login ` to open an Atta comment about a job that waits or was rejected (S6): the job's
+    author, unless it is missing, a bot or the operator (case-insensitive). If the operator
+    cannot be read, the author is still mentioned (mentioning the operator is harmless)."""
+    author = job.get("author")
+    if not isinstance(author, str) or not author or job.get("author_is_bot") is True \
+            or author.startswith("app/"):
+        return ""
+    if same_login(author, operator_cached(cwd=cwd)):
+        return ""
+    return f"@{author} "
+
+
+_PERMISSIONS: dict[tuple, str] = {}
+_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})")
+WRITE_PERMISSIONS = frozenset({"admin", "maintain", "write"})
+
+
+def clear_permission_cache() -> None:
+    _PERMISSIONS.clear()
+
+
+def permission(login: str, *, cwd=None) -> str:
+    """The login's permission on this repo (admin, maintain, write, triage, read or none), cached
+    per login for the process. GitHub logins are case-insensitive. GhError if the lookup fails
+    (a failure is never cached)."""
+    if not isinstance(login, str) or not _LOGIN_RE.fullmatch(login):
+        # Fail closed without calling gh: never interpolate an arbitrary string into the API path.
+        raise GhError(f"el login {login!r} no es un login válido de GitHub.")
+    key = (tuple(command()), os.path.realpath(os.getcwd() if cwd is None else str(cwd)),
+           login.casefold())
+    if key not in _PERMISSIONS:
+        out = run(["api", f"repos/{{owner}}/{{repo}}/collaborators/{login}/permission",
+                   "--jq", ".permission"], cwd=cwd).strip().lower()
+        if not out:
+            raise GhError(f"gh api no devolvió el permiso de @{login}.")
+        _PERMISSIONS[key] = out
+    return _PERMISSIONS[key]
+
+
+def can_write(login: str, *, cwd=None) -> bool:
+    """True when the login may write to the repo (admin, maintain or write)."""
+    return permission(login, cwd=cwd) in WRITE_PERMISSIONS
+
+
+def same_login(a: str | None, b: str | None) -> bool:
+    return bool(a) and bool(b) and a.casefold() == b.casefold()
 
 
 def list_issues(label: str, limit: int = 100) -> list[dict]:
@@ -152,6 +229,30 @@ def login_of(author) -> str | None:
     return author if isinstance(author, str) and author else None
 
 
+def is_bot_author(author) -> bool:
+    """A bot author: `is_bot` true or a login `app/...` (GitHub Apps)."""
+    login = login_of(author) or ""
+    return (isinstance(author, dict) and author.get("is_bot") is True) or login.startswith("app/")
+
+
+def is_atta(body) -> bool:
+    """True when the comment body carries Atta's marker, with or without a factory id."""
+    return isinstance(body, str) and _ATTA_MARK.search(body) is not None
+
+
+def factory_of(body) -> str | None:
+    """The factory id inside Atta's marker, or None (no marker, or the old unsigned one)."""
+    found = _ATTA_MARK.search(body) if isinstance(body, str) else None
+    return found.group(1) if found else None
+
+
+def signed_factory_of(body) -> str | None:
+    """The factory id of a marker sitting where Atta signs it: the very start of the body, after
+    at most one `@login ` mention. Not inside a quote, a code fence or mid-text."""
+    found = _SIGNED_MARK.match(body) if isinstance(body, str) else None
+    return found.group(1) if found else None
+
+
 def labels_of(item: dict) -> list[str]:
     return [lb.get("name") if isinstance(lb, dict) else lb for lb in item.get("labels") or []]
 
@@ -161,27 +262,30 @@ def filter_comments(comments, issue_author: str | None, operator_login: str | No
 
     Only the operator's comments carrying MARKER are «Atta»; anyone else can type the marker.
     """
-    allowed = {a for a in (issue_author, operator_login) if a}
+    allowed = {a.casefold() for a in (issue_author, operator_login) if a}
     kept = []
     for c in comments or ():
         login = login_of(c.get("author")) if isinstance(c, dict) else None
-        if login not in allowed:
+        if not login or login.casefold() not in allowed:
             continue
         body = c.get("body") or ""
-        is_atta = bool(operator_login) and login == operator_login and MARKER in body
-        kept.append({"author": ATTA_AUTHOR if is_atta else login, "body": body})
+        marked = same_login(login, operator_login) and is_atta(body)
+        kept.append({"author": ATTA_AUTHOR if marked else login, "body": body})
     return kept
 
 
 # ---------------------------------------------------------------- writes
 
-def sign(role: str, text: str) -> str:
-    """Body of an Atta comment: marker, text and the role signature."""
+def sign(role: str, text: str, mention: str = "", factory_id: str | None = None) -> str:
+    """Body of an Atta comment: marker, text and the role signature. `mention` (`@login `, see
+    mention_for) opens the first line, before the marker: the marker is matched anywhere in the
+    body. `factory_id` (factory.get_id) goes inside the marker: `<!-- atta factory=<id> -->`."""
     try:
         name = ROLES[role]
     except KeyError:
         raise GhError(f"Rol desconocido: {role}. Usa: {', '.join(ROLES)}.") from None
-    return f"{MARKER}\n{text.strip()}\n\n— {name} · Atta\n"
+    mark = f"<!-- atta factory={factory_id} -->" if factory_id else MARKER
+    return f"{mention}{mark}\n{text.strip()}\n\n— {name} · Atta\n"
 
 
 _COMMENT_ID = re.compile(r"#issuecomment-(\d+)")
