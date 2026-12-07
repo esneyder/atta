@@ -128,7 +128,8 @@ class ResumeMergeTests(MergeBase):
         self.assert_single_failure("No se pudo cerrar el issue #12: gh issue close falló: boom",
                                    gh_fail={"issue close": "boom"})
         self.assertEqual(self.state()["issues"]["12"]["state"], "OPEN")
-        self.assertEqual(self.state()["issues"]["12"]["labels"], [])
+        self.assertEqual(self.state()["issues"]["12"]["labels"],
+                         [{"name": "by:@autora"}])  # the author label stays
         self.assertFalse(self.wt().exists())
 
     def test_failed_label_removal_alone_is_a_warning(self):
@@ -265,7 +266,7 @@ class HandoffTests(HandoffBase):
         self.assertEqual(self.gh_by("pr", "ready"), [["pr", "ready", "101"]])
         self.assertFalse(self.state()["prs"][0]["isDraft"])
         self.assertEqual(self.pr_comments(), [HANDOFF_COMMENT])
-        self.assertEqual(self.labels(), ["atta", NEEDS_REVIEW])
+        self.assertEqual(self.labels(), ["atta", "by:@autora", NEEDS_REVIEW])
         self.assertIn(["issue", "edit", "12", "--add-label", NEEDS_REVIEW], self.gh_calls())
         self.assertEqual(self.job()["stage"], "awaiting-merge")
         self.assertEqual(self.stages()[-1], ("approve", "awaiting-merge"))
@@ -300,8 +301,8 @@ class HandoffTests(HandoffBase):
         add = ["issue", "edit", "12", "--add-label", NEEDS_REVIEW]
         self.assertEqual(self.gh_by("label", "create"),
                          [["label", "create", NEEDS_REVIEW, *REVIEW_STYLE]])
-        self.assertEqual(self.gh_by("issue", "edit"), [add, add])
-        self.assertEqual(self.labels(), ["atta", NEEDS_REVIEW])
+        self.assertEqual(self.gh_by("issue", "edit")[1:], [add, add])  # [0]: start's author label
+        self.assertEqual(self.labels(), ["atta", "by:@autora", NEEDS_REVIEW])
         self.assertEqual(self.job()["stage"], "awaiting-merge")
         self.assertEqual(self.stages()[-1], ("approve", "awaiting-merge"))
         self.assertTrue((self.store.job_dir(JID) / "decision.md").exists())
@@ -319,7 +320,7 @@ class HandoffTests(HandoffBase):
         self.assertEqual((code, err), (0, f"Aviso: {warning}\n"), out)
         self.assertTrue(out.endswith(READY + "\n"), out)
         self.assertEqual(self.job()["stage"], "awaiting-merge")
-        self.assertEqual(self.labels(), ["atta"])
+        self.assertEqual(self.labels(), ["atta", "by:@autora"])
         self.assertEqual(self.pr_comments(), [HANDOFF_COMMENT])
         self.assertFalse((self.store.job_dir(JID) / "merge.md").exists())
         self.assertEqual(self.handoff_md(), f"HANDOFF: READY\nCOMMIT: {self.gated_sha()}\n"
@@ -335,7 +336,7 @@ class HandoffTests(HandoffBase):
         self.assertEqual((code, err), (0, f"Aviso: {warning}\n"), out)
         self.assertEqual(self.job()["stage"], "awaiting-merge")
         self.assertEqual(self.pr_comments(), [])
-        self.assertEqual(self.labels(), ["atta", NEEDS_REVIEW])
+        self.assertEqual(self.labels(), ["atta", "by:@autora", NEEDS_REVIEW])
         self.assertIn(f"## Avisos\n\n- {warning}\n", self.handoff_md())
 
     def test_escalation_creates_a_missing_needs_human_label(self):
@@ -367,7 +368,7 @@ class HandoffTests(HandoffBase):
         cfg = config.with_defaults({"labels": {"needs_review": "revisar"}})
         code, out, err = self.handoff(cfg)
         self.assertEqual((code, err), (0, ""), out)
-        self.assertEqual(self.labels(), ["atta", "revisar"])
+        self.assertEqual(self.labels(), ["atta", "by:@autora", "revisar"])
 
     def test_failed_filtro_goes_to_needs_human_without_readying_the_pr(self):
         write(self.root / "atta" / "checks.json", json.dumps({"checks": [FAIL_CHECK]}))

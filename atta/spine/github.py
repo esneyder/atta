@@ -23,7 +23,7 @@ ATTA_AUTHOR = "Atta"
 GH_TIMEOUT_S = 120
 MERGE_METHODS = ("merge", "squash", "rebase")
 ISSUE_FIELDS = "number,title,body,url,state,author,labels,comments"
-QUEUE_FIELDS = "number,title,body,url,labels"
+QUEUE_FIELDS = "number,title,body,url,labels,author"
 PR_FIELDS = "number,url,state,baseRefName,headRefName,isDraft,isCrossRepository"
 # What a resumed merge needs to know: did GitHub merge it, and at which head (L22).
 # `mergeable` (MERGEABLE, CONFLICTING or UNKNOWN while GitHub computes it) lets a PR that waits
@@ -150,6 +150,12 @@ def login_of(author) -> str | None:
     if isinstance(author, dict):
         return author.get("login") or None
     return author if isinstance(author, str) and author else None
+
+
+def is_bot_author(author) -> bool:
+    """A bot author: `is_bot` true or a login `app/...` (GitHub Apps)."""
+    login = login_of(author) or ""
+    return (isinstance(author, dict) and author.get("is_bot") is True) or login.startswith("app/")
 
 
 def labels_of(item: dict) -> list[str]:

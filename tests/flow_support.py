@@ -275,7 +275,7 @@ class MergeBase(FlowBase):
                       self.state()["comments"])
         it = self.state()["issues"]["12"]
         self.assertEqual((it["state"], it["state_reason"]), ("CLOSED", "completed"))
-        self.assertEqual([lb["name"] for lb in it["labels"]], [])
+        self.assertEqual([lb["name"] for lb in it["labels"]], ["by:@autora"])  # it stays
         self.assertIn(["issue", "edit", "12", "--remove-label", "atta"], calls)
         self.assertIn(["push", "origin", "--delete", f"refs/heads/{BRANCH}"], self.git_calls)
         refs = git(self.origin, "for-each-ref", "--format=%(refname)", "refs/heads").split()

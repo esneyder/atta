@@ -1233,14 +1233,17 @@ checks por riesgo y riesgo solo corren con `--kind checks`. Sale `0` si pasa, `1
 (`checks.md` dice `KIND: config`, `KIND: base` o `KIND: code`) y `2` si `--base`, `protected_paths` o
 `risk_rules` son inválidos.
 
-#### `status [job]`
+#### `status [job] [--author <login>]`
 
-Tabla de jobs (o de uno): `JOB`, `ISSUE`, `ETAPA`, `RONDAS` (`auto/tope+humanas`: rondas de la colonia sobre el tope, más las que abrieron tus respuestas, p. ej. `3/6+2`), `COSTO` (`-` si no hay
+Tabla de jobs (o de uno): `JOB`, `ISSUE`, `AUTOR` (`@login` de quien pidió el ticket; `-` si el job no lo tiene), `ETAPA`, `RONDAS` (`auto/tope+humanas`: rondas de la colonia sobre el tope, más las que abrieron tus respuestas, p. ej. `3/6+2`), `COSTO` (`-` si no hay
 precio) y `TIEMPO`. Sin jobs: «No hay jobs.». Debajo avisa («Aviso: <job> empezó sobre una base en
 rojo …») de cada job en curso que empezó sobre una base en rojo (H3) y, antes de esos avisos,
 «Aviso: <job>: sin avance hace … (límite …): retómalo con /atta run o atta work» de cada job sin
 avance (sección 5.5). Si algún job empezó con el
 resultado aún pendiente, `status` le guarda el registro en cuanto está en la caché.
+
+Con `--author <login>` muestra solo los jobs de esa persona (sin distinguir mayúsculas); si no hay
+ninguno, imprime «No hay jobs de @<login>.».
 
 #### `status [job] --models`
 
@@ -1254,10 +1257,12 @@ JOB                      ISSUE  ETAPA   RONDAS  COSTO  TIEMPO       MODELOS
 1-agregar-la-funcion-de  #1     merged  0/6     -      3 min 20 s   haiku, sonnet
 ```
 
-#### `summary`
+#### `summary [--author <login>]`
 
-La misma tabla con todos los jobs y una línea de totales:
-`Total: 1 job · 1 en curso · 0 merged · 0 rejected · costo -`.
+La misma tabla (con la columna `AUTOR`) con todos los jobs y una línea de totales:
+`Total: 1 job · 1 en curso · 0 merged · 0 rejected · costo -`. Cuando hay más de una persona suma
+la línea `Por persona: @ana 2 jobs · US$ 1.50 · @beto 1 job · -` (jobs y costo de cada una).
+`--author <login>` resume solo los jobs de esa persona.
 
 ### 7.2 GitHub
 
@@ -1325,7 +1330,12 @@ vienen después del último comentario de Atta (el del operador con el marcador)
 
 Lee el issue con `gh`, crea el job e imprime su id. `issue.md` guarda título, cuerpo y **solo** los
 comentarios del autor del issue y del operador (la cuenta de `gh`), todos citados; el cuerpo se corta
-en 64 KB. Rechaza con `2` (sin crear nada) si:
+en 64 KB. Guarda en el job quién pidió el issue (`author`, el autor en GitHub; los bots como
+`app/dependabot` quedan marcados con `author_is_bot`) y le pone al issue la label `by:@<login>`
+(`labels.author_prefix`, por defecto `by:@`; la crea si falta, una por persona, y no se quita al
+cerrar). Si no puede ponerla, avisa por stderr («Aviso: no pude poner la label by:@ana en el
+issue #7: …») y el job sigue. Los bots y los issues sin autor no llevan label. Rechaza con `2`
+(sin crear nada) si:
 
 - el issue ya tiene un job («El issue #7 ya tiene el job 7-agregar-la-funcion-de.»);
 - no hay cupo («El issue #7 espera: sin cupo (3 de 3 jobs corriendo).»);
@@ -1391,7 +1401,9 @@ sin `origin/<integración>` local, o el chequeo corriendo en otro proceso).
 #### `refresh <job>`
 
 Vuelve a leer el issue con `gh` y reescribe `issue.md` de una vez (escritura atómica), con el mismo
-filtro y las mismas citas que `start`: solo comentarios del autor y del operador. Si el job está en
+filtro y las mismas citas que `start`: solo comentarios del autor y del operador. Si el job no
+tenía `author` (es anterior a ese campo), lo completa con el del issue; `atta queue` hace lo mismo
+con los issues que ya lee. Si el job está en
 `needs-info`, quita la label `atta:needs-info` del issue y lo devuelve a `intake`:
 
 ```text
@@ -2601,7 +2613,7 @@ corre los tests que el job agrega o cambia sobre la base y exige que **al menos 
 | `max_rounds` | `3` | Tope por contador de rondas |
 | `max_total_rounds` | `6` | Tope global de rondas por job |
 | `concurrency` | `3` | Jobs corriendo a la vez (los que esperan a una persona no cuentan) |
-| `labels` | `atta`, `atta:needs-info`, `atta:needs-human`, `atta:needs-review`, `atta:ratchet` | Labels de GitHub de la cola (`queue`), los estados de espera (`needs_info`, `needs_human`), el PR que te toca mergear (`needs_review`, opcional) y el issue del ratchet (`ratchet`, opcional; no entra en la cola) |
+| `labels` | `atta`, `atta:needs-info`, `atta:needs-human`, `atta:needs-review`, `atta:ratchet` | Labels de GitHub de la cola (`queue`), los estados de espera (`needs_info`, `needs_human`), el PR que te toca mergear (`needs_review`, opcional) y el issue del ratchet (`ratchet`, opcional; no entra en la cola). `author_prefix` (opcional, por defecto `by:@`, hasta 11 caracteres) es el prefijo de la label `by:@login` que `atta start` pone con el autor del ticket; `""` la apaga (edítalo a mano en `config.json`; `atta settings set` no acepta vacío) |
 | `delivery.auto_merge_up_to` | `"high"` (`atta init` escribe `"none"`) | Riesgo máximo que Atta mergea sola: `none`, `low`, `medium` o `high` (sección 8.2) |
 | `protected_paths` | `atta/**`, `.claude/**`, `.pi/**`, `.github/workflows/**` | Rutas que ningún job puede tocar. No puede estar vacía. Única excepción (M2 J2): el commit de la espina de `atta/journal/**` y `atta/memory/lessons/**` cuando cumple las tres condiciones de la sección 8, paso 7b. Además el guard niega siempre a los agentes `atta/journal/**` y `atta/memory/**`, aunque tu lista no los cubra |
 | `prices_usd_per_mtok` | `{}` | Precio por millón de tokens por modelo. Sin precio, el costo queda `null` con un aviso (nunca corta) |

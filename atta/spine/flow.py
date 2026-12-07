@@ -728,6 +728,9 @@ def cmd_queue(args, cfg, jobs: JobStore) -> int:
     issues = github.list_issues(label)
     closed = _issue_closed(i["number"] for i in issues)
     job_list = _all_jobs(jobs)
+    if not args.plan:
+        _backfill_author(jobs, job_list, issues)  # T1: jobs from before `author` existed
+        job_list = _all_jobs(jobs)
     if not args.plan:  # S5: answers to needs-human jobs written as comments
         _apply_operator_answers(jobs, job_list, queue_label=label)
         job_list = _all_jobs(jobs)
@@ -822,13 +825,54 @@ def _start_prepare(args, cfg, jobs: JobStore, job_list: list[dict]) -> dict:
         if line:
             print(line, file=sys.stderr)
     return {"number": number, "title": title, "data": data, "labels": labels,
+            "author": github.login_of(data.get("author")),
+            "author_is_bot": github.is_bot_author(data.get("author")),
             "depends_on": depends_on, "comments": comments, "base": base}
+
+
+AUTHOR_LABEL_COLOR = "ededed"
+
+
+def _label_author(cfg, number: int, login: str | None, is_bot: bool) -> None:
+    """T1: label the issue `<labels.author_prefix><login>`; a failure is a notice, not an error."""
+    name = None if is_bot else config.author_label(cfg, login)
+    if name is None:
+        return
+    try:
+        github.edit_label(number, "add", name,
+                          create=(AUTHOR_LABEL_COLOR, f"Ticket pedido por @{login} (Atta)"))
+    except GhError as exc:
+        print(f"Aviso: no pude poner la label {name} en el issue #{number}: {exc}",
+              file=sys.stderr)
+
+
+def _backfill_author(jobs: JobStore, job_list: list[dict], items) -> None:
+    """T1: set `author` on jobs that lack it, from issues already read (no extra gh call)."""
+    authors = {}
+    for item in items:
+        login = github.login_of(item.get("author"))
+        if login and isinstance(item.get("number"), int):
+            authors[item["number"]] = (login, github.is_bot_author(item.get("author")))
+    for job in job_list:
+        found = authors.get(job.get("issue"))
+        if job.get("author") or found is None:
+            continue
+        with job_lock(jobs.job_dir(job["id"])):
+            fresh = jobs.load(job["id"])
+            if fresh.get("author"):
+                continue
+            fresh["author"] = found[0]
+            if found[1]:
+                fresh["author_is_bot"] = True
+            jobs.save(fresh)
 
 
 def _start_create(cfg, jobs: JobStore, prep: dict, job_id: str | None = None) -> dict:
     number, title, data, base = prep["number"], prep["title"], prep["data"], prep["base"]
     job = jobs.create(number, title, data.get("url"), cfg, labels=prep["labels"],
-                      depends_on=prep["depends_on"], job_id=job_id)
+                      depends_on=prep["depends_on"], job_id=job_id, author=prep["author"],
+                      author_is_bot=prep["author_is_bot"])
+    _label_author(cfg, number, prep["author"], prep["author_is_bot"])
     comments = prep["comments"]
     issue.write_issue_md(jobs.job_dir(job["id"]), number, title, data.get("body"), comments,
                          allowed_authors={c["author"] for c in comments})
@@ -969,6 +1013,7 @@ def cmd_refresh(args, cfg, jobs: JobStore) -> int:
     if queue_label not in github.labels_of(data):
         raise FlowError(f"El issue #{number} ya no tiene la label {queue_label}: salió de la "
                         f"cola; no actualicé {jid}.")
+    _backfill_author(jobs, [job], [{**data, "number": number}])
     comments = github.drop_journal(github.filter_comments(
         data.get("comments"), github.login_of(data.get("author")), github.operator()))
     text = issue.render(number, data.get("title") or job.get("title") or "", data.get("body"),

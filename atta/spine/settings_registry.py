@@ -71,6 +71,11 @@ SETTINGS = (
            "Label que marca un issue como bug; con gate.bugfix_red en enforce, el Filtro pide que "
            "el job traiga un test que falle sin el arreglo.",
            default=config.OPTIONAL_LABELS["bug"]),
+    _entry("labels.author_prefix", "str",
+           "Prefijo de la label que nombra a quien pidió el ticket (por defecto by:@, hasta 11 "
+           "caracteres). Para apagar la label, pon \"author_prefix\": \"\" en atta/config.json "
+           "(aquí no se acepta vacío).",
+           default=config.DEFAULT_AUTHOR_PREFIX),
     _entry("protected_paths", "list",
            "Rutas que los agentes no pueden tocar (el Filtro y el guard las vigilan)."),
     _entry("delivery.auto_merge_up_to", "enum",

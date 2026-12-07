@@ -300,7 +300,7 @@ class CommentLabelTests(FlowBase):
             with self.subTest(argv=argv), self.assertRaises(SystemExit), \
                     contextlib.redirect_stderr(io.StringIO()):
                 self.run_cmd("comment", JID, "--role", "reina", *argv)
-        self.assertEqual(self.gh_calls()[2:], [])
+        self.assertEqual(self.gh_calls()[3:], [])  # view, api user, start's author label
 
     def test_label_add_and_remove_on_issue(self):
         self.assertEqual(self.ok("label", JID, "add", "atta:needs-info"),
@@ -308,6 +308,7 @@ class CommentLabelTests(FlowBase):
         self.assertEqual(self.ok("label", JID, "remove", "atta:needs-info"),
                          "Label atta:needs-info quitada del issue #12.\n")
         self.assertEqual(self.gh_by("issue", "edit"), [
+            ["issue", "edit", "12", "--add-label", "by:@autora"],  # start's author label
             ["issue", "edit", "12", "--add-label", "atta:needs-info"],
             ["issue", "edit", "12", "--remove-label", "atta:needs-info"],
         ])

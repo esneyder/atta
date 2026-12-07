@@ -90,11 +90,16 @@ class JobStore:
 
     def create(self, issue: int, title: str, issue_url: str | None, cfg: dict,
                now: datetime | None = None, labels: list[str] | None = None,
-               depends_on: list[int] | None = None, job_id: str | None = None) -> dict:
+               depends_on: list[int] | None = None, job_id: str | None = None,
+               author: str | None = None, author_is_bot: bool = False) -> dict:
         """`job_id` overrides the id derived from issue + title (`atta reopen`: a free id)."""
         job = new_job(issue, title, issue_url, cfg, now or utcnow(), job_id)
         if labels is not None:  # S4: the issue's labels at start; a job without them is not a bug
             job["labels"] = [lb for lb in labels if isinstance(lb, str)]
+        if author:  # T1: who asked for the ticket (absent when GitHub does not say)
+            job["author"] = author
+            if author_is_bot:
+                job["author_is_bot"] = True
         if depends_on:  # U4 S4: «Depende de #n» read from the issue body at start
             job["depends_on"] = list(depends_on)
         directory = self.job_dir(job["id"])

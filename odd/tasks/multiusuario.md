@@ -82,7 +82,7 @@ Decisiones técnicas del agente (no son requisitos nuevos; se pueden discutir). 
 
 | ID | Specs | Tarea | Ruta | Estado | Commit |
 |---|---|---|---|---|---|
-| T1 | S1, S5 | D1: `job.author`, `author` en la cola, completar jobs viejos, label `by:@login` (aviso si falla), columna AUTOR y `--author` en `status`/`summary`, tests (fakegh con `author`) y README. Risk: none previsto (campo y label nuevos; la falla de la label solo avisa) | inline, test-first | pendiente | — |
+| T1 | S1, S5 | D1: `job.author`, `author` en la cola, completar jobs viejos, label `by:@login` (aviso si falla), columna AUTOR y `--author` en `status`/`summary`, tests (fakegh con `author`) y README. Risk: none previsto (campo y label nuevos; la falla de la label solo avisa) | worker (context backstop), test-first | hecho (L5); suite 2821 OK | ver git log |
 | T2 | S3 | D2: el autor con permiso de escritura destraba `needs-human` por comentario; falla cerrada si `gh` falla; logins sin distinguir mayúsculas; `answered_by`; panel «responde en el issue»; README/U18. Risk: item 2 (quién reanuda un job; lo comentado entra al prompt) → verify, commit propio | inline, test-first | pendiente | — |
 | T3 | S2 | D3: `author` en `/api/jobs` (también `--machine`), filtro «Persona», tarjetas con `@login`, «te necesita» filtrado; pruebas del tablero. Risk: none previsto (filtro de solo lectura; el endpoint de respuesta no cambia) | worker (superficie `atta/board/`, `atta/spine/board.py`, `tests/test_board*.py`), en paralelo a T2 | pendiente | — |
 | T4 | S6 | D4: `@login` en los comentarios de espera y rechazo, `author` en U11, `notify.mentions` opcional; test de `drop_journal`/`MARKER` con mención | inline, test-first | pendiente | — |
@@ -109,3 +109,4 @@ Orden: T1 primero (todo lo demás usa `job.author`). Luego T2 inline con T3 en u
   - **Avisos y telemetría:** U11 no incluye el autor (`notify.py:110-151`) y la configuración es de la máquina (`registry.py:109-127`). Ni los eventos (`events.py:51-73`) ni `status`/`summary` (`cli.py:197`) tienen autor.
   - **Labels:** no hay label por persona (`initcmd.py:61-67`).
   - **fakegh:** `api user` devuelve «operador», y los comentarios que publica no llevan autor (`tests/fakegh/fakegh.py:88-118`).
+- **L5** T1: RED 18/19 en `tests/test_author.py`; GREEN 19/19; suite completa 2821 OK (9 omitidos). Tests existentes ajustados solo por la columna AUTOR, la llamada de label y la label que queda tras el merge (`flow_support.assert_post_merge_done`, `test_reopen`, `test_flow_*`, `test_cli`, `test_settings`). `labels.author_prefix` vacío se pone editando `config.json` (`atta settings` no acepta vacío).

@@ -62,7 +62,7 @@ class QueueTests(FlowBase):
         self.assertEqual(reasons[5], "tiene la label atta:needs-info.")
         self.assertEqual(self.gh_by("issue", "list"),
                          [["issue", "list", "--label", "atta", "--state", "open", "--json",
-                           "number,title,body,url,labels", "--limit", "100"]])
+                           "number,title,body,url,labels,author", "--limit", "100"]])
 
     def test_concurrency_running_jobs_hold_slots(self):
         st = self.state()
@@ -172,7 +172,7 @@ class StalledQueueTests(FlowBase):
         self.assertNotIn("sin avance", self.queue(10 ** 7)[1])
 
     def test_queue_writes_nothing_when_stalled(self):
-        jid = self.make_job(2, "build")
+        jid = self.make_job(2, "build", author="autora")  # queue backfills a missing author
         self.stamp(jid)
         path = self.jobs_dir / jid / "job.json"
         before = path.read_bytes()
@@ -384,7 +384,7 @@ class RefreshTests(FlowBase):
         self.assertEqual(job["stage"], "intake")
         last = read_events(self.store.job_dir(JID))[-1]
         self.assertEqual((last["from"], last["to"]), ("needs-info", "intake"))
-        self.assertEqual(self.gh_by("issue", "edit"),
+        self.assertEqual(self.gh_by("issue", "edit")[1:],
                          [["issue", "edit", "12", "--remove-label", "atta:needs-info"]])
         self.assertEqual(self.state()["issues"]["12"]["labels"], [{"name": "atta"}])
         self.assertEqual(self.gh_by("issue", "comment"), [])
@@ -397,7 +397,8 @@ class RefreshTests(FlowBase):
         self.assertEqual(self.job()["stage"], "intake")
         self.assertEqual([e for e in read_events(self.store.job_dir(JID))
                           if e.get("event") != "baseline"], [])
-        self.assertEqual(self.gh_by("issue", "edit"), [])
+        self.assertEqual(self.gh_by("issue", "edit"),
+                         [["issue", "edit", "12", "--add-label", "by:@autora"]])  # only start's
 
     def assert_refused(self, err_text):
         machine.advance(self.store, JID, "needs-info")
@@ -406,7 +407,8 @@ class RefreshTests(FlowBase):
         self.assertEqual((code, out, err), (2, "", err_text))
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.job()["stage"], "needs-info")
-        self.assertEqual(self.gh_by("issue", "edit"), [])
+        self.assertEqual(self.gh_by("issue", "edit"),
+                         [["issue", "edit", "12", "--add-label", "by:@autora"]])  # only start's
 
     def test_refused_when_the_issue_is_closed(self):
         self.answer(state="CLOSED")

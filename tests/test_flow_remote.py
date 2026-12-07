@@ -283,7 +283,7 @@ class HandoffRecoveryTests(HandoffBase):
         self.assertEqual(self.stages()[-1], ("needs-human", "awaiting-merge"))
         self.assertFalse(self.state()["prs"][0]["isDraft"])
         self.assertEqual(self.pr_comments()[-1], HANDOFF_COMMENT)
-        self.assertEqual(self.labels(), ["atta", NEEDS_REVIEW])
+        self.assertEqual(self.labels(), ["atta", "by:@autora", NEEDS_REVIEW])
         self.assertIn(["issue", "edit", "12", "--remove-label", "atta:needs-human"],
                       self.gh_calls())
         self.assertEqual(self.gh_by("pr", "merge"), [])
@@ -406,7 +406,7 @@ class AwaitingMergeTests(HandoffBase):
                       self.state()["comments"])
         it = self.state()["issues"]["12"]
         self.assertEqual((it["state"], it["state_reason"]), ("CLOSED", "completed"))
-        self.assertEqual(self.labels(), [])
+        self.assertEqual(self.labels(), ["by:@autora"])  # the author label stays
         self.assertIn(["issue", "edit", "12", "--remove-label", "atta"], calls)
         self.assertIn(["issue", "edit", "12", "--remove-label", NEEDS_REVIEW], calls)
         self.assertIn(["push", "origin", "--delete", f"refs/heads/{BRANCH}"], self.git_calls)
