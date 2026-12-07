@@ -67,7 +67,7 @@ funciona igual: los issues son las hojas, el repositorio es el hormiguero y el c
 2. [Cómo funciona la fábrica](#2-cómo-funciona-la-fábrica)
 3. [Requisitos e instalación](#3-requisitos-e-instalación)
 4. [Poner Atta en un proyecto](#4-poner-atta-en-un-proyecto)
-5. [Correr la fábrica en Claude Code](#5-correr-la-fábrica-en-claude-code)
+5. [Correr la fábrica en Claude Code](#5-correr-la-fábrica-en-claude-code) (equipos: [§5.7](#57-un-equipo-en-un-repositorio))
 6. [Recorrido a mano](#6-recorrido-a-mano)
 7. [Referencia de comandos](#7-referencia-de-comandos)
 8. [El merge a `develop`](#8-el-merge-a-develop)
@@ -138,6 +138,7 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | P1 «RED contra la base»: el Filtro exige que al menos uno de los tests que el job agrega o cambia falle en la base (`gate.red_base`, clave `red` de `checks.json`) | ✅ |
 | Una máquina lista con dos comandos (U1): `atta init` registra el proyecto en `watch.json` y `atta watch install` instala el servicio de usuario (macOS, Linux, Windows) que mantiene un `atta work` por proyecto | ✅ U1 (el servicio no se ha corrido aún en un Linux ni un Windows reales) |
 | Un hormiguero para toda la máquina (U2): `atta-board --machine` con los jobs de todos los proyectos, filtro y conductor por proyecto; `--project` sigue igual | ✅ U2 |
+| Un equipo en un repo (U21): una fábrica por repositorio, autor en cada job y label `by:@login`, el autor con permiso de escritura destraba sus jobs, filtro «Persona» en el hormiguero, menciones `@autor`, turnos por autor en la cola y aviso de otra fábrica (§5.7) | ✅ U21 (sin corrida aún con dos cuentas reales) |
 | Hormiguero en la nube (U3) | ⏳ backlog U3 |
 | Aviso cuando un job espera a una persona (U11): notificación del sistema y webhook, recordatorios | ✅ U11 |
 | Pi como segundo runtime, benchmark | ⏳ F5-F6 |
@@ -1059,7 +1060,34 @@ Guía copia tal cual), lo que queda fuera de alcance y las dependencias.
   plan y los borradores, y crea los issues en ese orden, los bloqueadores primero, enlazados con
   `Depende de #n`. Puedes encolarlos todos de una vez: la espina lee esa línea y no arranca un issue
   hasta que sus dependencias se fusionen (ver `atta queue --plan`). No hay campo de prioridad: el
-  orden lo dan las dependencias y luego el número de issue.
+  orden lo dan las dependencias y luego el número de issue; con varias personas, los cupos libres se
+  reparten por turnos entre autores (§5.7).
+
+### 5.7 Un equipo en un repositorio
+
+Varias personas trabajan sobre el mismo repositorio con **una sola fábrica** (`atta watch` o
+`atta work` en una máquina). Nadie más levanta otra instancia sobre ese repo: todos crean tickets y
+la fábrica los procesa.
+
+| Quién | Qué hace |
+|---|---|
+| Cualquier colaborador | Crea el issue y le pone la label `atta` (hace falta permiso de escritura). Atta guarda su login en el job (`author`) y pone la label `by:@login` (prefijo en `labels.author_prefix`; vacío la apaga). |
+| El autor del ticket | Responde un `needs-info` en el issue y, si tiene permiso `write`, `maintain` o `admin`, destraba su propio `needs-human` con un comentario en el issue o el PR. Si GitHub no responde la consulta del permiso, solo cuenta el operador. |
+| El operador (la cuenta de `gh` de la máquina fábrica) | Lo mismo que hoy: responde cualquier job, usa el cuadro «Responder» del hormiguero y los botones. |
+
+- **Quién pidió cada cosa:** `atta status` y `atta summary` muestran la columna AUTOR y aceptan
+  `--author <login>`; `atta summary` suma el costo por persona. El hormiguero tiene el filtro
+  «Persona» (solo lectura: no identifica a quien mira).
+- **Avisos:** los comentarios de Atta que esperan a alguien o rechazan el ticket empiezan con
+  `@autor`, así que GitHub le avisa por su canal habitual. Los avisos de `atta watch notify` incluyen
+  el autor; `--mention LOGIN=ID` lo traduce a una mención de Slack.
+- **Reparto:** la cola alterna entre personas: primero quien tiene menos jobs en curso y, si empatan,
+  el issue más antiguo. Con una sola persona el orden es el de siempre.
+- **Una sola fábrica:** cada comentario de Atta lleva el id de su fábrica. `atta start` se niega a
+  tomar un issue que otra fábrica ya comentó y `atta doctor` lo avisa (detalle en §7.2). Detecta
+  después del primer comentario: no es un candado atómico.
+- **Fuera de esta versión:** tablero con login real por persona (parte de U3) y que alguien abra
+  tickets en nombre de otra persona.
 
 
 ---
