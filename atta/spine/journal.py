@@ -501,7 +501,7 @@ def _publish_locked(store, job: dict, frm: str, to: str, root, jid: str, job_dir
     if isinstance(number, int) and not isinstance(number, bool) and _comment_enabled(root):
         episode = _episode(state, frm, to, job)
         try:
-            body = _body(jid, episode, to, render(job_dir, root), factory.get_id(store.root))
+            body = _body(jid, episode, to, render(job_dir, root), factory.id_or_warn(store.root))
             action, cid = _post_or_edit(state, episode, body, number, root,
                                         github.repo_of(job.get("issue_url")))
             posted = {"id": cid, "episode": episode, "stage": to, "action": action}

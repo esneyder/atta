@@ -231,6 +231,70 @@ class OtherFactoryTest(DoctorBase):
                         "corre una sola fábrica.")
         self.assertTrue(lines[i + 1].lstrip().startswith("→"), lines[i + 1])
 
+    def test_one_issue_list_call_and_no_factory_file_created(self):
+        self.set_issues([self.issue(3, self.foreign())])
+        code, out = self.run_doctor()
+        lists = [c for c in self.gh_calls() if c[:2] == ["issue", "list"]]
+        self.assertEqual(len(lists), 1, lists)
+        self.assertFalse((project.jobs_dir(self.root) / ".factory").exists())
+
+    def test_no_github_makes_no_call(self):
+        self.set_issues([self.issue(3, self.foreign())])
+        code, out = self.run_doctor(no_github=True)
+        self.assertEqual(self.gh_calls(), [])
+        self.assertNotIn("otra fábrica", out)
+
+    def test_gh_failure_on_the_list_is_a_warning_line(self):
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        state["fail"] = {"issue list": "HTTP 502"}
+        self.set_gh(state)
+        code, out = self.run_doctor()
+        self.assertEqual(code, 0, out)
+        self.assertIn("⚠ no pude revisar si otra fábrica comenta en la cola: HTTP 502",
+                      out.splitlines())
+
+    def test_warning_carries_the_recovery_hint(self):
+        from atta.spine import factory
+        self.set_issues([self.issue(3, self.foreign())])
+        code, out = self.run_doctor()
+        self.assertIn(factory.RECOVERY, out)
+
+    def test_marker_from_a_commenter_without_write_is_not_a_warning(self):
+        issue = self.issue(3, self.foreign())
+        issue["comments"][0]["author"]["login"] = "extrano"
+        self.set_issues([issue])
+        code, out = self.run_doctor()
+        self.assertNotIn("otra fábrica (", out)
+
+    def test_marker_not_at_the_signed_position_makes_no_permission_call(self):
+        issue = self.issue(3, f"> {self.foreign()}", f"hola {self.foreign()}")
+        issue["comments"][0]["author"]["login"] = "extrano"
+        self.set_issues([issue])
+        code, out = self.run_doctor()
+        self.assertNotIn("otra fábrica (", out)
+        self.assertEqual([c for c in self.gh_calls() if c[:1] == ["api"] and
+                          any("collaborators" in a for a in c)], [])
+
+    def test_collaborator_with_write_is_a_warning(self):
+        issue = self.issue(3, self.foreign())
+        issue["comments"][0]["author"]["login"] = "colaboradora"
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        state["permissions"] = {"colaboradora": "maintain"}
+        self.set_gh(state)
+        self.set_issues([issue])
+        code, out = self.run_doctor()
+        self.assertIn(f"otra fábrica ({self.OTHER}) comenta en #3", out)
+
+    def test_a_full_page_says_only_the_first_100_were_checked(self):
+        self.set_issues([self.issue(n, "hola") for n in range(1, 101)])
+        code, out = self.run_doctor()
+        self.assertIn("✓ ninguna otra fábrica comenta en los issues de la cola "
+                      "(revisé los primeros 100 issues de la cola)", out.splitlines())
+
+    def test_gh_missing_prints_a_skip_line_for_the_factory_check(self):
+        code, out = self.run_doctor(env={"ATTA_GH": str(self.tmp / "no-existe")})
+        self.assertIn("⚠ otras fábricas en la cola: salteado (gh no está listo)", out.splitlines())
+
     def test_own_factory_marker_is_not_a_warning(self):
         from atta.spine import factory
         own = factory.get_id(project.jobs_dir(self.root))

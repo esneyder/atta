@@ -70,6 +70,16 @@ class MergeTests(MergeBase):
         self.assertEqual(self.job()["stage"], "merged")
         self.assert_never_forced()
 
+    def test_unreadable_factory_id_after_the_merge_signs_without_it_and_warns(self):
+        # D6 (m3): the merge already happened; a bad .factory must not turn it into an error.
+        with mock.patch.object(flow.factory, "get_id", side_effect=PermissionError("denegado")):
+            code, out, err = self.merge()
+        self.assertEqual(code, 0, out)
+        self.assertIn("Aviso: no pude leer el id de la fábrica (denegado): firmé sin él.\n", err)
+        self.assertEqual(self.job()["stage"], "merged")
+        closing = [c for c in self.state().get("comments", []) if c["on"] == "issue"][-1]
+        self.assertTrue(closing["body"].startswith("<!-- atta -->\n"), closing["body"])
+
     # ---- T4b: the Cultivadora harvests the job once it is merged
 
     # M2 J2: lessons are one file each, committed by the spine in the job's PR; the main checkout

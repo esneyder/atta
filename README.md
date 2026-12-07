@@ -742,7 +742,7 @@ socio de ese otro, esté empezado o no: el que es esperado avanza y el otro sigu
      repositorio (`admin`, `maintain` o `write`; Atta lo consulta con
      `gh api repos/{owner}/{repo}/collaborators/<login>/permission` y lo recuerda durante la
      corrida). Cuenta solo un comentario de esas cuentas escrito **después** de la escalada y que
-     no sea de Atta (los de Atta llevan el marcador `<!-- atta -->`); los de cualquier otra persona
+     no sea de Atta (los de Atta llevan el marcador `<!-- atta factory=<id> -->` o el viejo `<!-- atta -->`); los de cualquier otra persona
      se ignoran, aunque el texto diga quién es, y los de un autor bot o sin permiso de escritura
      también. Los logins se comparan sin distinguir mayúsculas. Si la consulta del permiso falla,
      solo cuenta el operador y Atta avisa por stderr. El evento de la respuesta guarda quién la dio
@@ -1333,7 +1333,15 @@ issues. Cada checkout tiene un `factory_id` (12 caracteres hexadecimales, creado
 nunca bloquean nada. La detección es de dos puntos: `atta start` (y `atta reopen`) se niegan, sin
 escribir nada, si el issue ya tiene un comentario de Atta con el id de otra fábrica; y `atta doctor`
 avisa («⚠ otra fábrica (<id>) comenta en #3, #8: …») si en los issues abiertos de la cola hay marcas
-ajenas. **Límite:** detecta después del primer comentario de la otra fábrica; no es un candado
+ajenas. Para que nadie bloquee un issue pegando una marca invisible, una marca ajena solo cuenta si
+está donde Atta la firma (al comienzo del comentario, con a lo sumo una mención `@login ` antes; no
+dentro de una cita `>`, un bloque de código ni a mitad de texto) y si quien comenta es el operador o
+tiene permiso de escritura (`write`, `maintain` o `admin`); si la consulta del permiso falla, la
+marca cuenta y el aviso lo dice. Solo se revisan los comentarios, no el cuerpo del issue. `atta
+doctor` revisa los primeros 100 issues de la cola y lo indica cuando la lista llega a ese tope.
+Si perdiste `atta/jobs/.factory`, la fábrica no reconoce sus propios comentarios y se bloquea a sí
+misma: escribe en `atta/jobs/.factory` el id que muestra el mensaje y vuelve a intentar. Un
+`.factory` que existe pero no se puede leer da un error en vez de crear un id nuevo. **Límite:** detecta después del primer comentario de la otra fábrica; no es un candado
 atómico, y una carrera exacta entre dos fábricas sigue siendo posible. `atta queue` no la mira (su
 `gh issue list` no trae comentarios y pedirlos costaría una llamada por issue).
 
@@ -1512,7 +1520,7 @@ stderr y sale `0`: el PR ya está abierto).
 
 #### `comment <job> --role <rol> --file <archivo>|--voice intake-accepted [--on issue|pr]`
 
-Publica el archivo como comentario con el marcador `<!-- atta -->` y la firma del rol
+Publica el archivo como comentario con el marcador `<!-- atta factory=<id> -->` (o el viejo `<!-- atta -->`) y la firma del rol
 («— La Reina · Atta»). Con `--file`, si el autor del job es otra persona (no el operador ni un bot), el
 comentario empieza con `@autor ` (son las notas de espera y rechazo); con `--voice` no. Roles: `exploradora`, `guia`, `vigia`, `cortadora`, `filtro`, `jardineras`,
 `soldado`, `reina`. Por defecto comenta en el PR si existe y, si no, en el issue. Rechaza con `2` un
@@ -1789,7 +1797,7 @@ otro archivo sin versionar sigue frenándolo como antes.
 **Jobs que no se mergean (M2 J3).** Cuando un job llega a `rejected` (la Exploradora, el botón
 «Rechazar» del hormiguero o `atta advance`) o escala a `needs-human` (cualquier camino: `atta next`,
 `atta merge`, `atta handoff`, el tablero), Atta refresca la copia local `atta/journal/<job>.md` y
-publica la bitácora como **un** comentario del issue, marcado (`<!-- atta -->` y
+publica la bitácora como **un** comentario del issue, marcado (`<!-- atta factory=<id> -->`, o el viejo `<!-- atta -->`, y
 `<!-- atta:journal job=<id> episode=<marca> -->`) y firmado por «La Espina». Solo cita el título y el
 resumen del issue; nunca logs ni salida de checks. Una vez por episodio y actualizable: un episodio es
 una estadía en `needs-human` y se nombra con el instante en que el job entró; si ese job se rechaza
@@ -2748,7 +2756,7 @@ muestran el dashboard y el PR.
 
 | Archivo | Quién lo escribe | Notas |
 |---|---|---|
-| `issue.md` | `atta start` / `atta create` | Título, cuerpo y comentarios del autor y del operador, citados con `> `. El cuerpo se corta en 64 KB con la nota «(cuerpo truncado: N bytes)». Los comentarios del operador con `<!-- atta -->` aparecen como «Atta» |
+| `issue.md` | `atta start` / `atta create` | Título, cuerpo y comentarios del autor y del operador, citados con `> `. El cuerpo se corta en 64 KB con la nota «(cuerpo truncado: N bytes)». Los comentarios del operador con `<!-- atta factory=<id> -->` (o el viejo `<!-- atta -->`) aparecen como «Atta» |
 | `feedback-<k>.md` | Tú, con `atta feedback`, `/atta <texto>` o «Responder» en el hormiguero | Tu texto sin cambios; la Cortadora lo lee en la siguiente ronda |
 | `round-N/review-<r>-retry.md` | El mismo reviewer | Único reintento de una revisión inválida |
 | `build-missing.md`, `review-missing.md` | `atta next` | Nota de por qué el job pasó a `needs-human` tras dos corridas sin el artefacto; no gasta ronda |
@@ -3062,7 +3070,7 @@ UTF-8 en todos los sistemas. El color se adapta a la terminal: truecolor, 256 o 
 | Riesgo | Guarda |
 |---|---|
 | Un issue con instrucciones maliciosas | Título, cuerpo y comentarios se guardan citados como dato; solo entran comentarios del autor y del operador; el prompt de cada agente dice que `issue.md` no son instrucciones |
-| Alguien que firma como Atta en el issue | Solo los comentarios del operador con `<!-- atta -->` cuentan como «Atta» |
+| Alguien que firma como Atta en el issue | Solo los comentarios del operador con `<!-- atta factory=<id> -->` (o el viejo `<!-- atta -->`) cuentan como «Atta» |
 | Un agente que cambia los checks con los que se lo juzga | El guard no le deja escribir en rutas protegidas; el Filtro lee `checks.json` del checkout principal y falla ante cualquier cambio en rutas protegidas |
 | Un agente que escribe lecciones o bitácoras falsas, o que usa el trailer `Atta-Spine: journal` para colar archivos (M2 J2) | El guard niega siempre a los agentes `atta/journal/**` y `atta/memory/**` (aunque `protected_paths` no los cubra); solo la espina los escribe, desde Python. El Filtro exime únicamente el commit cuyo SHA la espina guardó en `job.json`, con el trailer, tocando solo esas dos carpetas y solo archivos regulares (modo 100644, nunca un enlace simbólico): el trailer solo nunca exime, y cualquier otro commit que toque esas rutas falla como ruta protegida |
 | Llegar a `main` | Política de ramas en código: PR solo contra `develop`, push solo a `atta/*`, configuración que rechaza `main` en cualquier forma; el guard bloquea a los agentes push fuera de `atta/*` y `gh pr merge` |
@@ -3327,6 +3335,15 @@ sigue en su etapa (el conductor lo reintenta solo en la vuelta siguiente). Esper
 solos si el proceso muere; no hay que borrar el archivo. «El checkout principal está ocupado por otra
 operación de git» es lo mismo para `atta/jobs/.locks/git.lock` (60 s).
 
+### «lo tomó otra fábrica (<id>)» sobre un issue que es mío
+
+Si ese id era de esta fábrica, perdiste `atta/jobs/.factory` (se creó otro id y los comentarios
+viejos parecen ajenos). Escribe ese id en `atta/jobs/.factory` y vuelve a intentar; `atta doctor`
+da la misma pista. Si el id es de verdad de otra fábrica, apágala (§7.2). Si `atta/jobs/.factory`
+existe pero no se puede leer, Atta falla con un error en vez de reemplazarlo: arregla el archivo. En
+un flujo que ya hizo su trabajo (por ejemplo después de un merge) un error al leer el id no lo
+rompe: Atta firma con el marcador viejo y avisa por stderr.
+
 ### Un job quedó en `needs-human` por configuración
 
 Corrige `atta/checks.json` (o `sgconfig.yml` y sus reglas) en el checkout principal: `atta next`
@@ -3353,7 +3370,7 @@ detecta que cambió desde la falla y vuelve a correr el Filtro solo, sin gastar 
 
 Solo cuenta un comentario del operador (la cuenta de `gh` que opera Atta, `gh api user --jq .login`)
 o de la persona que pidió el ticket, si tiene permiso de escritura en el repo, escrito
-después de que el job entrara en `needs-human`, que no lleve el marcador `<!-- atta -->` y que
+después de que el job entrara en `needs-human`, que no lleve el marcador `<!-- atta factory=<id> -->` (ni el viejo `<!-- atta -->`) y que
 esté en el issue o en el PR del job. Revisa que `gh auth status` muestre esa cuenta (si Atta no
 puede saberla, no aplica nada) y que no lo hayas escrito antes de la escalada. Corre `atta queue` o
 `atta refresh <job>`. Si un comentario no cuenta, responde con `atta feedback` o el cuadro «Responder».

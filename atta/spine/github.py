@@ -20,8 +20,11 @@ import sys
 ENV_VAR = "ATTA_GH"
 MARKER = "<!-- atta -->"  # the unsigned (pre-D6) form; readers recognise it through is_atta()
 # One regex for «an Atta comment» and its factory id: `<!-- atta -->` (old) or
-# `<!-- atta factory=<id> -->` (D6, S7). Matched anywhere in the body (a mention may open it).
-_ATTA_MARK = re.compile(r"<!-- atta(?: factory=([0-9a-f]{6,64}))? -->")
+# `<!-- atta factory=<id> -->` (D6, S7; the id is exactly 12 lowercase hex). Matched anywhere in
+# the body for recognition; `signed_factory_of` only where Atta signs it (start of the body,
+# after at most one `@login ` mention).
+_ATTA_MARK = re.compile(r"<!-- atta(?: factory=([0-9a-f]{12}))? -->")
+_SIGNED_MARK = re.compile(r"\A(?:@[A-Za-z0-9][A-Za-z0-9_-]{0,38} )?<!-- atta factory=([0-9a-f]{12}) -->")
 ATTA_AUTHOR = "Atta"
 GH_TIMEOUT_S = 120
 MERGE_METHODS = ("merge", "squash", "rebase")
@@ -240,6 +243,13 @@ def is_atta(body) -> bool:
 def factory_of(body) -> str | None:
     """The factory id inside Atta's marker, or None (no marker, or the old unsigned one)."""
     found = _ATTA_MARK.search(body) if isinstance(body, str) else None
+    return found.group(1) if found else None
+
+
+def signed_factory_of(body) -> str | None:
+    """The factory id of a marker sitting where Atta signs it: the very start of the body, after
+    at most one `@login ` mention. Not inside a quote, a code fence or mid-text."""
+    found = _SIGNED_MARK.match(body) if isinstance(body, str) else None
     return found.group(1) if found else None
 
 

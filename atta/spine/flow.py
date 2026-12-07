@@ -865,10 +865,15 @@ def _start_prepare(args, cfg, jobs: JobStore, job_list: list[dict]) -> dict:
     data = github.view_issue(number)
     if str(data.get("state", "OPEN")).upper() != "OPEN":
         raise FlowError(f"El issue #{number} está cerrado.")
-    other = factory.foreign(data.get("comments"), factory.read_id(jobs.root))
+    unverified: list[str] = []
+    other = factory.foreign(data.get("comments"), factory.read_id(jobs.root),
+                            operator=github.operator_cached(), check_write=True,
+                            unverified=unverified)
     if other:  # D6 (S7): detected after the other factory's first comment; nothing is written
+        why = (f" No pude verificar los permisos de @{unverified[0]}: cuento su marca."
+               if unverified else "")
         raise FlowError(f"#{number}: lo tomó otra fábrica ({other}); en un repositorio corre "
-                        "una sola fábrica.")
+                        f"una sola fábrica.{why} {factory.RECOVERY}")
     labels = github.labels_of(data)
     queue_label = cfg["labels"]["queue"]
     if queue_label not in labels:
@@ -1233,7 +1238,7 @@ def cmd_publish(args, cfg, jobs: JobStore) -> int:
     if pr is None:
         branches.check_pr_base(integration, cfg)
         body = github.sign("cortadora", _pr_body(job, jobs, wt, integration),
-                           factory_id=factory.get_id(jobs.root))
+                           factory_id=factory.id_or_warn(jobs.root))
         url = github.create_pr(branch, integration, job["title"], body)
         pr = github.view_pr(url)
         if pr.get("isCrossRepository"):
@@ -1250,7 +1255,7 @@ def cmd_publish(args, cfg, jobs: JobStore) -> int:
         try:
             github.comment("issue", job["issue"], github.sign(
                 "cortadora", voice.pr_opened(int(pr["number"]), integration),
-                factory_id=factory.get_id(jobs.root)))
+                factory_id=factory.id_or_warn(jobs.root)))
         except GhError as exc:
             _err(f"Aviso: no se pudo comentar en el issue #{job['issue']}: {exc}")
     return OK
@@ -1283,7 +1288,7 @@ def cmd_comment(args, cfg, jobs: JobStore) -> int:
         text = _read_comment_file(Path(args.file))
     # S6: a `--file` note is the waiting/rejection note of a stage change; the voices are not.
     body = github.sign(args.role, text, "" if args.voice else github.mention_for(job),
-                       factory_id=factory.get_id(jobs.root))
+                       factory_id=factory.id_or_warn(jobs.root))
     target = args.on or ("pr" if job.get("pr") else "issue")
     number = job.get("pr") if target == "pr" else job["issue"]
     if not number:
@@ -1411,7 +1416,7 @@ def _escalate(jobs: JobStore, job: dict, reason: str, code: int, cfg: dict,
     try:
         github.comment("pr", job["pr"], github.sign(
             "reina", voice.reina_escalates(reason) + "\n\n" + voice.needs_human_reply(),
-            github.mention_for(job), factory_id=factory.get_id(jobs.root)))
+            github.mention_for(job), factory_id=factory.id_or_warn(jobs.root)))
     except GhError as exc:
         _err(f"Aviso: no se pudo comentar en el PR #{job['pr']}: {exc}")
     try:
@@ -1986,7 +1991,7 @@ def _after_merge(args, cfg, jobs: JobStore, job: dict, wt: Path | None, sha: str
     number, pr, branch = job["issue"], job["pr"], job["branch"]
     integration, queue = cfg["integration_branch"], cfg["labels"]["queue"]
     body = github.sign("reina", closing or voice.merged_issue(pr, integration, number),
-                       factory_id=factory.get_id(jobs.root))
+                       factory_id=factory.id_or_warn(jobs.root))
     _step(warnings, f"No se pudo comentar el cierre en el issue #{number}",
           lambda: github.comment("issue", number, body))
     _step(warnings, f"No se pudo cerrar el issue #{number}", lambda: github.close_issue(number))
@@ -2058,7 +2063,7 @@ def _ratchet(root, cfg: dict, jobs: JobStore, jid: str) -> list[str]:
             if number is None:
                 body = github.sign("cultivadora", voice.ratchet_issue(
                     lesson.slug, lesson.rule, lesson.times, lesson.mechanizable, lesson.cases,
-                    queue), factory_id=factory.get_id(jobs.root))
+                    queue), factory_id=factory.id_or_warn(jobs.root))
                 number = github.create_issue(title, body, label, create=_label_style(cfg, label))
         except GhError:
             failed.append(lesson.slug)
@@ -2299,7 +2304,7 @@ def _finish_handoff(cfg, jobs: JobStore, job: dict, sha: str, *,
     if escalation:
         comment = f"{comment} {escalation}"
     body = github.sign("reina", comment, github.mention_for(job),
-                       factory_id=factory.get_id(jobs.root))
+                       factory_id=factory.id_or_warn(jobs.root))
     _step(warnings, f"No se pudo comentar en el PR #{number}",
           lambda: github.comment("pr", number, body))
     _step(warnings, f"No se pudo poner la label {review} en el issue #{issue_n}",

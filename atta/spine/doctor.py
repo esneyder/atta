@@ -496,9 +496,14 @@ def _lessons(r: Report, root: Path) -> None:
                "regla ast-grep (atta/checks.json).")
 
 
+OTHER_FACTORY = "otras fábricas en la cola"
+LIST_LIMIT = 100
+
+
 def _gh(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
     argv = github.command()
     repo, labels = "repo en gh", "labels de Atta"
+    others = OTHER_FACTORY
     proc = _proc([*argv, "--version"], root)
     if proc is None:
         r.fail(f"no encontré gh ({argv[-1]})",
@@ -506,6 +511,7 @@ def _gh(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
         r.skip("sesión de gh", "gh no está listo")
         r.skip(repo, "gh no está listo")
         r.skip(labels, "gh no está listo")
+        r.skip(others, "gh no está listo")
         return
     if proc.returncode != 0:
         r.fail(f"gh no responde: {_last_line(proc)}",
@@ -513,6 +519,7 @@ def _gh(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
         r.skip("sesión de gh", "gh no está listo")
         r.skip(repo, "gh no está listo")
         r.skip(labels, "gh no está listo")
+        r.skip(others, "gh no está listo")
         return
     r.ok(f"gh instalado ({(proc.stdout.strip().splitlines() or ['gh'])[0]})")
     proc = _proc([*argv, "auth", "status"], root)
@@ -520,6 +527,7 @@ def _gh(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
         r.fail("gh no tiene una sesión iniciada", "Corre gh auth login.")
         r.skip(repo, "gh no está listo")
         r.skip(labels, "gh no está listo")
+        r.skip(others, "gh no está listo")
         return
     r.ok("gh tiene una sesión iniciada")
     who = _proc([*argv, "api", "user", "--jq", ".login"], root)
@@ -538,6 +546,7 @@ def _gh(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
                "Cambia a una cuenta con acceso: gh auth switch -u <usuario> "
                "(gh auth status lista tus cuentas).")
         r.skip(labels, "gh no ve el repo")
+        r.skip(others, "gh no ve el repo")
         return
     r.ok(f"la cuenta {login} de gh ve el repo {name}")
     wanted = [config.label(cfg, key) for key in initcmd.LABEL_STYLE]
@@ -559,14 +568,14 @@ def _gh(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
                "Corre atta init en tu terminal: crea las labels que faltan.")
     else:
         r.ok(f"labels de Atta en el repo: {', '.join(wanted)}")
-    _other_factory(r, root, cfg, jobs_dir)
+    _other_factory(r, root, cfg, jobs_dir, operator=None if login == "?" else login)
 
 
-def _other_factory(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
+def _other_factory(r: Report, root: Path, cfg: dict, jobs_dir=None, operator=None) -> None:
     """D6 (S7): Atta's comments of another factory on the open queue issues. Reads only; the id of
     this checkout is read, never created (a checkout that never commented owns no id)."""
     proc = _proc([*github.command(), "issue", "list", "--label", cfg["labels"]["queue"],
-                  "--state", "open", "--json", "number,comments", "--limit", "100"], root)
+                  "--state", "open", "--json", "number,comments", "--limit", str(LIST_LIMIT)], root)
     try:
         rows = json.loads(proc.stdout) if proc is not None and proc.returncode == 0 else None
     except json.JSONDecodeError:
@@ -576,14 +585,19 @@ def _other_factory(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
                "Revisa gh issue list en el proyecto.")
         return
     own = factory.read_id(jobs_dir if jobs_dir is not None else project.jobs_dir(root))
-    found = factory.foreign_by_issue(rows, own)
+    unverified: list[str] = []
+    found = factory.foreign_by_issue(rows, own, operator=operator,
+                                       check_write=True, unverified=unverified, cwd=root)
+    seen = f" (revisé los primeros {LIST_LIMIT} issues de la cola)" if len(rows) >= LIST_LIMIT else ""
     if not found:
-        r.ok("ninguna otra fábrica comenta en los issues de la cola")
+        r.ok(f"ninguna otra fábrica comenta en los issues de la cola{seen}")
     for other, numbers in sorted(found.items()):
+        note = (" No pude verificar los permisos de quien comenta: cuento su marca."
+                if unverified else "")
         r.warn(f"otra fábrica ({other}) comenta en {', '.join(f'#{n}' for n in numbers)}: en un "
-               "repositorio corre una sola fábrica.",
+               f"repositorio corre una sola fábrica.{note}{seen}",
                "Apaga la otra fábrica (atta watch/work en otra máquina o checkout): dos fábricas "
-               "sobre el mismo repositorio se pisan los issues.")
+               "sobre el mismo repositorio se pisan los issues. " + factory.RECOVERY)
 
 
 def _has_guard_hook(settings) -> bool:

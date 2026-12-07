@@ -16,7 +16,7 @@ from unittest import mock
 import support  # noqa: F401
 from test_github import FakeGhMixin
 
-from atta.spine import baseline, config, factory, flow, machine, store
+from atta.spine import baseline, config, factory, flow, github, machine, store
 from atta.spine.events import read_events
 
 
@@ -79,6 +79,8 @@ class FlowBase(FakeGhMixin, unittest.TestCase):
             git(self.root, "config", key, value)
         self.cfg = config.with_defaults({})
         self.store = store.JobStore(self.jobs_dir)
+        github.clear_permission_cache()  # D6: permissions are cached per process
+        self.addCleanup(github.clear_permission_cache)
         # D6: a fixed id for the checkout (created lazily on the first signed comment, never
         # at `start`), so the expected comment bodies are deterministic.
         id_patcher = mock.patch.object(factory, "new_id", return_value=FID)
