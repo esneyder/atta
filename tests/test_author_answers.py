@@ -198,6 +198,51 @@ class PermissionKeyTests(AuthorBase):
         self.assertEqual(calls, [])
 
 
+class LoginShapeTests(AuthorBase):
+    def test_underscore_login_is_valid_and_bad_ones_never_reach_gh(self):
+        self.perms(mona_octo="write")
+        self.assertEqual(github.permission("mona_octo"), "write")
+        github.clear_permission_cache()
+        before = len(self.state()["calls"])
+        for bad in ("a/../../x", "a?b", "", "-a", "x" * 40, "{owner}", "a b", "ana\n"):
+            with self.subTest(login=bad):
+                with self.assertRaises(github.GhError):
+                    github.permission(bad)
+        self.assertEqual(len(self.state()["calls"]), before)
+
+
+class FeedbackOperatorLookupTests(AuthorBase):
+    def test_not_waiting_job_never_reads_the_operator(self):
+        import argparse
+        from atta.spine import feedback
+        github.clear_operator_cache()
+        self.addCleanup(github.clear_operator_cache)
+        job = self.job()
+        job["stage"] = "build"
+        self.store.save(job)
+        args = argparse.Namespace(job=JID, texto=["hola"], from_file=None)
+        before = [c["argv"] for c in self.state()["calls"] if c["argv"][:2] == ["api", "user"]]
+        with self.assertRaises(Exception):
+            feedback.cmd_feedback(args, {}, self.store)
+        calls = [c["argv"] for c in self.state()["calls"] if c["argv"][:2] == ["api", "user"]]
+        self.assertEqual(calls, before)
+
+    def test_operator_lookup_has_a_short_timeout(self):
+        from atta.spine import feedback
+        github.clear_operator_cache()
+        self.addCleanup(github.clear_operator_cache)
+        seen = []
+        real = github.run
+
+        def spy(args, **kw):
+            seen.append((list(args[:2]), kw.get("timeout")))
+            return real(args, **kw)
+
+        with mock.patch.object(github, "run", spy):
+            feedback.submit(self.store, JID, "respuesta", feedback.LOOKUP)
+        self.assertEqual([t for a, t in seen if a == ["api", "user"]], [15])
+
+
 class RefreshBackfillTests(AuthorBase):
     def test_old_job_author_is_considered_on_the_same_refresh(self):
         self.perms(autora="write")

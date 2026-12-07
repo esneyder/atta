@@ -98,7 +98,11 @@ class NotWaiting(Exception):
     """The job is not in a stage that takes a person's feedback; nothing was written."""
 
 
-def submit(jobs, jid: str, text: str, answered_by: str | None = None) -> tuple[Path, str, dict]:
+LOOKUP = object()  # answered_by: read the operator's login once the job is known to be waiting
+OPERATOR_TIMEOUT_S = 15
+
+
+def submit(jobs, jid: str, text: str, answered_by=None) -> tuple[Path, str, dict]:
     """Write `text` to the next `feedback-<k>.md` of a `needs-human` job and move it to
     `TARGET`; return (file, previous stage, new job). The single path for the CLI and the board.
 
@@ -108,6 +112,8 @@ def submit(jobs, jid: str, text: str, answered_by: str | None = None) -> tuple[P
     job_dir = jobs.job_dir(jid)
     with job_lock(job_dir):
         _waiting(jobs.load(jid), jid)  # refuse early: a wrong stage leaves the job dir untouched
+    if answered_by is LOOKUP:  # only now: a job that does not wait never costs a `gh api user`
+        answered_by = operator_login()
     # One submission at a time per job, from check to advance: the job lock is released before
     # `machine.advance` (it takes it again), so without this gate two concurrent answers could
     # both pass the stage check and race on which one moves the job.
@@ -132,7 +138,7 @@ def operator_login() -> str | None:
     """The operator's login for `answered_by` of CLI/board answers; None when it cannot be read
     cheaply (cached per process): the journal then shows the old, unsigned format."""
     try:
-        return github.operator_cached()
+        return github.operator_cached(timeout=OPERATOR_TIMEOUT_S)
     except Exception:  # noqa: BLE001 - audit courtesy, never blocks an answer
         return None
 
@@ -256,7 +262,7 @@ def cmd_feedback(args, cfg, jobs) -> int:
     jobs.load(jid)  # unknown job: StoreError → exit 2
     text = _read_text(args)
     try:
-        path, stage, new = submit(jobs, jid, text, operator_login())
+        path, stage, new = submit(jobs, jid, text, LOOKUP)
     except NotWaiting as exc:
         raise _refuse(str(exc))
     print(f"Feedback guardado en {path.name}. {_voice_line(new, stage, TARGET, cfg)}")

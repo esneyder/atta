@@ -396,7 +396,8 @@ def plan_queue(issues: list[dict], job_list: list[dict], cfg: dict,
     `overlap.verdicts`, C3) holds a job in build that shares FILES: with a job that has open work:
     the same `wait`, no slot. D5 (S4): when the issues that could start belong to more than one
     author, the free slots go round-robin by author (`_turn_order`) and the `new` rows come in that
-    order; with one author the order is the issue number. Each row carries `author`.
+    order (rows keep the issue-number order; each `new` row carries `turn`, its 1-based start
+    order); with one author the turn is the issue-number order. Each row carries `author`.
     """
     cap = cfg["concurrency"]
     blocked = {**(overlaps or {}), **_blocked(job_list, closed)}
@@ -405,6 +406,7 @@ def plan_queue(issues: list[dict], job_list: list[dict], cfg: dict,
     hold_labels = [cfg["labels"]["needs_human"], cfg["labels"]["needs_info"]]
     rows = []
     candidates = []  # D5: (number, author) of the issues that could start but for the cupo
+    resumed = []  # D5: authors of answered needs-info jobs that take a slot
     granted = 0
     for it in sorted(issues, key=lambda i: i["number"]):
         number = it["number"]
@@ -425,6 +427,7 @@ def plan_queue(issues: list[dict], job_list: list[dict], cfg: dict,
                     row.update(action="resume",
                                reason="el autor respondió (needs-info): toca atta refresh.")
                     running += 1
+                    resumed.append(row["author"] or "")
                 else:
                     row.update(action="wait", reason=f"el autor respondió, pero sin cupo: "
                                                      f"{running} de {cap} jobs corriendo.")
@@ -457,7 +460,24 @@ def plan_queue(issues: list[dict], job_list: list[dict], cfg: dict,
                     row.update(action="wait",
                                reason=f"sin cupo: {running} de {cap} jobs corriendo.")
         rows.append(row)
-    return _author_turns(rows, candidates, granted, job_list, blocked)
+    return _author_turns(rows, candidates, granted, _busy(job_list, blocked, rows, resumed))
+
+
+def _busy(job_list: list[dict], blocked, rows: list[dict], extra=()) -> dict[str, int]:
+    """D5: running jobs per author (case-folded). A job without `author` counts for the author of
+    its issue row, so `--plan` (no backfill) and `queue` agree; `extra` are the authors of the
+    answered needs-info jobs that resume."""
+    issue_author = {r["issue"]: r["author"] for r in rows}
+    busy: dict[str, int] = {}
+    for j in job_list:
+        if j["stage"] in RUNNING and j["id"] not in blocked:
+            who = j.get("author") or issue_author.get(j.get("issue"))
+            key = _author_key(who)
+            busy[key] = busy.get(key, 0) + 1
+    for who in extra:
+        key = _author_key(who)
+        busy[key] = busy.get(key, 0) + 1
+    return busy
 
 
 def _author_key(author) -> str:
@@ -481,31 +501,25 @@ def _turn_order(candidates: list[tuple[int, str]], busy: dict[str, int]) -> list
 
 
 def _author_turns(rows: list[dict], candidates: list[tuple[int, str]], granted: int,
-                  job_list: list[dict], blocked) -> list[dict]:
+                  busy: dict[str, int]) -> list[dict]:
     """D5: the free slots (`granted`, as counted in issue order) go to the first candidates of the
-    turn order; the `new` rows sit in that order. Dependencies, overlap and cupo are untouched."""
-    if len({_author_key(a) for _, a in candidates}) < 2:
-        return rows
-    busy: dict[str, int] = {}
-    for j in job_list:
-        if j["stage"] in RUNNING and j["id"] not in blocked:
-            key = _author_key(j.get("author"))
-            busy[key] = busy.get(key, 0) + 1
-    chosen = _turn_order(candidates, busy)[:granted]
+    turn order. Rows stay in issue order; the `new` ones carry `turn` (1-based start order).
+    Dependencies, overlap and cupo are untouched."""
     by_number = {r["issue"]: r for r in rows}
-    cand = [by_number[n] for n, _ in candidates]
-    new_reasons = [r["reason"] for r in cand if r["action"] == "new"]
-    wait_reasons = [r["reason"] for r in cand if r["action"] == "wait"]
+    new_reasons = [r["reason"] for r in rows if r["action"] == "new"]
+    if len({_author_key(a) for _, a in candidates}) < 2:
+        for turn, row in enumerate((r for r in rows if r["action"] == "new"), 1):
+            row["turn"] = turn
+        return rows
+    chosen = _turn_order(candidates, busy)[:granted]
+    wait_reasons = [by_number[n]["reason"] for n, _ in candidates
+                    if by_number[n]["action"] == "wait"]
     for n, _ in candidates:
         row = by_number[n]
         if n in chosen:
-            row.update(action="new", reason=new_reasons[chosen.index(n)])
+            row.update(action="new", reason=new_reasons[chosen.index(n)], turn=chosen.index(n) + 1)
         else:
             row.update(action="wait", reason=wait_reasons[0])
-    # `new` rows take the positions of the `new` rows, in turn order.
-    slots = [i for i, r in enumerate(rows) if r["action"] == "new"]
-    for i, n in zip(slots, chosen):
-        rows[i] = by_number[n]
     return rows
 
 
@@ -653,7 +667,15 @@ def plan_waves(rows: list[dict], issues: list[dict], job_list: list[dict], cfg: 
                 for r in rows if r["stage"] == "needs-info" and r["action"] == "resume"]
     finished = [{"issue": r["issue"], "title": titles.get(r["issue"], ""), "stage": r["stage"]}
                 for r in rows if r["stage"] in machine.TERMINAL]
-    first = [r["issue"] for r in rows if r["action"] == "new"]
+    first = [r["issue"] for r in sorted((r for r in rows if r["action"] == "new"),
+                                        key=lambda r: r.get("turn") or 0)]
+    # D5: jobs already running keep their slots in every later wave; the free slots of a wave go
+    # by turns, counting them (and nothing else) as running.
+    busy: dict[str, int] = {}
+    for r in rows:
+        if r["issue"] in placed or (r["stage"] == "needs-info" and r["action"] == "resume"):
+            key = _author_key(authors.get(r["issue"]))
+            busy[key] = busy.get(key, 0) + 1
     waves = [{"wave": 1, "now": True, "issues": first, "after": []}] if first else []
     placed |= set(first)
     held = [{"issue": r["issue"], "reason": r["reason"]} for r in rows
@@ -667,7 +689,9 @@ def plan_waves(rows: list[dict], issues: list[dict], job_list: list[dict], cfg: 
             pending = deps.unresolved(index[n], index, closed)
             if all(b in placed for b in pending):
                 ready.append((n, pending))
-        ready = ready[:cap]
+        pending_of = dict(ready)
+        picked = _turn_order([(n, authors.get(n) or "") for n, _ in ready], busy)[:cap]
+        ready = [(n, pending_of[n]) for n in picked]
         if not ready:
             break
         free = [n for n, pending in ready if not pending]

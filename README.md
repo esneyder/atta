@@ -1315,8 +1315,11 @@ issue: primero el autor con menos jobs en curso; si empatan, el que tenga el iss
 dentro de cada autor, por número. Tras elegir uno por autor se vuelve a contar (lo elegido cuenta
 como en curso). Así, si ana tiene #1, #2 y #3 y beto tiene #4, con `concurrency` 2 arrancan #1 y
 #4. Las dependencias, los archivos compartidos y `concurrency` se respetan igual; no hay topes por
-persona. Con un solo autor el orden es el número de issue, como siempre. `atta work` y `/atta run`
-arrancan en ese orden.
+persona. Con un solo autor el orden es el número de issue, como siempre. La tabla y `--json` de
+`atta queue` siguen en orden de número de issue (solo cambia cuáles filas son `new` y cuáles
+«sin cupo»); cada fila `new` lleva `turn` (1, 2, …), su orden de arranque, y `atta work` y
+`/atta run` arrancan en ese orden. Un job en curso sin `author` cuenta para el autor de su issue, y
+un job `needs-info` respondido que se retoma cuenta como en curso de su autor.
 
 | Acción | Cuándo |
 |---|---|
@@ -1341,8 +1344,9 @@ antes de lanzar `atta work`; es el único `queue` que se permite con un conducto
 son exactamente las filas que `atta queue` marca `new`; el resto va «después de #n» (o «cuando haya
 cupo» si solo lo frena el límite de concurrencia). Los jobs en curso y los que esperan a una
 persona (`needs-human`, `needs-info`) aparecen aparte («Esperando a una persona: #1 … (needs-human)»).
-Cada issue de las tandas lleva `@login` de su autor (y `author` en `--json`); la tanda 1 sigue los
-turnos por autor. Con `--json`: `waves` (cada una con `now` y `after`), `running`, `human`, `finished`, `waiting`, `held`.
+Cada issue de las tandas lleva `@login` de su autor (y `author` en `--json`); todas las
+tandas siguen los turnos por autor (al terminar una tanda, los cupos libres de la siguiente se
+reparten por turnos con los jobs en curso recontados). Con `--json`: `waves` (cada una con `now` y `after`), `running`, `human`, `finished`, `waiting`, `held`.
 
 ```text
 > atta queue --plan

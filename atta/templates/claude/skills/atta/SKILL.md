@@ -71,8 +71,8 @@ Spanish; relay them as they are.
 
 ## `/atta run [n]`
 
-1. Run `atta queue`. For every row marked `new`, run `atta start <issue>` (at most `n` new
-   starts when `n` is given). Rows marked `resume` are jobs to work on; for a `resume` row
+1. Run `atta queue`. For every row marked `new`, run `atta start <issue>` in the order of its `turn` field (1, 2, ...; with `--json`; the table lists issues by number but the turns alternate between authors) (at most `n` new
+   starts when `n` is given: the first `n` turns). Rows marked `resume` are jobs to work on; for a `resume` row
    whose stage is `needs-info` (the issue author answered the Exploradora), run
    `atta refresh <job>` first: it re-reads the issue into `issue.md`, removes the
    `atta:needs-info` label and moves the job back to intake. If it exits non-zero, report its

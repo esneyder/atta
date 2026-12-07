@@ -61,9 +61,11 @@ def command() -> list[str]:
     return [exe]
 
 
-def run(args: list[str], *, input: str | None = None, cwd=None) -> str:
+def run(args: list[str], *, input: str | None = None, cwd=None, timeout: float | None = None) -> str:
     """Run `gh <args>` and return stdout; GhError on any failure. `cwd` is the directory gh runs
-    in (gh picks the repository from it); None keeps the caller's directory."""
+    in (gh picks the repository from it); None keeps the caller's directory. `timeout` (seconds)
+    replaces GH_TIMEOUT_S for this call."""
+    limit = GH_TIMEOUT_S if timeout is None else timeout
     argv = [*command(), *[str(a) for a in args]]
     label = " ".join(str(a) for a in args[:2])
     if cwd is not None and not os.path.isdir(cwd):
@@ -72,12 +74,12 @@ def run(args: list[str], *, input: str | None = None, cwd=None) -> str:
         proc = subprocess.run(argv, input=input, capture_output=True, text=True,
                               encoding="utf-8", errors="replace",
                               stdin=None if input is not None else subprocess.DEVNULL,
-                              timeout=GH_TIMEOUT_S, cwd=None if cwd is None else str(cwd))
+                              timeout=limit, cwd=None if cwd is None else str(cwd))
     except FileNotFoundError:
         raise GhError(f"No se encontró gh ({argv[0]}). Instálalo desde https://cli.github.com "
                       "y corre `gh auth login`.") from None
     except subprocess.TimeoutExpired:
-        raise GhError(f"gh {label} no respondió en {GH_TIMEOUT_S} s.") from None
+        raise GhError(f"gh {label} no respondió en {limit:g} s.") from None
     except OSError as exc:
         raise GhError(f"No se pudo ejecutar gh: {exc}.") from exc
     if proc.returncode != 0:
@@ -97,8 +99,8 @@ def run_json(args: list[str], **kw):
 
 # ---------------------------------------------------------------- reads
 
-def operator(*, cwd=None) -> str:
-    login = run(["api", "user", "--jq", ".login"], cwd=cwd).strip()
+def operator(*, cwd=None, timeout: float | None = None) -> str:
+    login = run(["api", "user", "--jq", ".login"], cwd=cwd, timeout=timeout).strip()
     if not login:
         raise GhError("gh api user no devolvió el usuario; corre `gh auth login`.")
     return login
@@ -107,14 +109,14 @@ def operator(*, cwd=None) -> str:
 _OPERATOR: dict[tuple, str] = {}
 
 
-def operator_cached(*, cwd=None) -> str | None:
+def operator_cached(*, cwd=None, timeout: float | None = None) -> str | None:
     """The operator's login, asked once per process (`gh api user`). None when the lookup fails:
     the caller (a courtesy mention) then behaves as if the author were not the operator. A
     failure is never cached."""
     key = (tuple(command()), None if cwd is None else str(cwd))
     if key not in _OPERATOR:
         try:
-            _OPERATOR[key] = operator(cwd=cwd)
+            _OPERATOR[key] = operator(cwd=cwd, timeout=timeout)
         except GhError:
             return None
     return _OPERATOR[key]
@@ -138,7 +140,7 @@ def mention_for(job: dict, *, cwd=None) -> str:
 
 
 _PERMISSIONS: dict[tuple, str] = {}
-_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})")
 WRITE_PERMISSIONS = frozenset({"admin", "maintain", "write"})
 
 

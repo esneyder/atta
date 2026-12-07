@@ -8,6 +8,7 @@ from unittest import mock
 
 import support  # noqa: F401
 from test_flow import issue
+from flow_support import ANSWER, QUESTION
 from test_queue_deps import DepsBase
 
 from atta.spine import config, work
@@ -33,7 +34,8 @@ class TurnBase(DepsBase):
         return json.loads(self.ok("queue", "--json", cfg=self.cap(n)))
 
     def starts(self, n):
-        return [r["issue"] for r in self.rows(n) if r["action"] == "new"]
+        new = [r for r in self.rows(n) if r["action"] == "new"]
+        return [r["issue"] for r in sorted(new, key=lambda r: r["turn"])]
 
 
 class TurnTests(TurnBase):
@@ -120,6 +122,82 @@ class TurnTests(TurnBase):
                 contextlib.redirect_stdout(io.StringIO()):
             work.Conductor(self.root, self.store).run_pass()
         self.assertEqual([c[1] for c in calls if c[0] == "start"], ["1", "3", "4"])
+
+
+class WaveTurnTests(TurnBase):
+    def waves(self, n):
+        data = json.loads(self.ok("queue", "--plan", "--json", cfg=self.cap(n)))
+        return [[i["issue"] for i in w["issues"]] for w in data["waves"]]
+
+    def test_every_wave_follows_the_turns(self):
+        self.put_by((1, "ana"), (2, "ana"), (3, "ana"), (4, "beto"), (5, "ana"), (6, "ana"),
+                    (7, "beto"))
+        waves = self.waves(2)
+        self.assertEqual(waves[:2], [[1, 4], [2, 7]])
+        self.assertEqual(sorted(n for w in waves for n in w), [1, 2, 3, 4, 5, 6, 7])
+
+    def test_later_waves_single_author_keep_number_order(self):
+        self.put_by((3, "ana"), (1, "ana"), (2, "ana"), (4, "ana"), (5, "ana"))
+        self.assertEqual(self.waves(2), [[1, 2], [3, 4], [5]])
+
+
+class BusyCountTests(TurnBase):
+    def test_running_job_without_author_counts_for_the_issue_author(self):
+        self.put_by((1, "ana"), (2, "ana"), (3, "beto"))
+        self.make_job(1, "build")  # no author field
+        plan = json.loads(self.ok("queue", "--plan", "--json", cfg=self.cap(2)))
+        self.assertEqual([i["issue"] for i in plan["waves"][0]["issues"]], [3])
+        starts = self.starts(2)  # `queue` backfills the author first
+        self.assertEqual(starts, [3])
+
+    def test_answered_needs_info_counts_as_running_for_its_author(self):
+        self.put_by((1, "ana"), (2, "ana"), (3, "beto"))
+        st = self.state()
+        st["issues"]["1"]["comments"] = [QUESTION, {"author": {"login": "ana"}, "body": "CSV"}]
+        self.write_state(st)
+        self.make_job(1, "needs-info", author="ana")
+        rows = {r["issue"]: r["action"] for r in self.rows(2)}
+        self.assertEqual(rows, {1: "resume", 2: "wait", 3: "new"})
+
+    def test_holds_and_awaiting_merge_keep_their_rows(self):
+        self.put_by((1, "ana"), (4, "ana"), (5, "beto"), (6, "ana"), (7, "dani"))
+        self.make_job(1, "needs-human", author="ana")
+        self.make_job(4, "awaiting-merge", author="ana", pr=44)
+        rows = self.rows(1)
+        self.assertEqual([(r["issue"], r["action"]) for r in rows],
+                         [(1, "hold"), (4, "resume"), (5, "new"), (6, "wait"), (7, "wait")])
+
+
+class RowOrderTests(TurnBase):
+    def busy_ana(self):
+        self.put_by((1, "ana"), (2, "ana"), (3, "ana"), (4, "beto"))
+        self.make_job(9, "build", author="ana")
+
+    def test_rows_stay_in_number_order_and_new_rows_carry_the_turn(self):
+        self.busy_ana()
+        rows = self.rows(2)
+        self.assertEqual([r["issue"] for r in rows], [1, 2, 3, 4])
+        self.assertEqual({r["issue"]: r["action"] for r in rows},
+                         {1: "wait", 2: "wait", 3: "wait", 4: "new"})
+        self.assertEqual({r["issue"]: r.get("turn") for r in self.rows(3)},
+                         {1: 2, 2: None, 3: None, 4: 1})
+        table = [ln.split()[1] for ln in self.ok("queue", cfg=self.cap(3)).splitlines()[1:]]
+        self.assertEqual(table, ["#1", "#2", "#3", "#4"])
+
+    def test_conductor_starts_new_rows_in_turn_order(self):
+        self.busy_ana()
+        queue_out = self.ok("queue", "--json", cfg=self.cap(3))
+        calls = []
+
+        def spine(root, jobs_dir, rest, timeout=0):
+            calls.append(list(rest))
+            return work.Proc(0, queue_out if rest[0] == "queue" else "", "")
+
+        with mock.patch.object(work, "run_spine", spine), \
+                mock.patch.object(work, "_notify_pass"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            work.Conductor(self.root, self.store).run_pass()
+        self.assertEqual([c[1] for c in calls if c[0] == "start"], ["4", "1"])
 
 
 class SingleAuthorTests(TurnBase):

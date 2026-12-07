@@ -482,6 +482,13 @@ class Conductor:
         except (ValueError, AssertionError):
             self.log(None, "queue", "respuesta ilegible de atta queue --json")
             return
+        # D5 (S4): the table is in issue order; the `new` rows start in `turn` order, each in
+        # the position of a `new` row.
+        news = sorted((r for r in rows if isinstance(r, dict) and r.get("action") == "new"),
+                      key=lambda r: r.get("turn") if isinstance(r.get("turn"), int) else 0)
+        pending = iter(news)
+        rows = [next(pending) if isinstance(r, dict) and r.get("action") == "new" else r
+                for r in rows]
         for row in rows:
             if self.signalled or self.stop.is_set():
                 return
