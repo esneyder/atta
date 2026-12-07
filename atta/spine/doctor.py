@@ -57,7 +57,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import baseline, config, gate, github, initcmd, memory, models, project, stall
+from . import baseline, config, factory, gate, github, initcmd, memory, models, project, stall
 from .store import JobStore, StoreError
 from .timeutil import utcnow
 
@@ -496,7 +496,7 @@ def _lessons(r: Report, root: Path) -> None:
                "regla ast-grep (atta/checks.json).")
 
 
-def _gh(r: Report, root: Path, cfg: dict) -> None:
+def _gh(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
     argv = github.command()
     repo, labels = "repo en gh", "labels de Atta"
     proc = _proc([*argv, "--version"], root)
@@ -559,6 +559,31 @@ def _gh(r: Report, root: Path, cfg: dict) -> None:
                "Corre atta init en tu terminal: crea las labels que faltan.")
     else:
         r.ok(f"labels de Atta en el repo: {', '.join(wanted)}")
+    _other_factory(r, root, cfg, jobs_dir)
+
+
+def _other_factory(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
+    """D6 (S7): Atta's comments of another factory on the open queue issues. Reads only; the id of
+    this checkout is read, never created (a checkout that never commented owns no id)."""
+    proc = _proc([*github.command(), "issue", "list", "--label", cfg["labels"]["queue"],
+                  "--state", "open", "--json", "number,comments", "--limit", "100"], root)
+    try:
+        rows = json.loads(proc.stdout) if proc is not None and proc.returncode == 0 else None
+    except json.JSONDecodeError:
+        rows = None
+    if not isinstance(rows, list):
+        r.warn(f"no pude revisar si otra fábrica comenta en la cola: {_last_line(proc)}",
+               "Revisa gh issue list en el proyecto.")
+        return
+    own = factory.read_id(jobs_dir if jobs_dir is not None else project.jobs_dir(root))
+    found = factory.foreign_by_issue(rows, own)
+    if not found:
+        r.ok("ninguna otra fábrica comenta en los issues de la cola")
+    for other, numbers in sorted(found.items()):
+        r.warn(f"otra fábrica ({other}) comenta en {', '.join(f'#{n}' for n in numbers)}: en un "
+               "repositorio corre una sola fábrica.",
+               "Apaga la otra fábrica (atta watch/work en otra máquina o checkout): dos fábricas "
+               "sobre el mismo repositorio se pisan los issues.")
 
 
 def _has_guard_hook(settings) -> bool:
@@ -688,7 +713,7 @@ def collect(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> Repo
     if no_github:
         r.skip("GitHub (gh y labels)", "--no-github")
     else:
-        _gh(r, root, cfg)
+        _gh(r, root, cfg, jobs_dir)
     _claude(r, root, cfg)
     return r
 

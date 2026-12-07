@@ -685,7 +685,7 @@ Reglas que aplica la espina:
   `atta model-failed <job> --agent <agente> --reason quota|rate-limit|network` y vuelve a
   `atta next`, que relanza al agente con el siguiente modelo de la cadena de fallback de su tier
   (sección 5.4) o espera si la cadena se agotó. Ese `spawn` con otro modelo es una acción nueva.
-- Cada comentario en GitHub va firmado por su rol con el marcador `<!-- atta -->`: la Exploradora al
+- Cada comentario en GitHub va firmado por su rol con el marcador `<!-- atta factory=<id> -->` (o el viejo `<!-- atta -->`, que se sigue leyendo): la Exploradora al
   decidir (`ACCEPT`, `NEEDS-INFO`, `REJECT`), la Cortadora al abrir el PR, la Reina al escalar y al
   mergear (el comentario con el que cierra el issue).
 - **Menciones (equipos).** Los comentarios con los que un job entra en `needs-human`, `needs-info`,
@@ -1297,6 +1297,18 @@ new     #9     @beto  -                        -       sin job; hay cupo (1 de 3
 
 La columna AUTOR es quien creó el issue (`@login`, o `-` si no se sabe).
 
+**Una sola fábrica por repositorio.** El modelo para equipos es una fábrica (`atta watch`/`atta work`)
+que procesa los tickets de todas las personas; dos fábricas sobre el mismo repositorio se pisan los
+issues. Cada checkout tiene un `factory_id` (12 caracteres hexadecimales, creado una vez en
+`atta/jobs/.factory`, fuera de git) y los comentarios de Atta lo llevan en el marcador:
+`<!-- atta factory=<id> -->`. Los comentarios viejos, con `<!-- atta -->`, se siguen leyendo igual y
+nunca bloquean nada. La detección es de dos puntos: `atta start` (y `atta reopen`) se niegan, sin
+escribir nada, si el issue ya tiene un comentario de Atta con el id de otra fábrica; y `atta doctor`
+avisa («⚠ otra fábrica (<id>) comenta en #3, #8: …») si en los issues abiertos de la cola hay marcas
+ajenas. **Límite:** detecta después del primer comentario de la otra fábrica; no es un candado
+atómico, y una carrera exacta entre dos fábricas sigue siendo posible. `atta queue` no la mira (su
+`gh issue list` no trae comentarios y pedirlos costaría una llamada por issue).
+
 **Turnos por autor.** Entre los issues que pueden arrancar ya (sin job y sin esperar dependencias ni
 archivos compartidos), el cupo libre se reparte en orden circular por autor y no solo por número de
 issue: primero el autor con menos jobs en curso; si empatan, el que tenga el issue más antiguo;
@@ -1368,6 +1380,7 @@ issue #7: …») y el job sigue. Los bots y los issues sin autor no llevan label
 - el issue está cerrado;
 - no tiene la label `atta` («… Atta solo toma issues de la cola.»);
 - tiene `atta:needs-info` o `atta:needs-human` («… espera a una persona; quítala para empezar.»);
+- algún comentario de Atta en el issue lleva la marca de **otra fábrica** («#7: lo tomó otra fábrica (0123456789ab); en un repositorio corre una sola fábrica.»; también en `atta reopen`);
 - el cuerpo dice «Depende de #n» y ese issue no está mergeado ni cerrado («#9 depende de #7, que todavía no está mergeado: no lo arranco.»; un bloqueador rechazado da su motivo, «decide una persona»);
 - con `gate.baseline` en `enforce`, la base está en rojo o su chequeo sigue corriendo en otro proceso
   (sección 9, «La base antes de trabajar»).

@@ -16,10 +16,12 @@ from unittest import mock
 import support  # noqa: F401
 from test_github import FakeGhMixin
 
-from atta.spine import baseline, config, flow, machine, store
+from atta.spine import baseline, config, factory, flow, machine, store
 from atta.spine.events import read_events
 
 
+FID = "abcdef012345"  # the seeded factory id of every FlowBase checkout (D6)
+MARK = f"<!-- atta factory={FID} -->"
 GIT_ID = ["-c", "user.name=Atta Test", "-c", "user.email=atta@example.invalid",
           "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]
 
@@ -77,6 +79,11 @@ class FlowBase(FakeGhMixin, unittest.TestCase):
             git(self.root, "config", key, value)
         self.cfg = config.with_defaults({})
         self.store = store.JobStore(self.jobs_dir)
+        # D6: a fixed id for the checkout (created lazily on the first signed comment, never
+        # at `start`), so the expected comment bodies are deterministic.
+        id_patcher = mock.patch.object(factory, "new_id", return_value=FID)
+        id_patcher.start()
+        self.addCleanup(id_patcher.stop)
         st = self.state()
         st["issues"] = {"12": issue(12, "Agregar exportación a CSV", comments=[
             {"author": {"login": "autora"}, "body": "más detalle"},
@@ -210,7 +217,7 @@ QUESTION = {"author": {"login": "operador"},
 ANSWER = {"author": {"login": "autora"}, "body": "CSV separado por ;"}
 WAIT_INFO = "espera la respuesta del autor del issue (needs-info)."
 ANSWERED = "el autor respondió (needs-info): toca atta refresh."
-CLOSING = ("<!-- atta -->\nLa Reina mergeó el PR #101 a develop. El issue #12 queda "
+CLOSING = (MARK + "\nLa Reina mergeó el PR #101 a develop. El issue #12 queda "
            "resuelto.\n\n— La Reina · Atta\n")
 
 
@@ -257,7 +264,7 @@ class MergeBase(FlowBase):
         self.assertEqual(comments[0]["number"], "101")
         self.assertIn(f"La Reina lo deja en tus manos: {reason}", comments[0]["body"])
         self.assertIn("— La Reina · Atta", comments[0]["body"])
-        self.assertIn("<!-- atta -->", comments[0]["body"])
+        self.assertIn(MARK, comments[0]["body"])
         labels = [lb["name"] for lb in self.state()["issues"]["12"]["labels"]]
         self.assertIn("atta:needs-human", labels)
         self.assert_never_forced()
@@ -287,12 +294,12 @@ class MergeBase(FlowBase):
 
 
 NEEDS_REVIEW = "atta:needs-review"
-HANDOFF_COMMENT = ("@autora <!-- atta -->\nLa Reina aprobó este PR (riesgo medio). Atta no mergea solo "
+HANDOFF_COMMENT = ("@autora " + MARK + "\nLa Reina aprobó este PR (riesgo medio). Atta no mergea solo "
                    "con riesgo medio en este proyecto: te toca revisarlo y mergearlo en "
                    "develop.\n\n— La Reina · Atta\n")
 
 
-HUMAN_CLOSING = ("<!-- atta -->\nEl PR #101 quedó mergeado en develop. El issue #12 queda "
+HUMAN_CLOSING = (MARK + "\nEl PR #101 quedó mergeado en develop. El issue #12 queda "
                  "resuelto.\n\n— La Reina · Atta\n")
 
 

@@ -202,7 +202,7 @@ def operator_answer(job_dir: Path, operator_login: str | None, comments,
         body = c.get("body")
         cid = c.get("id")
         if (not login or not cid or str(cid) in seen or not isinstance(body, str)
-                or not body.strip() or github.MARKER in body):
+                or not body.strip() or github.is_atta(body)):
             continue
         if allowed is None:
             allowed = {x.casefold() for x in _answerers(job, operator_login)}

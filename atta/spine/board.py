@@ -1149,7 +1149,7 @@ def _reply_text(raw: bytes):
         text.encode("utf-8")
     except UnicodeEncodeError:
         return ("El texto no es UTF-8 válido.",)
-    if github.MARKER in text:
+    if github.is_atta(text):
         return ("El texto no puede incluir la marca interna de Atta.",)
     return text
 

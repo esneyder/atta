@@ -5,7 +5,7 @@ import json
 import unittest
 
 import support  # noqa: F401
-from flow_support import HandoffBase, JID, MergeBase, write
+from flow_support import MARK, HandoffBase, JID, MergeBase, write
 
 from atta.spine import github, issue as issue_mod
 
@@ -73,8 +73,8 @@ class Mentions(MergeBase):
 
     def test_needs_info_and_rejected_notes_mention_the_author(self):  # the --file notes
         body = self.note_comment()
-        self.assertEqual(first_line(body), "@autora <!-- atta -->")
-        self.assertEqual(self.note_comment("cortadora").splitlines()[0], "@autora <!-- atta -->")
+        self.assertEqual(first_line(body), "@autora " + MARK)
+        self.assertEqual(self.note_comment("cortadora").splitlines()[0], "@autora " + MARK)
 
     def test_needs_human_escalation_mentions_the_author(self):
         st = self.state()
@@ -83,27 +83,27 @@ class Mentions(MergeBase):
         self.merge()
         self.assertEqual(self.job()["stage"], "needs-human")
         body, = self.comments("pr")
-        self.assertTrue(body.startswith("@autora <!-- atta -->\n"), body)
+        self.assertTrue(body.startswith("@autora " + MARK + "\n"), body)
 
     def test_awaiting_merge_comment_mentions_the_author(self):
         self.set_job(intake={"risk": "medium", "surfaces": [], "decision": "ACCEPT"})
         self.ok("handoff", JID)
         self.assertEqual(self.job()["stage"], "awaiting-merge")
         body, = self.comments("pr")
-        self.assertTrue(body.startswith("@autora <!-- atta -->\n"), body)
+        self.assertTrue(body.startswith("@autora " + MARK + "\n"), body)
 
     def test_no_mention_when_the_author_is_the_operator(self):
         self.set_job(author="Operador")
-        self.assertEqual(first_line(self.note_comment()), "<!-- atta -->")
+        self.assertEqual(first_line(self.note_comment()), MARK)
 
     def test_no_mention_for_a_bot_or_a_missing_author(self):
         self.set_job(author="app/dependabot", author_is_bot=True)
-        self.assertEqual(first_line(self.note_comment()), "<!-- atta -->")
+        self.assertEqual(first_line(self.note_comment()), MARK)
         job = self.job()
         job.pop("author")
         job.pop("author_is_bot")
         self.store.save(job)
-        self.assertEqual(first_line(self.note_comment()), "<!-- atta -->")
+        self.assertEqual(first_line(self.note_comment()), MARK)
 
     def test_other_comments_do_not_mention(self):
         # `publish` (MergeBase.setUp) posted the PR-opened comment on the issue
@@ -115,7 +115,7 @@ class Mentions(MergeBase):
         st = self.state()
         st["fail"] = {"api user": "boom"}
         self.write_state(st)
-        self.assertEqual(first_line(self.note_comment()), "@autora <!-- atta -->")
+        self.assertEqual(first_line(self.note_comment()), "@autora " + MARK)
 
     def test_operator_is_asked_once_per_process(self):
         def asked():

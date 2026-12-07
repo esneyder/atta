@@ -14,6 +14,7 @@ from atta.spine import config, flow, machine, store
 from atta.spine.events import read_events
 from atta.spine.timeutil import from_iso
 from flow_support import (
+    MARK,
     BASE_MAIN,
     BRANCH,
     FAIL_CHECK,
@@ -141,7 +142,7 @@ class MergeTests(MergeBase):
                      if i.get("title") == "Ratchet: prohibir-eval")
         number = issue["number"]
         body = issue["body"]
-        self.assertTrue(body.startswith("<!-- atta -->\nLa Cultivadora vio esta lección en 2 "
+        self.assertTrue(body.startswith(MARK + "\nLa Cultivadora vio esta lección en 2 "
                                         "jobs y se puede convertir en una regla ast-grep del "
                                         "Filtro."), body)
         self.assertIn(f"Regla: {self.RATCHET_RULE}\n", body)

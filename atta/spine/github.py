@@ -18,7 +18,10 @@ import subprocess
 import sys
 
 ENV_VAR = "ATTA_GH"
-MARKER = "<!-- atta -->"
+MARKER = "<!-- atta -->"  # the unsigned (pre-D6) form; readers recognise it through is_atta()
+# One regex for «an Atta comment» and its factory id: `<!-- atta -->` (old) or
+# `<!-- atta factory=<id> -->` (D6, S7). Matched anywhere in the body (a mention may open it).
+_ATTA_MARK = re.compile(r"<!-- atta(?: factory=([0-9a-f]{6,64}))? -->")
 ATTA_AUTHOR = "Atta"
 GH_TIMEOUT_S = 120
 MERGE_METHODS = ("merge", "squash", "rebase")
@@ -227,6 +230,17 @@ def is_bot_author(author) -> bool:
     return (isinstance(author, dict) and author.get("is_bot") is True) or login.startswith("app/")
 
 
+def is_atta(body) -> bool:
+    """True when the comment body carries Atta's marker, with or without a factory id."""
+    return isinstance(body, str) and _ATTA_MARK.search(body) is not None
+
+
+def factory_of(body) -> str | None:
+    """The factory id inside Atta's marker, or None (no marker, or the old unsigned one)."""
+    found = _ATTA_MARK.search(body) if isinstance(body, str) else None
+    return found.group(1) if found else None
+
+
 def labels_of(item: dict) -> list[str]:
     return [lb.get("name") if isinstance(lb, dict) else lb for lb in item.get("labels") or []]
 
@@ -243,21 +257,23 @@ def filter_comments(comments, issue_author: str | None, operator_login: str | No
         if not login or login.casefold() not in allowed:
             continue
         body = c.get("body") or ""
-        is_atta = same_login(login, operator_login) and MARKER in body
-        kept.append({"author": ATTA_AUTHOR if is_atta else login, "body": body})
+        marked = same_login(login, operator_login) and is_atta(body)
+        kept.append({"author": ATTA_AUTHOR if marked else login, "body": body})
     return kept
 
 
 # ---------------------------------------------------------------- writes
 
-def sign(role: str, text: str, mention: str = "") -> str:
+def sign(role: str, text: str, mention: str = "", factory_id: str | None = None) -> str:
     """Body of an Atta comment: marker, text and the role signature. `mention` (`@login `, see
-    mention_for) opens the first line, before the marker: MARKER is matched anywhere in the body."""
+    mention_for) opens the first line, before the marker: the marker is matched anywhere in the
+    body. `factory_id` (factory.get_id) goes inside the marker: `<!-- atta factory=<id> -->`."""
     try:
         name = ROLES[role]
     except KeyError:
         raise GhError(f"Rol desconocido: {role}. Usa: {', '.join(ROLES)}.") from None
-    return f"{mention}{MARKER}\n{text.strip()}\n\n— {name} · Atta\n"
+    mark = f"<!-- atta factory={factory_id} -->" if factory_id else MARKER
+    return f"{mention}{mark}\n{text.strip()}\n\n— {name} · Atta\n"
 
 
 _COMMENT_ID = re.compile(r"#issuecomment-(\d+)")
