@@ -34,7 +34,9 @@ What it does, on the project root:
 Existing files that differ are kept (reported «ya existe, la dejé igual») unless `--force`, which
 replaces only the agents and the skill. Every check runs before the first write: an invalid
 `.claude/settings.json` exits 2 and changes nothing. Exit codes: 0 ok, 1 GitHub warning
-(missing develop, label not created), 2 refused.
+(missing develop, label not created), 2 refused (also outside a git work tree unless
+`--allow-no-git`: the refusal lives in `cmd_init`, `run()` does not check). With GitHub, a
+queue that already carries another factory's marks is not registered in watch (U22: `_other_factory`).
 
 `atta init --check` (F3 G2) writes nothing and uses no network: it plans exactly what init would
 write (same `_plan`) and lists the Claude Code files that differ from it or are missing (agents
@@ -50,13 +52,14 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from . import config, github, models, project
+from . import config, factory, github, models, project
 
 OK, WARNING, REFUSED = 0, 1, 2
 RUNTIMES = models.RUNTIMES
 GH_ENV = github.ENV_VAR
 GITIGNORE_ENTRIES = ("/atta/jobs/", "/.worktrees/")
 NET_TIMEOUT_S = 60
+QUEUE_LIMIT = 100  # open queue issues read to look for another factory (as `atta doctor`)
 # Label key in config["labels"] → (color, description) for `gh label create`.
 LABEL_STYLE = {
     "queue": ("0e8a16", "Atta: issue en la cola de la colonia"),
@@ -382,6 +385,37 @@ def _github(root: Path, cfg: dict) -> tuple[list[str], list[str]]:
     return lines, warnings
 
 
+def _other_factory(root: Path, cfg: dict, warnings: list[str]) -> str | None:
+    """U22 (S4): the line that explains why the project is not registered in watch when the open
+    queue issues carry another factory's marks (the U21 detection); None when there are none or
+    the check could not run (then a warning is added and the project is registered as always)."""
+    argv = [*github.command(), "issue", "list", "--label", cfg["labels"]["queue"], "--state",
+            "open", "--json", "number,comments", "--limit", str(QUEUE_LIMIT)]
+    try:
+        proc = _run(argv, root)
+    except (OSError, subprocess.SubprocessError):
+        proc = None
+    own = factory.read_id(project.jobs_dir(root))
+    try:
+        operator = github.operator(cwd=root)
+    except github.GhError:
+        operator = None  # authors are then checked by permission; a failed lookup counts the mark
+    scanned = factory.scan_queue(proc, own, operator=operator, cwd=root)
+    if scanned is None:
+        detail = _last_line(proc) if proc is not None else "gh no respondió"
+        warnings.append(f"Atta: no pude revisar si otra fábrica comenta en la cola ({detail}); "
+                        "registré el proyecto en la máquina sin esa revisión.")
+        return None
+    found = scanned[1]
+    if not found:
+        return None
+    seen = ", ".join(f"{other} en {', '.join(f'#{n}' for n in nums)}"
+                     for other, nums in sorted(found.items()))
+    return (f"máquina: NO registré el proyecto en watch: la cola ya tiene marcas de otra fábrica "
+            f"({seen}) y el supervisor levantaría una segunda. Si de verdad quieres otra fábrica "
+            f"aquí, corre `atta watch add {root}`.")
+
+
 def run(root: str | Path, *, force: bool = False, no_github: bool = False,
         runtime: str = "claude-code", cfg: dict | None = None,
         templates_dir: str | Path | None = None, register_watch: bool = False,
@@ -409,6 +443,11 @@ def run(root: str | Path, *, force: bool = False, no_github: bool = False,
     watch_line = None
     if register_watch:
         from . import registry
+        other = None if no_github else _other_factory(root, cfg, warnings)
+        if other:
+            register_watch = False
+            watch_line = other
+    if register_watch:
         try:
             entry, outcome = registry.add(root)
             watch_line = (f"máquina: registrado como «{entry['name']}» en {registry.watch_file()}"
@@ -496,6 +535,12 @@ def cmd_init(args, cfg, jobs) -> int:
                   file=sys.stderr)
             return REFUSED
         return check(args.root, runtime=args.runtime, cfg=cfg)
+    root = Path(args.root).resolve()
+    if not getattr(args, "allow_no_git", False) and project.git_toplevel(root) is None:
+        print(f"atta init: {root} no es un repositorio git y Atta no escribió nada. Corre "
+              "`git init` ahí o pasa --allow-no-git si de verdad quieres preparar esta carpeta.",
+              file=sys.stderr)
+        return REFUSED
     return run(args.root, force=args.force, no_github=args.no_github, runtime=args.runtime,
                cfg=cfg, register_watch=not args.no_watch, ci=getattr(args, "ci", False))
 
@@ -510,7 +555,7 @@ def register(subparsers) -> None:
                     "proyecto en la lista de la máquina (watch.json; --no-watch lo evita). Nunca "
                     "sobrescribe archivos existentes sin --force.",
         epilog="Códigos de salida: 0 ok, 1 aviso de GitHub (falta develop o una label), "
-               "2 rechazado (p. ej. .claude/settings.json inválido; no cambia nada). Con "
+               "2 rechazado (p. ej. fuera de un repo git sin --allow-no-git, o .claude/settings.json inválido; no cambia nada). Con "
                "--check: 0 al día, 1 hay archivos distintos o faltantes, 2 rechazado.")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--force", action="store_true",
@@ -523,6 +568,9 @@ def register(subparsers) -> None:
                    help="no verifica origin/develop ni crea labels (sin red)")
     p.add_argument("--no-watch", action="store_true",
                    help="no registra el proyecto en la lista de la máquina (watch.json)")
+    p.add_argument("--allow-no-git", action="store_true",
+                   help="permite preparar una carpeta que no es un repositorio git (sin esto, "
+                        "init se niega ahí y no escribe nada; --check no lo necesita)")
     p.add_argument("--ci", action="store_true",
                    help="crea .github/workflows/atta-checks.yml: un workflow de GitHub Actions que "
                         "corre atta/checks.json en cada PR y push a la rama de integración "
