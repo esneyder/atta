@@ -736,6 +736,40 @@ class OutsideShellWriteTests(GuardBase):
                           f"echo '{{a}}' > {tmp}/o.txt"), cwd=self.wt)
         self.denied_all(("{ echo a; } > /etc/x", "echo {a,b} > /etc/x"), cwd=self.wt)
 
+    def test_hash_inside_expansions_is_not_a_comment(self):  # S1, S2 (N1, N2)
+        self.denied_all((
+            "echo ${x:- # } > /etc/x", 'echo "$(echo "a # b")" > /etc/x',
+            'echo "${x:-" # "}" > /etc/x', "echo a\r# ; echo x > /etc/x",
+            "echo ${x:- # }; cp a /etc/x", "echo `echo a # b`; cp a /etc/x",
+            'echo "$(echo "a # b")"; cp a /etc/x', "echo a\r# ; cp a /etc/x",
+            "echo $'a\\' # ' ; cp a /etc/x #'"), cwd=self.wt)
+
+    def test_hash_forms_keep_their_outcome(self):  # S1, S2
+        self.denied_all(("echo '# x' > /etc/x", "echo a#b > /etc/x", "echo ${#x} > /etc/x",
+                         "echo $# > /etc/x", "echo \\# > /etc/x", "echo x > /etc/x # c",
+                         "echo a # c\ncp a /etc/x", "echo a # it's\necho x > /etc/x\n# '"),
+                        cwd=self.wt)
+        self.allowed_all(('git commit -m "fix #12"', 'echo "# title" > README.md',
+                          "grep -n '#' f > out.txt", "cp -r src/ dst/", "mv a b 2>/dev/null",
+                          "cp a 2", "echo 1 2>err.txt"), cwd=self.wt)
+
+    def test_copier_digit_operand_and_late_dir_options(self):  # S1 (N3, N4)
+        tmp = self.systmp.as_posix()
+        self.denied_all((f"cd /etc && cp {tmp}/a 2 >/dev/null",
+                         "install -d a -m /etc/x b"), cwd=self.wt)
+
+    def test_copier_options_with_gnu_bsd_arity_differences(self):  # S1 (N5)
+        tmp = self.systmp.as_posix()
+        self.denied_all(("cp --context -t /etc a", "mv --context -t /etc a",
+                         "install --strip-program -t a /etc/x"), cwd=self.wt)
+        self.allowed_all(("cp --context a b", f"cp --context -t {tmp}/d a",
+                          "install --strip-program=strip a b"), cwd=self.wt)
+
+    def test_eval_arguments_with_brace_expansion_denied(self):  # S2 (N6)
+        tmp = self.systmp.as_posix()
+        self.denied_all((f"eval 'cp a' {tmp}/{{a,../../evil/f}}",), cwd=self.wt)
+        self.allowed_all(("eval 'echo a'", "eval \"echo $x\""), cwd=self.wt)
+
     def test_tee_and_redirect_inside_worktree_still_allowed(self):
         self.allowed_all(("echo x | tee out.txt", "echo x | tee -a out.txt log.txt",
                           "echo x > out.txt", "echo x >> out.txt", "echo x 2>&1 | tee log.txt",

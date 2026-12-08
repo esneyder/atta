@@ -178,7 +178,10 @@ Known limits (best effort, not detected)
   - writes by other programs: `sed -i`, `rm`, `git apply`, hard links, `ln`, `dd of=`, `rsync`,
     `tar -C`, `curl -o` (the destination of `cp`, `mv` and `install` is checked like a `>` target,
     but not their source, a `*` glob or a destination built at run time; an option-like brace
-    word such as `{-t,/etc}` is denied, other braces in their sources are not inspected);
+    word such as `{-t,/etc}` is denied, other braces in their sources are not inspected; options
+    whose arity differs between GNU and BSD are read both ways);
+  - comments: only a top-level `#` is stripped; a `#` inside `${..}`, `$(..)`, backticks or
+    quotes, or in a command whose quoting does not balance, is kept (more checks, never fewer);
   - other interpreters (`python -c`, `node -e`, `perl -e`, `ruby -e`) and scripts run from files
     (`bash deploy.sh`, `pwsh -File x.ps1`, `python x.py`, `make`): their content is not read;
   - commands built at run time: `X=push; git $X ...`, brace expansion (`git pu{sh,ll}`),
@@ -782,7 +785,23 @@ def deny_rules(cfg: dict):
     return rules
 
 
+class _Fd(str):
+    """A digit-only word glued to a redirect operator (`2>`): a file descriptor, not an operand."""
+
+
+def _fd_word(tok: str) -> str:
+    if tok.startswith(_FD_MARK):
+        tok = tok.replace(_FD_MARK, "")
+        return _Fd(tok) if tok.isdigit() else tok
+    return tok.replace(_FD_MARK, "")
+
+
+_FD_MARK = "\x01"
+_FD_GLUE = re.compile(r"(?<![^\s;|&()])(\d+)(?=[<>])")
+
+
 def _tokenize(command: str, powershell: bool) -> list[str]:
+    command = _FD_GLUE.sub(lambda m: _FD_MARK + m.group(1), command.replace(_FD_MARK, ""))
     lex = shlex.shlex(command, posix=True,
                       punctuation_chars=_PUNCT_PS if powershell else _PUNCT_BASH)
     lex.whitespace = " \t\r"
@@ -791,11 +810,11 @@ def _tokenize(command: str, powershell: bool) -> list[str]:
     if powershell:
         lex.escape = "`"
     try:
-        return list(lex)
+        return [_fd_word(t) for t in lex]
     except ValueError:
         # Unbalanced quotes: ignore quoting altogether (over-splitting only adds checks).
         punct = re.escape(_PUNCT_PS if powershell else _PUNCT_BASH)
-        return [t.strip("'\"") for t in re.findall(rf"[{punct}]+|[^\s{punct}]+", command)
+        return [_fd_word(t.strip("'\"")) for t in re.findall(rf"[{punct}]+|[^\s{punct}]+", command)
                 if t.strip("'\"")]
 
 
@@ -1192,47 +1211,100 @@ def check_command(command: str, ctx: _Ctx, *, powershell: bool = False, depth: i
 
 
 def _strip_comments(command: str, powershell: bool) -> str:
-    """Drop `# ...` comments (an unquoted `#` that starts a word runs to the end of the line) so
-    a trailing comment cannot hide a destination or add words; quotes inside a comment no longer
-    desynchronise the lexer. Text only ever shrinks."""
+    """Drop `# ...` comments (an unquoted top-level `#` that starts a word runs to the end of the
+    line) so a trailing comment cannot hide a destination or add words; quotes inside a comment
+    no longer desynchronise the lexer. Fail closed: nested contexts (`${...}`, `$(...)`, backticks,
+    quotes inside them, `$'...'`) are tracked and a `#` inside any of them is never a comment; a
+    CR is not a word break; when the quoting does not balance nothing is stripped. Text only ever
+    shrinks."""
     out: list[str] = []
-    n, i, quote = len(command), 0, ""
+    n, i = len(command), 0
+    stack: list[str] = []  # "'" '"' "`" "{" "(" "$'"
     esc = "`" if powershell else "\\"
     while i < n:
         c = command[i]
-        if quote:
-            if c == esc and quote == '"' and i + 1 < n:
+        top = stack[-1] if stack else ""
+        if top == "'":
+            if c == "'":
+                stack.pop()
+            out.append(c)
+            i += 1
+            continue
+        if top == "$'":
+            if c == "\\" and i + 1 < n:
                 out.append(command[i:i + 2])
                 i += 2
                 continue
-            if c == quote:
-                quote = ""
-        elif c == esc and i + 1 < n:
+            if c == "'":
+                stack.pop()
+            out.append(c)
+            i += 1
+            continue
+        if c == esc and i + 1 < n:
             out.append(command[i:i + 2])
             i += 2
             continue
-        elif c in "'\"":
-            quote = c
-        elif c == "#" and (i == 0 or command[i - 1] in " \t\r\n;|&()"):
+        if top == '"' and c == '"':
+            stack.pop()
+        elif c == '"':
+            stack.append('"')
+        elif c == "'" and top != '"':
+            stack.append("'")
+        elif c == "$" and command.startswith("$'", i) and not powershell and top != '"':
+            stack.append("$'")
+            out.append("$'")
+            i += 2
+            continue
+        elif c == "$" and command.startswith("${", i):
+            stack.append("{")
+            out.append("${")
+            i += 2
+            continue
+        elif c == "$" and command.startswith("$(", i):
+            stack.append("(")
+            out.append("$(")
+            i += 2
+            continue
+        elif c == "`" and not powershell:
+            if top == "`":
+                stack.pop()
+            else:
+                stack.append("`")
+        elif c == "}" and top == "{":
+            stack.pop()
+        elif c == ")" and top == "(":
+            stack.pop()
+        elif c == "(" and top == "(":
+            stack.append("(")
+        elif c == "#" and not stack and (i == 0 or command[i - 1] in " \t\n;|&()"):
             j = command.find("\n", i)
             i = n if j < 0 else j
             continue
         out.append(c)
         i += 1
-    return "".join(out)
+    return command if stack else "".join(out)
 
 
 _COPIERS = {"cp", "mv", "install"}
 _COPY_VALUED_SHORT = {"cp": "tS", "mv": "tS", "install": "tSmog"}
 _COPY_VALUED_LONG = ("--target-directory", "--suffix", "--mode", "--owner", "--group",
-                     "--context")
+                     "--context", "--strip-program")
+# GNU `--context` takes no separate value and `--strip-program` does; other implementations
+# differ, so both readings are checked.
+_COPY_AMBIGUOUS_LONG = ("--context", "--strip-program")
 
 
 def _copy_destinations(name: str, args: list[str]) -> list[str]:
     """Write destinations of `cp`/`mv`/`install`: every `-t DIR` value; without it the last
-    positional (every positional for `install -d`/`--directory`) and the last word, since BSD
-    tools take any word after the first operand as an operand (`cp a -S out/`). `--` ends the
-    options."""
+    positional (every non-option word for `install -d`/`--directory`) and the last word, since
+    BSD tools take any word after the first operand as an operand (`cp a -S out/`). `--` ends the
+    options. Options whose arity differs between GNU and BSD are read both ways (union)."""
+    first = _copy_parse(name, args, True)
+    second = _copy_parse(name, args, False)
+    return first + [d for d in second if d not in first]
+
+
+def _copy_parse(name: str, args: list[str], ambiguous_takes_value: bool) -> list[str]:
     positional: list[str] = []
     targets: list[str] = []
     make_dirs = False
@@ -1249,7 +1321,7 @@ def _copy_destinations(name: str, args: list[str]) -> list[str]:
             if name == "install" and len(opt) >= 4 and "--directory".startswith(opt):
                 make_dirs = True
             if len(full) == 1:
-                if not eq:
+                if not eq and (full[0] not in _COPY_AMBIGUOUS_LONG or ambiguous_takes_value):
                     value = args[i + 1] if i + 1 < len(args) else ""
                     i += 1
                 if full[0] == "--target-directory":
@@ -1276,7 +1348,8 @@ def _copy_destinations(name: str, args: list[str]) -> list[str]:
         return targets
     last = [args[-1]] if args else []
     if make_dirs:
-        return positional + [a for a in last if a not in positional]
+        return [a for a in args if not a.startswith("-") or a == "-"] + [
+            a for a in last if a.startswith("-") and a != "-"]
     return positional[-1:] + [a for a in last if a not in positional[-1:]]
 
 
@@ -1420,6 +1493,11 @@ def _check_raw_words(words: list[tuple[str, bool]], powershell: bool, depth: int
     if tail is not None:
         return _check_raw_words(words[len(words) - len(tail):], powershell, depth + 1)
     if name in ("eval", "invoke-expression", "iex"):
+        for raw, risky in args:
+            # The shell expands an unquoted brace list before eval runs, so eval's own
+            # arguments can turn into any command.
+            if name == "eval" and risky and re.search(r"(?<!\$)\{[^{}]*(,|\.\.)[^{}]*\}", raw):
+                raise _raw_target_error(raw)
         return _check_raw_targets(" ".join(w for w, _r in args), name != "eval")
     flat = plain[1:]
     if name == "tee":
@@ -1465,7 +1543,7 @@ def _check_segment(seg: list[str], ctx: _Ctx, powershell: bool, depth: int) -> N
     while i < len(seg):
         tok = seg[i]
         if _is_punct(tok) and set(tok) & set("<>"):
-            if words and words[-1].isdigit() and tok[0] in "<>":
+            if words and isinstance(words[-1], _Fd) and tok[0] in "<>":
                 words.pop()  # the fd of `2>&1` / `1>&2`, not an operand
             target = seg[i + 1] if i + 1 < len(seg) else None
             if tok == "<<<" and target is not None:
