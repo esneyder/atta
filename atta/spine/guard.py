@@ -171,7 +171,9 @@ Guard wiring and protected config in shell commands (subagents only)
 Known limits (best effort, not detected)
   - the guard is not a sandbox: network access, installing packages and arbitrary programs are
     out of its reach;
-  - writes by other programs: `cp`, `mv`, `sed -i`, `rm`, `install`, `git apply`, hard links;
+  - writes by other programs: `sed -i`, `rm`, `git apply`, hard links, `ln`, `dd of=`, `rsync`,
+    `tar -C`, `curl -o` (the destination of `cp`, `mv` and `install` is checked like a `>` target,
+    but not their source, a `*` glob or a destination built at run time);
   - other interpreters (`python -c`, `node -e`, `perl -e`, `ruby -e`) and scripts run from files
     (`bash deploy.sh`, `pwsh -File x.ps1`, `python x.py`, `make`): their content is not read;
   - commands built at run time: `X=push; git $X ...`, brace expansion (`git pu{sh,ll}`),
@@ -1147,6 +1149,7 @@ def check_command(command: str, ctx: _Ctx, *, powershell: bool = False, depth: i
     if any(p.search(command) for p in _GIT_ENV):
         raise Deny("Atta no deja definir variables GIT_CONFIG_* / GIT_ALIAS*: podrían crear alias "
                    "o desviar un push.")
+    _check_raw_targets(command, powershell)
     for inner in _SUBST_DOLLAR.findall(command):
         check_command(inner, ctx, powershell=powershell, depth=depth + 1)
     if not powershell:
@@ -1154,6 +1157,204 @@ def check_command(command: str, ctx: _Ctx, *, powershell: bool = False, depth: i
             check_command(inner, ctx, powershell=False, depth=depth + 1)
     for seg in _segments(_tokenize(command, powershell)):
         _check_segment(seg, ctx, powershell, depth)
+
+
+_COPIERS = {"cp", "mv", "install"}
+_COPY_VALUED_SHORT = {"cp": "tS", "mv": "tS", "install": "tSmog"}
+_COPY_VALUED_LONG = ("--target-directory", "--suffix", "--mode", "--owner", "--group",
+                     "--context")
+
+
+def _copy_destinations(name: str, args: list[str]) -> list[str]:
+    """Write destinations of `cp`/`mv`/`install`: the `-t DIR` value, else the last positional
+    (every positional for `install -d`). `--` ends the options."""
+    positional: list[str] = []
+    target: str | None = None
+    make_dirs = False
+    short = _COPY_VALUED_SHORT[name]
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            positional.extend(args[i + 1:])
+            break
+        if a.startswith("--"):
+            opt, eq, value = a.partition("=")
+            full = [o for o in _COPY_VALUED_LONG if o.startswith(opt)] if len(opt) > 2 else []
+            if len(full) == 1:
+                if not eq:
+                    value = args[i + 1] if i + 1 < len(args) else ""
+                    i += 1
+                if full[0] == "--target-directory":
+                    target = value
+            i += 1
+            continue
+        if a.startswith("-") and a != "-":
+            for k, c in enumerate(a[1:], 1):
+                if name == "install" and c == "d":
+                    make_dirs = True
+                if c in short:
+                    value = a[k + 1:]
+                    if not value:
+                        value = args[i + 1] if i + 1 < len(args) else ""
+                        i += 1
+                    if c == "t":
+                        target = value
+                    break
+            i += 1
+            continue
+        positional.append(a)
+        i += 1
+    if target is not None:
+        return [target]
+    if make_dirs:
+        return positional
+    return positional[-1:]
+
+
+def _raw_words(command: str, powershell: bool):
+    """Split `command` on the raw text into segments of (word, risky, redirect) where `risky`
+    marks an unquoted `{` `}` or backtick, or an expansion `$(`, inside the word and `redirect`
+    marks the target of a `>` operator. The tokenizer treats braces and substitutions as
+    punctuation, so a literal prefix like `<tmp>/` would otherwise look like the whole target."""
+    segments: list[list[tuple[str, bool, bool]]] = [[]]
+    word, risky, pending, in_word = [], False, False, False
+    n, i = len(command), 0
+
+    def end_word():
+        nonlocal word, risky, pending, in_word
+        if in_word:
+            segments[-1].append(("".join(word), risky, pending))
+            pending = False
+        word, risky, in_word = [], False, False
+
+    def balanced(start):
+        depth, j = 0, start
+        while j < n:
+            if command[j] == "(":
+                depth += 1
+            elif command[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    return j + 1
+            j += 1
+        return n
+
+    while i < n:
+        c = command[i]
+        if c in " \t":
+            end_word()
+        elif c in ";|\n" or (c == "&" and not command[i + 1:i + 2] == ">"):
+            end_word()
+            if segments[-1]:
+                segments.append([])
+        elif c in "()":
+            end_word()
+            if segments[-1]:
+                segments.append([])
+        elif c in "<>" or (c == "&" and command[i + 1:i + 2] == ">"):
+            if not (in_word and "".join(word).isdigit()):
+                end_word()
+            word, in_word = [], False
+            j = i
+            while j < n and command[j] in "<>&|":
+                j += 1
+            op = command[i:j]
+            if ">" in op and not (op.endswith("&") and command[j:j + 1] in tuple("0123456789-")) \
+                    and command[j:j + 1] != "(":
+                pending = True
+            i = j
+            continue
+        elif c == "\\" and not powershell:
+            in_word = True
+            word.append(command[i:i + 2])
+            i += 2
+            continue
+        elif c == "'" :
+            in_word = True
+            j = command.find("'", i + 1)
+            j = n - 1 if j < 0 else j
+            word.append(command[i:j + 1])
+            i = j + 1
+            continue
+        elif c == '"':
+            in_word = True
+            j = i + 1
+            while j < n and command[j] != '"':
+                if command[j] == "\\" and not powershell:
+                    j += 1
+                elif command[j] == "`" or command.startswith("$(", j):
+                    risky = True
+                j += 1
+            word.append(command[i:j + 1])
+            i = j + 1
+            continue
+        elif command.startswith("$(", i):
+            in_word, risky = True, True
+            j = balanced(i + 1)
+            word.append(command[i:j])
+            i = j
+            continue
+        else:
+            in_word = True
+            if c in "{}`":
+                risky = True
+            word.append(c)
+        i += 1
+    end_word()
+    return segments
+
+
+def _raw_target_error(raw: str) -> Deny:
+    return Deny(f"No se puede verificar el destino «{raw}» de la escritura: llaves, comillas "
+                "invertidas y $(...) pueden apuntar fuera de la carpeta permitida; usa una "
+                "ruta literal.")
+
+
+def _check_raw_targets(command: str, powershell: bool) -> None:
+    """S2: deny `{` `}` backticks and `$(` in any write target, seen on the raw command text."""
+    for seg in _raw_words(command, powershell):
+        for text, risky, redirect in seg:
+            if redirect and risky:
+                raise _raw_target_error(text)
+        words = [(t, r) for t, r, _red in seg]
+        while words and (_ASSIGN.match(words[0][0]) or words[0][0] in _KEYWORDS
+                         or words[0][0] in ("sudo", "doas", "env", "xargs")
+                         or _cmd_name(words[0][0]) in WRAPPERS or words[0][0].startswith("-")):
+            words = words[1:]
+        if not words:
+            continue
+        name, args = _cmd_name(words[0][0]), words[1:]
+        plain = [a for a, _r in args]
+        if name == "tee":
+            targets = [a for a in plain if not a.startswith("-")]
+        elif name in _COPIERS:
+            targets = _copy_destinations(name, plain)
+        elif name in PS_WRITERS:
+            targets = _ps_writer_targets(plain)
+        else:
+            continue
+        for t in targets:
+            if t and any(r and t in a for a, r in args):
+                raise _raw_target_error(t)
+
+
+def _ps_writer_targets(args: list[str]) -> list[str]:
+    out, positional, i = [], [], 0
+    while i < len(args):
+        a = args[i]
+        low = a.lower()
+        flag, _, glued = low.partition(":")
+        if flag in _PS_PATH_FLAGS:
+            out.append(a.split(":", 1)[1] if glued else (args[i + 1] if i + 1 < len(args) else ""))
+            i += 1 if glued else 2
+            continue
+        if a.startswith("-"):
+            i += 2 if low in ("-value", "-encoding", "-inputobject", "-width") else 1
+            continue
+        positional.append(a)
+        i += 1
+    return out + positional[:1]
 
 
 def _check_segment(seg: list[str], ctx: _Ctx, powershell: bool, depth: int) -> None:
@@ -1268,6 +1469,9 @@ def _check_words(words: list[str], ctx: _Ctx, powershell: bool, depth: int) -> N
         for a in args:
             if not a.startswith("-"):
                 _check_shell_target(a, ctx)
+    elif name in _COPIERS:
+        for dest in _copy_destinations(name, args):
+            _check_shell_target(dest, ctx)
     elif name in PS_WRITERS:
         _check_ps_writer(args, ctx)
     elif name in HTTP_CLIENTS:

@@ -645,6 +645,76 @@ class OutsideShellWriteTests(GuardBase):
             with self.subTest(cmd=cmd):
                 self.assertAllowed(self.bash_reason(cmd, tool="PowerShell", cwd=self.wt))
 
+    def test_cp_mv_install_destination_checked_like_redirect(self):
+        """S1: the destination of cp/mv/install is checked like a `>` target."""
+        out = (self.systmp.parent / "fuera").as_posix()
+        tmp = self.systmp.as_posix()
+        denied = (
+            "cp a /etc/x", f"cp a {out}/x", "mv a /etc/x", "install a /etc/x",
+            "install -m 644 a /etc/x", "cp a ../x",
+            "cp -t /etc a b", "cp --target-directory=/etc a", "cp --target-directory /etc a",
+            "mv -t/etc a", "cp -rt /etc a", "cp -- a /etc/x", "cp -- -a /etc/x",
+            "sudo cp a /etc/x", "echo y && cp a /etc/x", "install -d /etc/x",
+            f"cp a {tmp}/ok {out}/x",
+        )
+        for cmd in denied:
+            with self.subTest(cmd=cmd):
+                self.assertDenied(self.bash_reason(cmd, cwd=self.wt), "carpeta temporal")
+        self.assertDenied(self.bash_reason("cp -r src .git/x", cwd=self.root), ".git")
+        self.assertDenied(self.bash_reason("cp a b .git/x", cwd=self.root), ".git")
+        self.assertDenied(self.bash_reason("cp a atta/checks.json", cwd=self.root), "protegida")
+        allowed = (
+            f"cp a {tmp}/x", f"mv a {tmp}/x", f"install -m 644 a {tmp}/x",
+            f"cp -t {tmp} a b", f"cp --target-directory={tmp} a", "cp a out.txt",
+            f"cp -r src {tmp}/dst", f"cp -- a {tmp}/x", f"cp {tmp}/a b.txt", "cp /etc/hosts out.txt",
+            f"cp {self.wt.as_posix()}/a {self.wt.as_posix()}/b", "cp a",
+        )
+        self.allowed_all(allowed, cwd=self.wt)
+        wt_dest = f".worktrees/{JID}/x"
+        self.assertAllowed(self.bash_reason(f"cp a {wt_dest}", cwd=self.root))
+
+    def test_braces_backticks_and_substitution_in_write_target_denied(self):
+        """S2: `{`, `}`, backticks and `$(` in a write target are refused on the raw text."""
+        tmp = self.systmp.as_posix()
+        denied = (
+            f"echo x > {tmp}/{{a,../evil/f}}",
+            f"echo x >> {tmp}/{{a,b}}",
+            f"echo x > {tmp}/a`echo /../evil/f`",
+            f"echo x > {tmp}/a$(echo /../evil/f)",
+            f"echo x 2> {tmp}/{{a,../e}}",
+            f"echo x &> {tmp}/{{a,../e}}",
+            f"echo x >{tmp}/{{a,../e}}",
+            f"echo x | tee {tmp}/{{a,../evil/f}}",
+            f"echo x | tee -a {tmp}/a`echo /../evil/f`",
+            f"cp a {tmp}/{{a,../evil/f}}",
+            f"cp a {tmp}/a$(echo /../evil/f)",
+            f"cp -t {tmp}/{{a,../evil}} a",
+            f"mv a {tmp}/a`echo /../evil/f`",
+            f"install a {tmp}/{{a,b}}",
+            "echo x > out/{a,b}",
+        )
+        for cmd in denied:
+            with self.subTest(cmd=cmd):
+                self.assertDenied(self.bash_reason(cmd, cwd=self.wt), "destino")
+        for cmd in (f"'x' | Out-File {tmp}/{{a,../e}}", f"Set-Content -Path {tmp}/a$(1) x",
+                    f"'x' > {tmp}/{{a,../e}}"):
+            with self.subTest(cmd=cmd):
+                self.assertDenied(self.bash_reason(cmd, tool="PowerShell", cwd=self.wt), "destino")
+
+    def test_braces_outside_write_targets_keep_outcome(self):
+        tmp = self.systmp.as_posix()
+        self.allowed_all(("echo {a,b}", "{ echo a; } > out.txt", f"{{ echo a; }} > {tmp}/o.txt",
+                          f"echo {{a,b}} > {tmp}/o.txt", "echo `echo a` > out.txt",
+                          "echo $(echo a) > out.txt", f"cp {{a,b}} {tmp}/",
+                          f"echo '{{a}}' > {tmp}/o.txt"), cwd=self.wt)
+        self.denied_all(("{ echo a; } > /etc/x", "echo {a,b} > /etc/x"), cwd=self.wt)
+
+    def test_tee_and_redirect_inside_worktree_still_allowed(self):
+        self.allowed_all(("echo x | tee out.txt", "echo x | tee -a out.txt log.txt",
+                          "echo x > out.txt", "echo x >> out.txt", "echo x 2>&1 | tee log.txt",
+                          "echo x > /dev/null"), cwd=self.wt)
+        self.denied_all(("echo x | tee .claude/x", "echo x > .git/x"), cwd=self.root)
+
     def test_reason_is_spanish_and_signed(self):
         _code, spec = self.run_hook(
             self.shell_hook(f"echo x >> {(self.tmp / '.bashrc').as_posix()}"))
