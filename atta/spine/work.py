@@ -681,9 +681,9 @@ class Conductor:
         names = ", ".join(a for a, _, _ in key)
         self.log(jid, f"spawn {names}", f"modelo {', '.join(m for _, m, _ in key)}")
         if kind == "spawn":
-            results = [runner.run_agent(self.root, *key[0], limit)]
+            results = [runner.run_agent(self.root, *key[0], limit, job_id=jid)]
         else:
-            results = runner.run_group(self.root, list(key), limit)
+            results = runner.run_group(self.root, list(key), limit, job_id=jid)
         for r in results:
             line = r.status + (f" ({r.reason})" if r.reason else "")
             if r.status == "ok" and r.reply.strip():
@@ -697,7 +697,8 @@ class Conductor:
             denial = (r.detail if r.status == "guard-deny" else r.guard) or None
             if r.status == "model-failed" and r.permission_denials:
                 try:
-                    denial = runner._guard_denial(self.root, r.agent, r.permission_denials)
+                    denial = runner._guard_denial(self.root, r.agent, r.permission_denials,
+                                                   job_id=jid)
                 except Exception as exc:  # noqa: BLE001
                     return f"No se pudo consultar el guard sobre {r.agent}: {exc}"
             if denial:

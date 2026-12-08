@@ -1841,6 +1841,65 @@ class FeedbackCommandTests(GuardBase):
                 self.assertAllowed(self.bash_reason(command))
 
 
+class JobBoundAgentTests(GuardBase):
+    """C5: an agent launched for one job (ATTA_JOB_ID in its environment) writes only that
+    job's worktree and artifacts; without the variable the guard behaves as before."""
+
+    OTHER = "9-otro-job"
+
+    def setUp(self):
+        super().setUp()
+        self.make_job(self.OTHER, "build")
+        self.other_wt = self.root / ".worktrees" / self.OTHER
+        self.other_wt.mkdir()
+        self.env = {guard.JOB_ENV: JID}
+
+    def write_as(self, path, env):
+        h = self.hook("Write", file_path=str(path))
+        return guard.evaluate(h, root=self.root, environ=env)
+
+    def bash_as(self, command, env, cwd=None):
+        return guard.evaluate(self.shell_hook(command, cwd=cwd or self.wt), root=self.root,
+                              environ=env)
+
+    def test_write_tool_into_another_jobs_worktree_is_denied(self):
+        reason = self.write_as(self.other_wt / "a.py", self.env)
+        self.assertDenied(reason, JID, self.OTHER)
+
+    def test_write_tool_into_its_own_worktree_is_allowed(self):
+        self.assertAllowed(self.write_as(self.wt / "a.py", self.env))
+
+    def test_artifacts_of_another_job_are_denied_and_its_own_allowed(self):
+        jobs = self.root / "atta" / "jobs"
+        self.assertDenied(self.write_as(jobs / self.OTHER / "intake.md", self.env),
+                          JID, self.OTHER)
+        self.assertAllowed(self.write_as(jobs / JID / "intake.md", self.env))
+
+    def test_shell_write_into_another_jobs_worktree_is_denied(self):
+        reason = self.bash_as(f"echo x > {self.other_wt / 'a.py'}", self.env)
+        self.assertDenied(reason, JID, self.OTHER)
+        reason = self.bash_as(f"cp a.py {self.other_wt / 'b.py'}", self.env)
+        self.assertDenied(reason, JID, self.OTHER)
+
+    def test_shell_write_into_its_own_worktree_is_allowed(self):
+        self.assertAllowed(self.bash_as("echo x > a.py", self.env))
+        self.assertAllowed(self.bash_as(f"tee {self.wt / 'b.py'}", self.env))
+
+    def test_without_the_variable_any_active_job_stays_writable(self):  # PRESERVE
+        self.assertAllowed(self.write_as(self.other_wt / "a.py", {}))
+        self.assertAllowed(self.bash_as(f"echo x > {self.other_wt / 'a.py'}", {}))
+        self.assertAllowed(self.write_as(self.wt / "a.py", {guard.JOB_ENV: "  "}))
+
+    def test_an_invalid_job_id_in_the_variable_denies_every_job_write(self):
+        env = {guard.JOB_ENV: "../evil"}
+        self.assertDenied(self.write_as(self.wt / "a.py", env), guard.JOB_ENV)
+        self.assertDenied(self.bash_as("echo x > a.py", env), guard.JOB_ENV)
+
+    def test_temp_and_main_checkout_rules_are_unchanged(self):  # PRESERVE
+        self.assertAllowed(self.write_as(self.systmp / "x", self.env))
+        self.assertDenied(self.write_as(self.root / "README.md", self.env))
+
+
 class HeadlessAgentTests(GuardBase):
     """A3 T2: `claude -p --agent atta-<rol>` sends `agent_type` and no `agent_id` (spike L4);
     an Atta colony agent is a subagent, with the same answers an in-session subagent gets."""

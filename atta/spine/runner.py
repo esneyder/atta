@@ -194,8 +194,10 @@ def _model_failure(data: dict, stderr: str) -> str | None:
     return None
 
 
-def _guard_denial(root, agent: str, denials) -> str | None:
-    """The guard's message when it denies any denied entry (re-evaluated as the hook saw it)."""
+def _guard_denial(root, agent: str, denials, job_id=None) -> str | None:
+    """The guard's message when it denies any denied entry (re-evaluated as the hook saw it,
+    with the agent's ATTA_JOB_ID when it was bound to a job: C5)."""
+    kw = {"environ": dict(os.environ, **{guard.JOB_ENV: job_id})} if job_id else {}
     for entry in denials:
         if not isinstance(entry, dict):
             continue
@@ -204,13 +206,14 @@ def _guard_denial(root, agent: str, denials) -> str | None:
                 "permission_mode": "acceptEdits"}
         # No explicit root: the guard resolves it from cwd exactly as the live hook does
         # (a job worktree climbs to the main checkout's config; $ATTA_PROJECT is honoured).
-        got = guard.decide(hook)
+        got = guard.decide(hook, **kw)
         if got:
             return got[1]
     return None
 
 
-def classify(agent: str, returncode: int, stdout: str, stderr: str, root=None) -> Result:
+def classify(agent: str, returncode: int, stdout: str, stderr: str, root=None,
+             job_id=None) -> Result:
     """Result of a finished run (see module docstring for the rules)."""
     root = Path(root) if root is not None else Path.cwd()
     try:
@@ -234,7 +237,7 @@ def classify(agent: str, returncode: int, stdout: str, stderr: str, root=None) -
             return Result(agent, "model-failed", reason=reason, detail=reply or stderr.strip(),
                           **common)
     try:
-        denied = _guard_denial(root, agent, denials)
+        denied = _guard_denial(root, agent, denials, job_id)
     except Exception as exc:  # never `ok` when the guard could not be asked
         return Result(agent, "error", detail=f"No se pudo consultar el guard sobre una "
                       f"denegación ({type(exc).__name__}: {exc}).", **common)
@@ -247,12 +250,17 @@ def classify(agent: str, returncode: int, stdout: str, stderr: str, root=None) -
     return Result(agent, "ok", **common)
 
 
-def run_agent(root, agent: str, model: str, prompt: str, timeout_s: float) -> Result:
+def run_agent(root, agent: str, model: str, prompt: str, timeout_s: float,
+              job_id=None) -> Result:
     argv = build_argv(agent, model, prompt, bash=declares_bash(root, agent))
     popen_kw = own_group_kwargs()
     # U9: only the conductor launches agents; its pid lets their `atta next`/`save-artifact` calls
     # pass the single-conductor refusal (work.CONDUCTOR_ENV).
     env = dict(os.environ, ATTA_CONDUCTOR=str(os.getpid()))
+    # C5: the guard lets an agent bound to a job write only that job's worktree and artifacts.
+    env.pop(guard.JOB_ENV, None)
+    if job_id:
+        env[guard.JOB_ENV] = str(job_id)
     try:
         proc = subprocess.Popen(argv, cwd=str(Path(root)), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -270,15 +278,16 @@ def run_agent(root, agent: str, model: str, prompt: str, timeout_s: float) -> Re
         except (subprocess.TimeoutExpired, OSError):
             pass
         return Result(agent, "timeout", detail=f"{agent} no terminó en {timeout_s:g} s.")
-    return classify(agent, proc.returncode, stdout or "", stderr or "", root)
+    return classify(agent, proc.returncode, stdout or "", stderr or "", root, job_id)
 
 
-def run_group(root, agents, timeout_s: float) -> list[Result]:
+def run_group(root, agents, timeout_s: float, job_id=None) -> list[Result]:
     """Run every `(agent, model, prompt)` in parallel; wait for all; results in the same order."""
     spawns = [Spawn(*a) for a in agents]
     if not spawns:
         return []
     with ThreadPoolExecutor(max_workers=len(spawns)) as pool:
-        futures = [pool.submit(run_agent, root, s.agent, s.model, s.prompt, timeout_s)
+        futures = [pool.submit(run_agent, root, s.agent, s.model, s.prompt, timeout_s,
+                               job_id=job_id)
                    for s in spawns]
         return [f.result() for f in futures]

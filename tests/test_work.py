@@ -1054,7 +1054,7 @@ class ScriptedTests(WorkBase):
                 items = by_job[rest[1]]
                 return items.pop(0) if len(items) > 1 else items[0]
 
-        def fake_agent(root, agent, model, prompt, timeout_s):
+        def fake_agent(root, agent, model, prompt, timeout_s, job_id=None):
             with lock:
                 state["now"] += 1
                 state["max"] = max(state["max"], state["now"])

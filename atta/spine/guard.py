@@ -27,6 +27,10 @@ File writes (Write, Edit, MultiEdit, NotebookEdit)
     `intake.md`, `spec.md`, `spec-review.md`, `decision.md`, `feedback-<x>.md`,
     `round-<N>/build.md`, `round-<N>/review-<x>.md`, `round-<N>/refute.md`,
     `round-<N>/refute-retry.md`;
+  - C5: an agent the conductor launched for one job carries `ATTA_JOB_ID=<id>` in its
+    environment (inherited by this hook); it may write only that job's worktree and artifacts.
+    An invalid value denies every job write; without the variable (interactive `/atta run`)
+    any active job is writable as before;
   - outside the project, inside the system temp folder (`tempfile.gettempdir()` plus `$TEMP`,
     `$TMP`, `$TMPDIR` when absolute; a folder that is a drive root, the user's home or an
     ancestor of it never counts), e.g. the orchestrator's scratchpad. Project rules win when the
@@ -634,6 +638,29 @@ def _job_from_part(part: str) -> str:
         raise Deny(f"«{part}» no es un id de job válido.") from None
 
 
+JOB_ENV = "ATTA_JOB_ID"  # C5: set by the conductor for the agents of one job
+
+
+def _bound_job(environ) -> str | None:
+    """The job the agent was launched for (C5), or None when it is not bound to one."""
+    env = os.environ if environ is None else environ
+    raw = env.get(JOB_ENV)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return sanitize_id(raw.strip())
+    except InvalidId:
+        raise Deny(f"{JOB_ENV}=«{raw}» no es un id de job válido; Atta bloquea las escrituras "
+                   "en los jobs por seguridad.") from None
+
+
+def _check_bound(jid: str, environ) -> None:
+    """Deny writing for job `jid` when the agent is bound to another job (C5)."""
+    bound = _bound_job(environ)
+    if bound is not None and _key(bound) != _key(jid):
+        raise Deny(f"Este agente trabaja en el job {bound}; no puede escribir en el job {jid}.")
+
+
 def _active_job(root: Path, jid: str) -> dict:
     try:
         job = store.JobStore(project.jobs_dir(root)).load(jid)
@@ -686,11 +713,12 @@ def check_write(raw, root: Path, base: Path, cfg: dict, environ=None) -> None:
                    "del proyecto y de la carpeta temporal del sistema.")
     keys = [_key(p) for p in rel]
     if len(rel) >= 3 and keys[0] == _key(WORKTREES_DIR):
-        _check_worktree_rel(rel, root, cfg)
+        _check_worktree_rel(rel, root, cfg, environ)
         return
     jobs_rel = [_key(p) for p in project.PROJECT_SUBDIR.parts] + [_key("jobs")]
     if len(rel) >= len(jobs_rel) + 2 and keys[:len(jobs_rel)] == jobs_rel:
         jid = _job_from_part(rel[len(jobs_rel)])
+        _check_bound(jid, environ)
         _active_job(root, jid)
         inner_s = "/".join(rel[len(jobs_rel) + 1:])
         if _ARTIFACT.fullmatch(inner_s.lower() if CASE_INSENSITIVE else inner_s):
@@ -701,9 +729,11 @@ def check_write(raw, root: Path, base: Path, cfg: dict, environ=None) -> None:
                f"(.worktrees/<id>/) o sus artefactos; «{'/'.join(rel) or raw}» queda fuera.")
 
 
-def _check_worktree_rel(rel, root: Path, cfg: dict) -> None:
-    """`rel` = (.worktrees, <id>, ...): deny unless it is a writable path of an active job."""
+def _check_worktree_rel(rel, root: Path, cfg: dict, environ=None) -> None:
+    """`rel` = (.worktrees, <id>, ...): deny unless it is a writable path of an active job
+    (and, for an agent bound to a job through ATTA_JOB_ID, of that job only: C5)."""
     jid = _job_from_part(rel[1])
+    _check_bound(jid, environ)
     _active_job(root, jid)
     if not (root / WORKTREES_DIR / jid).is_dir():
         raise Deny(f"El worktree del job {jid} no existe.")
@@ -1845,7 +1875,7 @@ def _check_shell_target(raw: str, ctx: _Ctx) -> None:
         raise Deny(f"Atta solo deja escribir desde la terminal dentro del worktree de un job "
                    f"activo (.worktrees/<id>/) o en la carpeta temporal del sistema; «{raw}» "
                    "queda en el proyecto.")
-    _check_worktree_rel(rel, ctx.root, ctx.cfg)
+    _check_worktree_rel(rel, ctx.root, ctx.cfg, ctx.environ)
 
 
 def _check_deny_rules(name: str, args: list[str], ctx: _Ctx) -> None:
