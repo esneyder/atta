@@ -180,8 +180,11 @@ Known limits (best effort, not detected)
     but not their source, a `*` glob or a destination built at run time; an option-like brace
     word such as `{-t,/etc}` is denied, other braces in their sources are not inspected; options
     whose arity differs between GNU and BSD are read both ways);
-  - comments: only a top-level `#` is stripped; a `#` inside `${..}`, `$(..)`, backticks or
-    quotes, or in a command whose quoting does not balance, is kept (more checks, never fewer);
+  - comments are not stripped (the shell and the scanner disagree in too many contexts): for
+    `cp`/`mv`/`install` the word before a `#` word and the last word are extra destination
+    candidates, so `cp a b # see /etc/x` or `# {note}` are denied; an apostrophe inside a comment
+    desynchronises the quoting (`echo a # it's` + newline + `echo x > /etc/x`), as does
+    ANSI-C `$'a\\' # '`; a command containing the control character `\x01` is denied;
   - other interpreters (`python -c`, `node -e`, `perl -e`, `ruby -e`) and scripts run from files
     (`bash deploy.sh`, `pwsh -File x.ps1`, `python x.py`, `make`): their content is not read;
   - commands built at run time: `X=push; git $X ...`, brace expansion (`git pu{sh,ll}`),
@@ -801,7 +804,7 @@ _FD_GLUE = re.compile(r"(?<![^\s;|&()])(\d+)(?=[<>])")
 
 
 def _tokenize(command: str, powershell: bool) -> list[str]:
-    command = _FD_GLUE.sub(lambda m: _FD_MARK + m.group(1), command.replace(_FD_MARK, ""))
+    command = _FD_GLUE.sub(lambda m: _FD_MARK + m.group(1), command)
     lex = shlex.shlex(command, posix=True,
                       punctuation_chars=_PUNCT_PS if powershell else _PUNCT_BASH)
     lex.whitespace = " \t\r"
@@ -1194,9 +1197,11 @@ def check_command(command: str, ctx: _Ctx, *, powershell: bool = False, depth: i
     """Raise Deny when any part of `command` is refused."""
     if depth > MAX_DEPTH:
         raise Deny("Comando demasiado anidado para verificarlo; Atta bloquea por seguridad.")
+    if _FD_MARK in command:
+        raise Deny("El comando contiene el carácter de control \\x01, que Atta usa para marcar "
+                   "descriptores de archivo; bloquea por seguridad.")
     command = _strip_heredocs(command, ctx, powershell, depth)
     command = (_CONTINUATION_PS if powershell else _CONTINUATION_BASH).sub("", command)
-    command = _strip_comments(command, powershell)
     if any(p.search(command) for p in _GIT_ENV):
         raise Deny("Atta no deja definir variables GIT_CONFIG_* / GIT_ALIAS*: podrían crear alias "
                    "o desviar un push.")
@@ -1208,81 +1213,6 @@ def check_command(command: str, ctx: _Ctx, *, powershell: bool = False, depth: i
             check_command(inner, ctx, powershell=False, depth=depth + 1)
     for seg in _segments(_tokenize(command, powershell)):
         _check_segment(seg, ctx, powershell, depth)
-
-
-def _strip_comments(command: str, powershell: bool) -> str:
-    """Drop `# ...` comments (an unquoted top-level `#` that starts a word runs to the end of the
-    line) so a trailing comment cannot hide a destination or add words; quotes inside a comment
-    no longer desynchronise the lexer. Fail closed: nested contexts (`${...}`, `$(...)`, backticks,
-    quotes inside them, `$'...'`) are tracked and a `#` inside any of them is never a comment; a
-    CR is not a word break; when the quoting does not balance nothing is stripped. Text only ever
-    shrinks."""
-    out: list[str] = []
-    n, i = len(command), 0
-    stack: list[str] = []  # "'" '"' "`" "{" "(" "$'"
-    esc = "`" if powershell else "\\"
-    while i < n:
-        c = command[i]
-        top = stack[-1] if stack else ""
-        if top == "'":
-            if c == "'":
-                stack.pop()
-            out.append(c)
-            i += 1
-            continue
-        if top == "$'":
-            if c == "\\" and i + 1 < n:
-                out.append(command[i:i + 2])
-                i += 2
-                continue
-            if c == "'":
-                stack.pop()
-            out.append(c)
-            i += 1
-            continue
-        if c == esc and i + 1 < n:
-            out.append(command[i:i + 2])
-            i += 2
-            continue
-        if top == '"' and c == '"':
-            stack.pop()
-        elif c == '"':
-            stack.append('"')
-        elif c == "'" and top != '"':
-            stack.append("'")
-        elif c == "$" and command.startswith("$'", i) and not powershell and top != '"':
-            stack.append("$'")
-            out.append("$'")
-            i += 2
-            continue
-        elif c == "$" and command.startswith("${", i):
-            stack.append("{")
-            out.append("${")
-            i += 2
-            continue
-        elif c == "$" and command.startswith("$(", i):
-            stack.append("(")
-            out.append("$(")
-            i += 2
-            continue
-        elif c == "`" and not powershell:
-            if top == "`":
-                stack.pop()
-            else:
-                stack.append("`")
-        elif c == "}" and top == "{":
-            stack.pop()
-        elif c == ")" and top == "(":
-            stack.pop()
-        elif c == "(" and top == "(":
-            stack.append("(")
-        elif c == "#" and not stack and (i == 0 or command[i - 1] in " \t\n;|&()"):
-            j = command.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        out.append(c)
-        i += 1
-    return command if stack else "".join(out)
 
 
 _COPIERS = {"cp", "mv", "install"}
@@ -1344,9 +1274,14 @@ def _copy_parse(name: str, args: list[str], ambiguous_takes_value: bool) -> list
             continue
         positional.append(a)
         i += 1
-    if targets:
-        return targets
+    # No comment stripping (the shell and this parser disagree in too many contexts): a word
+    # before a `#` word and the last word are extra candidates, never removed text.
     last = [args[-1]] if args else []
+    hash_at = next((k for k, a in enumerate(args) if a.startswith("#")), -1)
+    if hash_at > 0:
+        last.append(args[hash_at - 1])
+    if targets:
+        return targets + [a for a in last if a not in targets]
     if make_dirs:
         return [a for a in args if not a.startswith("-") or a == "-"] + [
             a for a in last if a.startswith("-") and a != "-"]
