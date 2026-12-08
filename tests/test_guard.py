@@ -673,6 +673,33 @@ class OutsideShellWriteTests(GuardBase):
         wt_dest = f".worktrees/{JID}/x"
         self.assertAllowed(self.bash_reason(f"cp a {wt_dest}", cwd=self.root))
 
+    def test_copier_destination_survives_redirects_comments_and_late_options(self):  # S1
+        out = (self.systmp.parent / "fuera").as_posix()
+        tmp = self.systmp.as_posix()
+        self.denied_all((
+            "cp a /etc/x 2>&1", "cp a /etc/x 2>/dev/null", "cp a /etc/x 2> err.log",
+            "cp a /etc/x 1>&2", "cp a /etc/x >/dev/null 2>&1", "mv a /etc/x 2>/dev/null",
+            "install a /etc/x 2>&1", "cp a /etc/x # nota", f"cp a /etc/x # {tmp}/ok",
+            f"cp a -S {out}/", f"mv a -S {out}/", f"install a -m {out}/",
+            f"install a -o {out}/", f"cp a --suffix {out}/", f"cp {{-t,/etc}} a {tmp}/",
+            f"install --directory /etc/x {tmp}/y"), cwd=self.wt)
+        (self.wt / "sub").mkdir()
+        self.allowed_all(("cp sub/a .", "cp sub/a ./", "mv sub/a .", "cp -v a b 2>&1",
+                          "cp a b > /dev/null", "cp a b # nota", "cp a b # {note}"), cwd=self.wt)
+        self.allowed_all(("cp a ..",), cwd=self.wt / "sub")
+        self.allowed_all((f"cp a .worktrees/{JID}/",), cwd=self.root)
+
+    def test_copier_brace_target_denied_behind_redirects_and_wrappers(self):  # S2
+        ev = f"{self.systmp.as_posix()}/{{a,../../evil/f}}"
+        for cmd in (f"cp a {ev} 2>&1", f"cp a {ev} 2>/dev/null", f"cp a {ev} > log.txt",
+                    f"cp a {ev} </dev/null", f"mv a {ev} >&2", f"install a {ev} 2>&1",
+                    f"sudo -u root cp a {ev}", f"timeout 5 cp a {ev}", f"nice -n 5 cp a {ev}",
+                    f"env -u X cp a {ev}", f"xargs -I % cp % {ev}",
+                    f"find . -exec cp x {ev} \\;", f"eval cp a {ev}", f'c"p" a {ev}',
+                    f"echo x | sudo -u root tee {ev}", f"cp a {ev} # x"):
+            with self.subTest(cmd=cmd):
+                self.assertDenied(self.bash_reason(cmd, cwd=self.wt))
+
     def test_braces_backticks_and_substitution_in_write_target_denied(self):
         """S2: `{`, `}`, backticks and `$(` in a write target are refused on the raw text."""
         tmp = self.systmp.as_posix()
@@ -1865,6 +1892,23 @@ class JobBoundAgentTests(GuardBase):
     def test_write_tool_into_another_jobs_worktree_is_denied(self):
         reason = self.write_as(self.other_wt / "a.py", self.env)
         self.assertDenied(reason, JID, self.OTHER)
+
+    def test_symlink_case_and_cd_into_another_job_are_denied(self):
+        if not hasattr(os, "symlink"):
+            self.skipTest("os.symlink unavailable")
+        try:
+            os.symlink(self.other_wt, self.wt / "link")
+        except (OSError, NotImplementedError):
+            self.skipTest("cannot create symlinks")
+        self.assertDenied(self.write_as(self.wt / "link" / "a.py", self.env), self.OTHER)
+        self.assertDenied(self.bash_as("echo x > link/a.py", self.env), self.OTHER)
+        up = self.root / ".worktrees" / self.OTHER.upper() / "a.py"
+        self.assertDenied(self.write_as(up, self.env), self.OTHER)
+        self.assertDenied(self.bash_as(f"cd ../{self.OTHER} && echo x > a.py", self.env),
+                          self.OTHER)
+        for tool, key in (("Edit", "file_path"), ("NotebookEdit", "notebook_path")):
+            h = self.hook(tool, **{key: str(self.other_wt / "a.py")})
+            self.assertDenied(guard.evaluate(h, root=self.root, environ=self.env), self.OTHER)
 
     def test_write_tool_into_its_own_worktree_is_allowed(self):
         self.assertAllowed(self.write_as(self.wt / "a.py", self.env))
