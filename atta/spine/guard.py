@@ -180,9 +180,10 @@ Known limits (best effort, not detected)
     but not their source, a `*` glob or a destination built at run time; an option-like brace
     word such as `{-t,/etc}` is denied, other braces in their sources are not inspected; options
     whose arity differs between GNU and BSD are read both ways);
-  - comments are not stripped (the shell and the scanner disagree in too many contexts): for
-    `cp`/`mv`/`install` the word before a `#` word and the last word are extra destination
-    candidates, so `cp a b # see /etc/x` or `# {note}` are denied; an apostrophe inside a comment
+  - comments are not stripped (the shell and the scanner disagree in too many contexts): when
+    any word of a `cp`/`mv`/`install` line starts with `#` (quoted or not) every operand is a
+    candidate destination, so comments naming outside paths (`cp a b # see /etc/x`, `# {note}`)
+    are denied by design; an apostrophe inside a comment
     desynchronises the quoting (`echo a # it's` + newline + `echo x > /etc/x`), as does
     ANSI-C `$'a\\' # '`; a command containing the control character `\x01` is denied;
   - other interpreters (`python -c`, `node -e`, `perl -e`, `ruby -e`) and scripts run from files
@@ -1274,14 +1275,15 @@ def _copy_parse(name: str, args: list[str], ambiguous_takes_value: bool) -> list
             continue
         positional.append(a)
         i += 1
-    # No comment stripping (the shell and this parser disagree in too many contexts): a word
-    # before a `#` word and the last word are extra candidates, never removed text.
+    # No comment stripping (the shell and this parser disagree in too many contexts). Words are
+    # seen unquoted, so a quoted `#x` looks like a comment start: whenever any word starts with
+    # `#`, every operand is a candidate destination (a comment is data, never removed text).
     last = [args[-1]] if args else []
-    hash_at = next((k for k, a in enumerate(args) if a.startswith("#")), -1)
-    if hash_at > 0:
-        last.append(args[hash_at - 1])
+    if any(a.startswith("#") for a in args):
+        last = positional + last
     if targets:
-        return targets + [a for a in last if a not in targets]
+        # `{}` is the literal find/xargs placeholder (a source, not brace expansion).
+        return targets + [a for a in last if a not in targets and a != "{}"]
     if make_dirs:
         return [a for a in args if not a.startswith("-") or a == "-"] + [
             a for a in last if a.startswith("-") and a != "-"]
@@ -1450,7 +1452,7 @@ def _check_raw_words(words: list[tuple[str, bool]], powershell: bool, depth: int
     else:
         return
     for t in targets:
-        if t and any(r and t in a for (_raw, r), a in zip(args, flat)):
+        if t and t != "{}" and any(r and t in a for (_raw, r), a in zip(args, flat)):
             raise _raw_target_error(t)
 
 

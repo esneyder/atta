@@ -795,6 +795,23 @@ class OutsideShellWriteTests(GuardBase):
         self.denied_all((f"cd /etc && cp {tmp}/a \x012> {tmp}/l",
                          f"cd /etc && cp {tmp}/a 2\x01> {tmp}/l"), cwd=self.wt)
 
+    def test_quoted_hash_word_does_not_hide_the_destination(self):  # S1 (H1)
+        tmp = self.systmp.as_posix()
+        self.denied_all(("cp a '#x' /etc/ # c", "cp a \\#x /etc/ # c", 'cp a "#" /etc/x/ # c',
+                         "mv a '#' /etc/ # x", "install a '#x' /etc/ # c",
+                         "sudo cp a '#x' /etc/ # c", "cp a '#x' /etc/ 2>&1 # c",
+                         f"cp a '#x' -t {tmp} /etc/ # c", "cp '#x' /etc/ # c",
+                         "cp a -S '#x' /etc/ # c"), cwd=self.wt)
+        self.allowed_all(("cp a '#x' dst/ # c", "cp a b # nota"), cwd=self.wt)
+
+    def test_find_and_xargs_placeholder_with_target_option_allowed(self):  # S1 (F1)
+        self.allowed_all(("find . -name '*.py' -exec cp -t dst {} +",
+                          "find . -exec mv -t dst {} +", "xargs -I{} cp -t dst {}",
+                          "find . -type f -exec install -m 644 -t dst {} +"),
+                         cwd=self.wt)
+        self.denied_all(("find . -exec cp -t /etc {} +", "xargs -I{} cp -t /etc {}"),
+                        cwd=self.wt)
+
     def test_tee_and_redirect_inside_worktree_still_allowed(self):
         self.allowed_all(("echo x | tee out.txt", "echo x | tee -a out.txt log.txt",
                           "echo x > out.txt", "echo x >> out.txt", "echo x 2>&1 | tee log.txt",
