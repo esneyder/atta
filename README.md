@@ -247,13 +247,14 @@ La referencia de cada comando, opción y regla está en la [guía completa](docs
 Hechas y validadas en el repo de prueba `esneyder/atta-sandbox`: **F1-F4.x** (espina, colonia,
 calidad, ruteo de modelos), el conductor `atta work`, memoria entre jobs (M2), la máquina con
 `atta watch` y el hormiguero unificado, avisos cuando un job espera a una persona y el modo equipo
-(U21, probado en vivo con dos cuentas).
+(U21, probado en vivo con dos cuentas). Con tests, sin correr aún en vivo: los huecos del guard
+con `cp`/`mv`/`install` y cada agente atado a su job (U20, C5), `atta init` seguro (U22, U23) y un
+reintento por artefacto mal formado (U24).
 
 | Pendiente | |
 |---|---|
 | **F5** Pi como segundo runtime · **F6** benchmark · **F7** conductor sin LLM | [`docs/PLAN.md`](docs/PLAN.md) |
-| **U22** que `atta init` no levante una segunda fábrica sobre un repo compartido · **U23** `init` fuera de git · **U24** reintento por artefacto mal formado | backlog de uso |
-| **U3** hormiguero en la nube · **U20** huecos del guard con `cp`/`mv` | backlog de uso |
+| **U3** hormiguero en la nube | backlog de uso |
 | Sin correr aún: el servicio en Linux y Windows reales, el conductor en Windows y con errores reales de cuota o red | |
 
 ---
