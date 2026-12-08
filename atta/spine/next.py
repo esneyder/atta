@@ -235,6 +235,8 @@ _HEADING = re.compile(r"^##[ \t]+(.+?)[ \t]*$")
 _ACCEPT_MARK = re.compile(r"^(?:[-*][ \t]+)?([✓✗])")
 _OPEN_LINE = re.compile(r"^[ \t]*<<<ATTA-ARTIFACT[ \t]*$", re.M)
 _CLOSE_LINE = re.compile(r"^[ \t]*(?:</)?ATTA-ARTIFACT>>>[ \t]*$", re.M)
+_EMPTY_REOPEN = re.compile(r"\s*^[ \t]*<<<ATTA-ARTIFACT[ \t]*$"
+                           r"(?:\s*^[ \t]*(?:</)?ATTA-ARTIFACT>>>[ \t]*$)?\s*\Z", re.M)
 _FENCE = re.compile(r"[ \t]*(?:```|~~~)")
 OPEN_MARK, CLOSE_MARK = "<<<ATTA-ARTIFACT", "ATTA-ARTIFACT>>>"
 
@@ -1449,6 +1451,14 @@ def extract_artifact(reply: str) -> str:
     opens = list(_OPEN_LINE.finditer(text))
     closes = list(_CLOSE_LINE.finditer(text))
     lines: list[str] = []
+    if closes:
+        # U24: after the first close, an opening line (optionally with its own close) and only
+        # whitespace after it is noise: the block before it stands. Real content stays refused.
+        tail = _EMPTY_REOPEN.match(text, closes[0].end())
+        if tail and len(closes) <= 2:
+            text = text[:closes[0].end()] + "\n"
+            opens = list(_OPEN_LINE.finditer(text))
+            closes = list(_CLOSE_LINE.finditer(text))
     if opens and len(closes) == 1 and closes[0].start() > opens[-1].end():
         lines = _trim(text[opens[-1].end():closes[0].start()].split("\n"))
         fences = [k for k, line in enumerate(lines) if _FENCE.match(line)]
