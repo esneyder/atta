@@ -176,15 +176,17 @@ Known limits (best effort, not detected)
   - the guard is not a sandbox: network access, installing packages and arbitrary programs are
     out of its reach;
   - writes by other programs: `sed -i`, `rm`, `git apply`, hard links, `ln`, `dd of=`, `rsync`,
-    `tar -C`, `curl -o` (the destination of `cp`, `mv` and `install` is checked like a `>` target,
-    but not their source, a `*` glob or a destination built at run time; an option-like brace
-    word such as `{-t,/etc}` is denied, other braces in their sources are not inspected; options
-    whose arity differs between GNU and BSD are read both ways);
+    `tar -C`, `curl -o` (every word of a `cp`, `mv` or `install` command that does not start with
+    `-` is checked like a `>` target, operands and option values alike, so a source outside the
+    project and the system temp folder, or in the main checkout when the session stands at the
+    root, is denied by design; a `*` glob or a destination built at run time is not seen; an
+    option-like brace word such as `{-t,/etc}` is denied; a literal `{}` as the last word without
+    `-t` (`find -exec cp a {} \\;`) is denied; an xargs replacement string other than `{}` is
+    not recognised);
   - comments are not stripped (the shell and the scanner disagree in too many contexts): when
     any word of a `cp`/`mv`/`install` line starts with `#` (quoted or not) every operand is a
     candidate destination, so comments naming outside paths (`cp a b # see /etc/x`, `# {note}`)
-    are denied by design; an apostrophe inside a comment
-    desynchronises the quoting (`echo a # it's` + newline + `echo x > /etc/x`), as does
+    are denied by design; an apostrophe inside a comment desynchronises the quoting (`echo a # it's` + newline + `echo x > /etc/x`), as does
     ANSI-C `$'a\\' # '`; a command containing the control character `\x01` is denied;
   - other interpreters (`python -c`, `node -e`, `perl -e`, `ruby -e`) and scripts run from files
     (`bash deploy.sh`, `pwsh -File x.ps1`, `python x.py`, `make`): their content is not read;
@@ -1218,76 +1220,63 @@ def check_command(command: str, ctx: _Ctx, *, powershell: bool = False, depth: i
 
 _COPIERS = {"cp", "mv", "install"}
 _COPY_VALUED_SHORT = {"cp": "tS", "mv": "tS", "install": "tSmog"}
-_COPY_VALUED_LONG = ("--target-directory", "--suffix", "--mode", "--owner", "--group",
-                     "--context", "--strip-program")
-# GNU `--context` takes no separate value and `--strip-program` does; other implementations
-# differ, so both readings are checked.
-_COPY_AMBIGUOUS_LONG = ("--context", "--strip-program")
+_COPY_PLACEHOLDER_ERROR = ("No se puede verificar el destino «{}» de cp/mv/install: lo fijará "
+                           "find/xargs al ejecutar; usa -t DIR o una ruta literal.")
 
 
-def _copy_destinations(name: str, args: list[str]) -> list[str]:
-    """Write destinations of `cp`/`mv`/`install`: every `-t DIR` value; without it the last
-    positional (every non-option word for `install -d`/`--directory`) and the last word, since
-    BSD tools take any word after the first operand as an operand (`cp a -S out/`). `--` ends the
-    options. Options whose arity differs between GNU and BSD are read both ways (union)."""
-    first = _copy_parse(name, args, True)
-    second = _copy_parse(name, args, False)
-    return first + [d for d in second if d not in first]
-
-
-def _copy_parse(name: str, args: list[str], ambiguous_takes_value: bool) -> list[str]:
-    positional: list[str] = []
+def _copy_info(name: str, args: list[str]) -> tuple[list[str], list[str]]:
+    """(candidates, strict) of `cp`/`mv`/`install`. All-words rule: no option-arity table (GNU
+    and BSD disagree), so every word after the command name that does not start with `-` is a
+    candidate destination (operands and option values alike), plus the value glued to `-tDIR`,
+    `-vtDIR`, `-S.bak`, `--opt=value`. `strict` is the subset whose unverifiable (brace/backtick)
+    spelling is denied: `-t` values, the last word, and every candidate when any word starts with
+    `#` (comments are not stripped). A literal `{}` (find/xargs placeholder) is a source unless
+    it is the last word without `-t`: then it is a run-time destination and is denied."""
+    cands: list[str] = []
     targets: list[str] = []
-    make_dirs = False
     short = _COPY_VALUED_SHORT[name]
     i = 0
     while i < len(args):
         a = args[i]
         if a == "--":
-            positional.extend(args[i + 1:])
+            cands.extend(args[i + 1:])
             break
         if a.startswith("--"):
             opt, eq, value = a.partition("=")
-            full = [o for o in _COPY_VALUED_LONG if o.startswith(opt)] if len(opt) > 2 else []
-            if name == "install" and len(opt) >= 4 and "--directory".startswith(opt):
-                make_dirs = True
-            if len(full) == 1:
-                if not eq and (full[0] not in _COPY_AMBIGUOUS_LONG or ambiguous_takes_value):
-                    value = args[i + 1] if i + 1 < len(args) else ""
-                    i += 1
-                if full[0] == "--target-directory":
+            if eq:
+                cands.append(value)
+                if len(opt) > 2 and "--target-directory".startswith(opt):
                     targets.append(value)
-            i += 1
-            continue
-        if a.startswith("-") and a != "-":
+            elif len(opt) > 2 and "--target-directory".startswith(opt) and i + 1 < len(args):
+                targets.append(args[i + 1])
+        elif a.startswith("-") and a != "-":
             for k, c in enumerate(a[1:], 1):
-                if name == "install" and c == "d":
-                    make_dirs = True
                 if c in short:
                     value = a[k + 1:]
-                    if not value:
-                        value = args[i + 1] if i + 1 < len(args) else ""
-                        i += 1
-                    if c == "t":
-                        targets.append(value)
+                    if value:
+                        cands.append(value)
+                        if c == "t":
+                            targets.append(value)
+                    elif c == "t" and i + 1 < len(args):
+                        targets.append(args[i + 1])
                     break
-            i += 1
-            continue
-        positional.append(a)
+        else:
+            cands.append(a)
         i += 1
-    # No comment stripping (the shell and this parser disagree in too many contexts). Words are
-    # seen unquoted, so a quoted `#x` looks like a comment start: whenever any word starts with
-    # `#`, every operand is a candidate destination (a comment is data, never removed text).
-    last = [args[-1]] if args else []
+    if "{}" in cands:
+        if not targets and args and args[-1] == "{}":
+            raise Deny(_COPY_PLACEHOLDER_ERROR)
+        cands = [c for c in cands if c != "{}"]
+        targets = [t for t in targets if t != "{}"]
+    strict = list(targets) + ([args[-1]] if args and args[-1] != "{}" else [])
     if any(a.startswith("#") for a in args):
-        last = positional + last
-    if targets:
-        # `{}` is the literal find/xargs placeholder (a source, not brace expansion).
-        return targets + [a for a in last if a not in targets and a != "{}"]
-    if make_dirs:
-        return [a for a in args if not a.startswith("-") or a == "-"] + [
-            a for a in last if a.startswith("-") and a != "-"]
-    return positional[-1:] + [a for a in last if a not in positional[-1:]]
+        strict = cands + strict
+    return cands, strict
+
+
+def _copy_destinations(name: str, args: list[str]) -> list[str]:
+    """Every candidate write destination of `cp`/`mv`/`install` (see `_copy_info`)."""
+    return list(dict.fromkeys(_copy_info(name, args)[0]))
 
 
 def _raw_words(command: str, powershell: bool):
@@ -1440,7 +1429,7 @@ def _check_raw_words(words: list[tuple[str, bool]], powershell: bool, depth: int
     if name == "tee":
         targets = [a for a in flat if not a.startswith("-")]
     elif name in _COPIERS:
-        targets = _copy_destinations(name, flat)
+        targets = _copy_info(name, flat)[1]
         for (raw, risky) in args:
             # A brace word that can expand into an option (`{-t,/etc}`, `-{t,S}`) hides a
             # destination from the token check; plain `{a,b}` sources stay allowed.

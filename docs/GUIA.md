@@ -3141,8 +3141,14 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
 - escribir con `>`, `>>`, `tee`, `cp`, `mv`, `install`, `Out-File`, `Set-Content`, `Add-Content` o
   `Tee-Object` dentro del proyecto pero fuera del worktree de un job activo, en rutas protegidas o en
   `.git`. Fuera del proyecto solo se permite la carpeta temporal del sistema. El destino de `cp`,
-  `mv` e `install` es el valor de `-t`/`--target-directory` o, si no hay, el último argumento
-  (`install -d` revisa todos);
+  `mv` e `install` se revisa con la regla de «todas las palabras»: toda palabra que no empiece por
+  `-` (operandos y valores de opciones por igual) y el valor pegado a `-t…`/`--opción=valor` cuentan
+  como destino, porque GNU y BSD no coinciden en la aridad de las opciones. Por diseño se niega
+  copiar desde un origen fuera del proyecto y de la carpeta temporal (usa la herramienta Read), o
+  desde el checkout principal si la sesión está en la raíz; un `{}` literal de `find -exec`/`xargs`
+  como última palabra sin `-t` es un destino desconocido y se niega; y una línea con una palabra
+  que empiece por `#` (comentario) revisa todas sus palabras, así que un comentario que nombre una
+  ruta externa se niega;
 - un destino de escritura con variables (`$`, `%`), llaves, backticks o `$(…)` en cualquier parte
   (`<tmp>/{a,../x}`, `` <tmp>/a`cmd` ``): la shell lo expandiría a una ruta que el guard no ve. Usa
   una ruta literal (U20);

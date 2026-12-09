@@ -660,18 +660,26 @@ class OutsideShellWriteTests(GuardBase):
         for cmd in denied:
             with self.subTest(cmd=cmd):
                 self.assertDenied(self.bash_reason(cmd, cwd=self.wt), "carpeta temporal")
-        self.assertDenied(self.bash_reason("cp -r src .git/x", cwd=self.root), ".git")
-        self.assertDenied(self.bash_reason("cp a b .git/x", cwd=self.root), ".git")
-        self.assertDenied(self.bash_reason("cp a atta/checks.json", cwd=self.root), "protegida")
+        # All-words rule: a source in the main checkout is a candidate too, so the sources here
+        # are system-temp paths and only the destination can be refused.
+        self.assertDenied(self.bash_reason(f"cp -r {tmp}/src .git/x", cwd=self.root), ".git")
+        self.assertDenied(self.bash_reason(f"cp {tmp}/a {tmp}/b .git/x", cwd=self.root), ".git")
+        self.assertDenied(self.bash_reason(f"cp {tmp}/a atta/checks.json", cwd=self.root),
+                          "protegida")
         allowed = (
             f"cp a {tmp}/x", f"mv a {tmp}/x", f"install -m 644 a {tmp}/x",
             f"cp -t {tmp} a b", f"cp --target-directory={tmp} a", "cp a out.txt",
-            f"cp -r src {tmp}/dst", f"cp -- a {tmp}/x", f"cp {tmp}/a b.txt", "cp /etc/hosts out.txt",
+            f"cp -r src {tmp}/dst", f"cp -- a {tmp}/x", f"cp {tmp}/a b.txt",
             f"cp {self.wt.as_posix()}/a {self.wt.as_posix()}/b", "cp a",
         )
         self.allowed_all(allowed, cwd=self.wt)
         wt_dest = f".worktrees/{JID}/x"
-        self.assertAllowed(self.bash_reason(f"cp a {wt_dest}", cwd=self.root))
+        self.assertAllowed(self.bash_reason(f"cp {tmp}/a {wt_dest}", cwd=self.root))
+        # Flipped by the all-words decision (fail closed, no option-arity table): a source
+        # outside the project and the system temp folder, or in the main checkout when cwd is
+        # the root, is a candidate destination and is denied.
+        self.assertDenied(self.bash_reason("cp /etc/hosts out.txt", cwd=self.wt))
+        self.assertDenied(self.bash_reason(f"cp a {wt_dest}", cwd=self.root))
 
     def test_copier_destination_survives_redirects_comments_and_late_options(self):  # S1
         out = (self.systmp.parent / "fuera").as_posix()
@@ -690,7 +698,10 @@ class OutsideShellWriteTests(GuardBase):
         # destination the guard cannot verify (flipped from allowed: it relied on stripping).
         self.denied_all(("cp a b # {note}",), cwd=self.wt)
         self.allowed_all(("cp a ..",), cwd=self.wt / "sub")
-        self.allowed_all((f"cp a .worktrees/{JID}/",), cwd=self.root)
+        self.allowed_all((f"cp {tmp}/a .worktrees/{JID}/",), cwd=self.root)
+        # Flipped by the all-words decision: from the main checkout the relative source `a` is a
+        # candidate destination in the project (outside any worktree), so it is denied.
+        self.denied_all((f"cp a .worktrees/{JID}/",), cwd=self.root)
 
     def test_copier_brace_target_denied_behind_redirects_and_wrappers(self):  # S2
         ev = f"{self.systmp.as_posix()}/{{a,../../evil/f}}"
@@ -811,6 +822,32 @@ class OutsideShellWriteTests(GuardBase):
                          cwd=self.wt)
         self.denied_all(("find . -exec cp -t /etc {} +", "xargs -I{} cp -t /etc {}"),
                         cwd=self.wt)
+
+    def test_copier_option_value_before_comment_is_a_destination(self):  # S1 (B1)
+        self.denied_all((
+            "cp a -S /etc/ # c", "cp a -S /etc/ #", "cp a b -S /etc/ # c d", "mv a -S /etc/ # c",
+            "install a -m /etc/ # c", "install a -o /etc/ # c", "install a -g /etc/ # c",
+            "cp a --suffix /etc/ # c", "install a --mode /etc/ # c",
+            "install a --owner /etc/ # c", "sudo cp a -S /etc/ # c"), cwd=self.wt)
+
+    def test_placeholder_as_copier_destination_denied(self):  # S1 (B2)
+        self.denied_all((
+            r"find /etc -name x -exec cp a {} \;", r"find /etc -exec install a {} \;",
+            "xargs -I{} cp a {}", "xargs -I{} mv a {}"), cwd=self.wt)
+        self.allowed_all((
+            r"find . -exec cp {} dst/ \;", "xargs -I{} cp -t dst {}",
+            "xargs -I{} cp {} dst/", r"find . -exec cp -t dst {} +"), cwd=self.wt)
+
+    def test_gnu_copier_long_options_after_operands(self):  # S1 (GNU)
+        self.denied_all((
+            "cp a /etc/x --sparse always", "cp a /etc/x --no-preserve mode",
+            "cp a --o /etc/x -v", "install --d /etc/newdir sub"), cwd=self.wt)
+
+    def test_copier_sources_outside_the_project_are_denied_by_design(self):  # S1 all-words
+        tmp = self.systmp.as_posix()
+        self.denied_all(("cp /etc/hosts dst/", "cp -r /usr/share/x ."), cwd=self.wt)
+        self.allowed_all((f"cp {tmp}/x .", "install -m 644 a dst/", "cp -S .bak a b",
+                          "cp -r src/ dst/", "mv a b 2>/dev/null"), cwd=self.wt)
 
     def test_tee_and_redirect_inside_worktree_still_allowed(self):
         self.allowed_all(("echo x | tee out.txt", "echo x | tee -a out.txt log.txt",
