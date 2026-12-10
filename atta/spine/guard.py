@@ -1282,7 +1282,7 @@ def _copy_info(name: str, args: list[str]) -> tuple[list[str], list[str]]:
             opt, eq, value = a.partition("=")
             if name == "install" and len(opt) >= 3 and "--directory".startswith(opt):
                 make_dirs = True
-            if "/" in a:
+            if "/" in a and not eq:  # `--opt=value`: only the value is a path (not `--opt=C:/x`)
                 cands.append(a)
             if eq:
                 cands.append(value)
@@ -1291,20 +1291,22 @@ def _copy_info(name: str, args: list[str]) -> tuple[list[str], list[str]]:
             elif len(opt) > 2 and "--target-directory".startswith(opt) and i + 1 < len(args):
                 targets.append(args[i + 1])
         elif a.startswith("-") and a != "-":
-            if "/" in a:
-                cands.append(a)
+            glued = False
             for k, c in enumerate(a[1:], 1):
                 if name == "install" and c == "d":
                     make_dirs = True
                 if c in short:
                     value = a[k + 1:]
                     if value:
+                        glued = True
                         cands.append(value)
                         if c == "t":
                             targets.append(value)
                     elif c == "t" and i + 1 < len(args):
                         targets.append(args[i + 1])
                     break
+            if "/" in a and not glued:  # `-tDIR`: only the value; `-d/../x`: the whole word (B7)
+                cands.append(a)
         else:
             cands.append(a)
             positional.append(a)

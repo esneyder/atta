@@ -681,6 +681,30 @@ class OutsideShellWriteTests(GuardBase):
         self.assertDenied(self.bash_reason("cp /etc/hosts out.txt", cwd=self.wt))
         self.assertDenied(self.bash_reason(f"cp a {wt_dest}", cwd=self.root))
 
+    def test_glued_option_values_are_checked_without_the_option_text(self):
+        """`--opt=value` / `-tVALUE`: only the value is a path (a `C:` in it is no NTFS stream)."""
+        for args, want in (
+            (["--target-directory=C:/x/d", "a"], ["C:/x/d", "a"]),
+            (["--target-dir=C:/x/d", "a"], ["C:/x/d", "a"]),
+            (["-tC:/x/d", "a"], ["C:/x/d", "a"]),
+            (["-rtC:/x/d", "a"], ["C:/x/d", "a"]),
+            (["--suffix=.bak", "a", "b"], [".bak", "a", "b"]),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(guard._copy_destinations("cp", args), want)
+        # B7 stays: a dash-led word with a `/` that is not an option value is checked whole.
+        self.assertIn("-d/../../x", guard._copy_destinations("cp", ["-d/../../x", "a"]))
+        self.assertIn("--x/../y", guard._copy_destinations("cp", ["--x/../y", "a"]))
+
+    def test_glued_target_directory_with_a_drive_passes_the_windows_rules(self):
+        tmp = self.systmp.as_posix()
+        with mock.patch.object(guard, "IS_WINDOWS", True), \
+                mock.patch.object(guard.os.path, "splitdrive",
+                                  side_effect=lambda p: (p[:2], p[2:]) if p[1:2] == ":" else ("", p)):
+            for cmd in (f"cp --target-directory={tmp} a", f"cp -t{tmp} a"):
+                with self.subTest(cmd=cmd):
+                    self.assertAllowed(self.bash_reason(cmd, cwd=self.wt))
+
     def test_copier_destination_survives_redirects_comments_and_late_options(self):  # S1
         out = (self.systmp.parent / "fuera").as_posix()
         tmp = self.systmp.as_posix()
@@ -2047,7 +2071,12 @@ class JobBoundAgentTests(GuardBase):
         self.assertDenied(self.write_as(self.wt / "link" / "a.py", self.env), self.OTHER)
         self.assertDenied(self.bash_as("echo x > link/a.py", self.env), self.OTHER)
         up = self.root / ".worktrees" / self.OTHER.upper() / "a.py"
-        self.assertDenied(self.write_as(up, self.env), self.OTHER)
+        # Case-insensitive FS: the upper-case path is the other job (C5 message). Case-sensitive:
+        # it is just another, invalid, job id; still denied, with a different message.
+        if guard.CASE_INSENSITIVE:
+            self.assertDenied(self.write_as(up, self.env), self.OTHER)
+        else:
+            self.assertDenied(self.write_as(up, self.env))
         self.assertDenied(self.bash_as(f"cd ../{self.OTHER} && echo x > a.py", self.env),
                           self.OTHER)
         for tool, key in (("Edit", "file_path"), ("NotebookEdit", "notebook_path")):
@@ -2064,18 +2093,18 @@ class JobBoundAgentTests(GuardBase):
         self.assertAllowed(self.write_as(jobs / JID / "intake.md", self.env))
 
     def test_shell_write_into_another_jobs_worktree_is_denied(self):
-        reason = self.bash_as(f"echo x > {self.other_wt / 'a.py'}", self.env)
+        reason = self.bash_as(f"echo x > {(self.other_wt / 'a.py').as_posix()}", self.env)
         self.assertDenied(reason, JID, self.OTHER)
-        reason = self.bash_as(f"cp a.py {self.other_wt / 'b.py'}", self.env)
+        reason = self.bash_as(f"cp a.py {(self.other_wt / 'b.py').as_posix()}", self.env)
         self.assertDenied(reason, JID, self.OTHER)
 
     def test_shell_write_into_its_own_worktree_is_allowed(self):
         self.assertAllowed(self.bash_as("echo x > a.py", self.env))
-        self.assertAllowed(self.bash_as(f"tee {self.wt / 'b.py'}", self.env))
+        self.assertAllowed(self.bash_as(f"tee {(self.wt / 'b.py').as_posix()}", self.env))
 
     def test_without_the_variable_any_active_job_stays_writable(self):  # PRESERVE
         self.assertAllowed(self.write_as(self.other_wt / "a.py", {}))
-        self.assertAllowed(self.bash_as(f"echo x > {self.other_wt / 'a.py'}", {}))
+        self.assertAllowed(self.bash_as(f"echo x > {(self.other_wt / 'a.py').as_posix()}", {}))
         self.assertAllowed(self.write_as(self.wt / "a.py", {guard.JOB_ENV: "  "}))
 
     def test_an_invalid_job_id_in_the_variable_denies_every_job_write(self):
@@ -2351,7 +2380,9 @@ class WiringCommandTests(GuardBase):
                 self.assertIsNone(guard.decide(hook, root=self.root))
 
     def test_case_follows_the_file_system(self):
-        got = self.decide("cp x .CLAUDE/settings.json")
+        # `cat`, not `cp`: since S1 (L7) every word of cp/mv/install is a destination candidate,
+        # so `cp x .CLAUDE/...` is denied on a case-sensitive FS as a write into the project.
+        got = self.decide("cat .CLAUDE/settings.json")
         if guard.CASE_INSENSITIVE:
             self.assertEqual(got and got[1], guard.WIRING_DENY)
         else:
