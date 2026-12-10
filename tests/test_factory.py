@@ -4,6 +4,7 @@ Atta's comments (old `<!-- atta -->` still recognised), `atta start` refuses ano
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -86,6 +87,43 @@ class FactoryIdTests(TempDirMixin, unittest.TestCase):
             persisted = (jobs / ".factory").read_text(encoding="utf-8").strip()
             self.assertEqual(ids, {persisted}, (n, ids))
             self.assertEqual([p.name for p in jobs.iterdir()], [".factory"])
+
+    def test_windows_sharing_violations_on_a_damaged_file_are_retried(self):
+        """Windows denies `os.replace` while another process has `.factory` open: retry, then
+        return the persisted id (simulated here; the real race only shows on Windows CI)."""
+        jobs = self.tmp / "jobs"; jobs.mkdir(); (jobs / ".factory").write_text("", encoding="utf-8")
+        real_replace, real_read = os.replace, Path.read_text
+        denied = {"replace": 2, "read": 2}
+
+        def replace(src, dst):
+            if denied["replace"]:
+                denied["replace"] -= 1
+                raise PermissionError(5, "Access is denied")
+            return real_replace(src, dst)
+
+        def read_text(self_, *a, **kw):
+            if self_.name == ".factory" and denied["read"]:
+                denied["read"] -= 1
+                raise PermissionError(13, "Permission denied")
+            return real_read(self_, *a, **kw)
+
+        with mock.patch.object(factory, "_WINDOWS", True), \
+                mock.patch.object(factory.os, "replace", replace), \
+                mock.patch.object(Path, "read_text", read_text), \
+                mock.patch.object(factory.time, "sleep"):
+            found = factory.get_id(jobs)
+        self.assertRegex(found, r"\A[0-9a-f]{12}\Z")
+        self.assertEqual(denied, {"replace": 0, "read": 0})
+        self.assertEqual(factory.read_id(jobs), found)
+        self.assertEqual([p.name for p in jobs.iterdir()], [".factory"])
+
+    def test_permission_errors_are_not_retried_off_windows(self):
+        jobs = self.tmp / "jobs"; jobs.mkdir(); (jobs / ".factory").write_text("", encoding="utf-8")
+        with mock.patch.object(factory, "_WINDOWS", False), \
+                mock.patch.object(factory.os, "replace", side_effect=PermissionError(5, "no")) as rep:
+            with self.assertRaises(PermissionError):
+                factory.get_id(jobs)
+        self.assertEqual(rep.call_count, 1)
 
     def test_recovery_names_the_real_path_relative_to_the_project_when_inside(self):
         text = factory.recovery(self.tmp / "proj" / "atta" / "jobs", self.tmp / "proj")

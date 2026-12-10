@@ -175,7 +175,9 @@ class UnexpectedPermissionTests(AuthorBase):
 class PermissionKeyTests(AuthorBase):
     def test_cache_is_per_cwd(self):
         self.perms(ana="write")
-        github.permission("ana", cwd="/tmp")
+        other = self.tmp / "otra-carpeta"  # a real dir: `/tmp` does not exist on Windows
+        other.mkdir()
+        github.permission("ana", cwd=str(other))
         github.permission("ana")
         calls = [c for c in self.state()["calls"] if "permission" in " ".join(c["argv"])]
         self.assertEqual(len(calls), 2)
