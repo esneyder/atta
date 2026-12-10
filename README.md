@@ -176,6 +176,49 @@ datos irreversibles, seguridad, contratos y concurrencia suben a alto; CI y cód
 La superficie `ui` suma las Jardineras ux y ui. Tiers por defecto: T0-T1 `haiku`, T2 `sonnet`, T3
 `opus` (`atta models` o `/atta:models` para cambiarlos).
 
+### Cómo elige el modelo
+
+La regla es **barato donde un error es barato, potente donde un error es caro**. La espina decide el
+modelo de cada agente sin LLM (`atta/spine/models.py`), en este orden:
+
+1. **Tier del rol.** Exploradora T1, Guía T2, Cortadora T2, Reina T2. Los reviewers usan el tier que
+   les asigna el router según el riesgo.
+2. **Riesgo efectivo (matriz etapa × riesgo).** En `low`, la Guía y la Jardinera ux bajan un tier.
+   En `high`, la Cortadora, la Reina, el Soldado y el Refutador suben a T3. Un riesgo desconocido
+   cuenta como `high`. Como el Filtro solo sube el riesgo, un job puede ganar modelos más fuertes a
+   mitad de camino, pero nunca perderlos.
+3. **Intento.** Si la primera ronda no alcanzó, la Cortadora corre en T3 desde la ronda 2.
+4. **Ojos independientes.** La Vigía usa un modelo distinto al de la Guía. Cada reviewer evita el
+   modelo de la Cortadora de esa ronda (sin encarecer la revisión por debajo de `high`). El
+   Refutador nunca usa un modelo más débil que el revisor que juzga, porque puede anular un
+   hallazgo.
+5. **Fallback.** Si un modelo falla por cuota, límite de uso o red, el agente reintenta con el
+   siguiente de la cadena de ese tier (`atta models fallback`).
+
+Cada proyecto calibra sus modelos con `atta models set T2 haiku` o
+`atta models set --role soldado opus`. Las escaladas de riesgo e intento se respetan igual.
+`atta models` muestra el modelo que usará cada etapa en cada nivel de riesgo.
+
+### Cómo cuida los tokens
+
+- **Lo que no necesita un modelo no usa un modelo.** El conductor, el router, el Filtro (checks,
+  alcance y riesgo), la bitácora y la Cultivadora son código de la espina: no gastan tokens. En
+  riesgo `low`, la decisión de la Reina puede ser una regla determinista.
+- **Revisión proporcional al riesgo.** Un cambio `low` lleva un solo reviewer. La Vigía solo entra
+  en `medium` y `high`, y el Rastreador solo en `high`.
+- **Menos rondas.** Antes de abrir otra ronda, el Refutador comprueba contra el diff los hallazgos
+  graves; un hallazgo refutado no le cuesta otra pasada a la Cortadora. Cada corrección se limita a
+  los hallazgos, y `max_total_rounds` (6 por defecto) pone un tope por job.
+- **Contexto medido.** Cada agente arranca en una sesión nueva, con su prompt y su artefacto. Los
+  agentes nunca leen la memoria entera: la espina les inyecta un único bloque «Contexto previo» de
+  a lo sumo 2.000 caracteres (~500 tokens), con las lecciones relevantes y hasta 3 resúmenes de una
+  línea de jobs relacionados, sin importar cuánto haya crecido el repo.
+- **Costo a la vista.** El conductor suma el costo que reporta cada corrida (`cost_usd`) por job y
+  por etapa. `atta status`, `atta summary` y el hormiguero lo muestran por job, por persona y en total.
+
+El detalle está en la guía: [§2.6 Ruteo por riesgo](docs/GUIA.md#26-ruteo-por-riesgo) y
+[§5.4 Modelos por tier](docs/GUIA.md#54-modelos-por-tier).
+
 ---
 
 ## Instalación
