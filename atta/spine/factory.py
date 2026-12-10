@@ -15,12 +15,15 @@ import re
 import secrets
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from . import github, lock
 
 FILE = ".factory"
 _ID = re.compile(r"\A[0-9a-f]{12}\Z")
+_WINDOWS = os.name == "nt"
+_RETRY_S = 10.0  # Windows only: how long a transient sharing violation is retried
 
 
 def read_id(jobs_root) -> str | None:
@@ -72,6 +75,26 @@ def existing_id(jobs_root, root=None) -> str | None:
     return text if _ID.match(text) else None
 
 
+def _transient(exc) -> bool:
+    """Windows denies opening or replacing a file while another process has it open (a reader of
+    `.factory` blocks `os.replace`, a replace blocks readers): PermissionError, or WinError 183 for
+    FileExistsError. Never transient on POSIX, where rename over an open file just works."""
+    return _WINDOWS and isinstance(exc, (PermissionError, FileExistsError))
+
+
+def _retrying(fn, *args):
+    """`fn(*args)`, retried for a bounded time on a transient Windows sharing violation."""
+    deadline = time.monotonic() + _RETRY_S
+    while True:
+        try:
+            return fn(*args)
+        except (OSError, RuntimeError) as exc:
+            cause = exc if isinstance(exc, OSError) else exc.__cause__
+            if not _transient(cause) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
 def new_id() -> str:
     return secrets.token_hex(6)
 
@@ -95,11 +118,11 @@ def get_id(jobs_root) -> str:
     found = read_id(root)
     if found:
         return found
-    existing_id(root)  # raises when the file exists but cannot be read
+    _retrying(existing_id, root)  # raises when the file exists but cannot be read
     target = root / FILE
     root.mkdir(parents=True, exist_ok=True)
     with _id_lock(root):
-        found = existing_id(root)  # another process may have fixed it while we waited
+        found = _retrying(existing_id, root)  # another process may have fixed it while we waited
         if found:
             return found
         tmp = root / f".factory.{os.getpid()}.{secrets.token_hex(4)}.tmp"
@@ -108,12 +131,12 @@ def get_id(jobs_root) -> str:
             try:
                 os.link(tmp, target)
             except FileExistsError:
-                os.replace(tmp, target)  # damaged (we hold the lock and just re-read it)
+                _retrying(os.replace, tmp, target)  # damaged (we hold the lock and just re-read it)
             except OSError:  # no hard links on this filesystem: exclusive create instead
                 try:
                     fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                 except FileExistsError:
-                    os.replace(tmp, target)
+                    _retrying(os.replace, tmp, target)
                 else:
                     with os.fdopen(fd, "w", encoding="utf-8") as fh:
                         fh.write(tmp.read_text(encoding="utf-8"))
@@ -122,7 +145,7 @@ def get_id(jobs_root) -> str:
                 tmp.unlink()
             except OSError:
                 pass
-        found = read_id(root)
+        found = _retrying(existing_id, root)
     if found is None:
         raise RuntimeError(f"No pude leer la identidad de la fábrica en {target}.")
     return found
