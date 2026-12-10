@@ -596,17 +596,53 @@ class ScriptedTests(WorkBase):
         self.assertFalse(Path(saved["rest"][4]).exists())  # the temp file is cleaned up
         self.assertIn(f"{JID} save-artifact intake guardado", out)
 
-    def test_save_artifact_exit_2_stops_the_job(self):
+    EXPLORADORA = {"action": "spawn", "agent": "atta-exploradora", "model": "haiku",
+                   "prompt": "explora"}
+
+    def retries(self):
+        return json.loads((self.jobs_dir / ".work" / "retries.json").read_text(encoding="utf-8"))
+
+    def test_intake_malformed_reply_is_retried_once_then_saved(self):  # U24 S6 (a)
         self.make_job()
         self.set_plan(default={"json": ok_json("sin marcas")})
-        exploradora = {"action": "spawn", "agent": "atta-exploradora", "model": "haiku",
-                       "prompt": "explora"}
         bad = work.Proc(2, "", "La respuesta no trae el artefacto.\n")
-        script = Script(next=[nxt(exploradora), nxt(WAIT)], **{"save-artifact": [bad]})
+        script = Script(next=[nxt(self.EXPLORADORA), nxt(WAIT)],
+                        **{"save-artifact": [bad, work.Proc(0, "", "")]})
+        out = self.once(script)
+        self.assertEqual(len(script.of("save-artifact")), 2)
+        self.assertEqual(len(script.of("next")), 2)
+        calls = self.claude_calls()
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("ATTA-ARTIFACT", "".join(calls[0]["argv"]))
+        self.assertIn("<<<ATTA-ARTIFACT", "".join(calls[1]["argv"]))
+        self.assertIn(f"{JID} reintento el agente no dejó su artefacto", out)
+        self.assertIn(f"{JID} save-artifact intake guardado", out)
+        self.assertNotIn("detenido", out)
+        self.assertEqual(len(self.retries()), 1)
+
+    def test_save_artifact_exit_2_twice_stops_the_job(self):  # U24 S6 (b)
+        self.make_job()
+        self.set_plan(default={"json": ok_json("sin marcas")})
+        bad = work.Proc(2, "", "La respuesta no trae el artefacto.\n")
+        script = Script(next=[nxt(self.EXPLORADORA), nxt(WAIT)], **{"save-artifact": [bad]})
         out = self.once(script)
         self.assertEqual(len(script.of("next")), 1)
+        self.assertEqual(len(script.of("save-artifact")), 2)
+        self.assertEqual(len(self.claude_calls()), 2)
         self.assertIn(f"{JID} detenido atta save-artifact salió con código 2: "
                       "La respuesta no trae el artefacto.", out)
+
+    def test_intake_retry_is_not_granted_again_after_a_restart(self):  # U24 S6 (d)
+        self.make_job()
+        self.set_plan(default={"json": ok_json("sin marcas")})
+        bad = work.Proc(2, "", "La respuesta no trae el artefacto.\n")
+        self.once(Script(next=[nxt(self.EXPLORADORA), nxt(WAIT)], **{"save-artifact": [bad]}))
+        self.assertEqual(len(self.claude_calls()), 2)
+        script = Script(next=[nxt(self.EXPLORADORA), nxt(WAIT)], **{"save-artifact": [bad]})
+        out = self.once(script)  # a fresh conductor (restart): no second retry
+        self.assertEqual(len(self.claude_calls()), 3)
+        self.assertEqual(len(script.of("save-artifact")), 1)
+        self.assertIn(f"{JID} detenido atta save-artifact salió con código 2", out)
 
     # ------------------------------------------------------------ model-failed
     def test_model_failed_records_it_and_relaunches_with_the_next_model(self):  # S4
@@ -677,7 +713,7 @@ class ScriptedTests(WorkBase):
     def test_guard_deny_where_the_agent_wrote_nothing_stops_by_the_repeated_spawn_rule(self):
         self.make_job(stage="build")                                   # U7 S1
         self.set_plan(default={"json": ok_json(permission_denials=[self.DENIAL])})
-        script = Script(next=[nxt(SPAWN), nxt(SPAWN), nxt(WAIT)])
+        script = Script(next=[nxt(SPAWN), nxt(SPAWN), nxt(SPAWN), nxt(WAIT)])
         out = self.once(script)
         message = runner._guard_denial(self.root, "atta-cortadora", [self.DENIAL])
         self.assertIn(f"{JID} atta-cortadora aviso del guard: {message}", out)
@@ -685,8 +721,39 @@ class ScriptedTests(WorkBase):
                       "modelo y mismo prompt) justo después de que terminó: no escribió su "
                       "artefacto", out)
         self.assertNotIn("el guard denegó", out)
-        self.assertEqual(len(script.of("next")), 2)
-        self.assertEqual(len(self.claude_calls()), 1)
+        self.assertEqual(len(script.of("next")), 3)
+        self.assertEqual(len(self.claude_calls()), 2)  # U24: one retry first
+
+    def test_another_role_missing_its_artifact_is_retried_once_then_stops(self):  # U24 S6 (c)
+        self.make_job(stage="build")
+        self.set_plan(default={"json": ok_json("listo")})
+        script = Script(next=[nxt(SPAWN)] * 3 + [nxt(WAIT)])
+        out = self.once(script)
+        calls = self.claude_calls()
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("ATTA-ARTIFACT", "".join(calls[0]["argv"]))
+        self.assertIn("ATTA-ARTIFACT", "".join(calls[1]["argv"]))
+        self.assertIn(f"{JID} reintento el agente no dejó su artefacto", out)
+        self.assertIn(f"{JID} detenido atta next repite el mismo spawn", out)
+        self.assertEqual(len(script.of("next")), 3)
+
+    def test_another_role_retry_succeeds_when_the_second_run_writes_it(self):  # U24 S6 (c)
+        self.make_job(stage="build")
+        self.set_plan(default={"json": ok_json("listo")})
+        script = Script(next=[nxt(SPAWN), nxt(SPAWN), nxt(dict(SPAWN, agent="atta-filtro",
+                                                                prompt="p2")), nxt(WAIT)])
+        out = self.once(script)
+        self.assertNotIn("detenido", out)
+        self.assertEqual(len(self.claude_calls()), 3)
+
+    def test_the_agent_retry_is_not_granted_again_after_a_restart(self):  # U24 S6 (d)
+        self.make_job(stage="build")
+        self.set_plan(default={"json": ok_json("listo")})
+        self.once(Script(next=[nxt(SPAWN)] * 3 + [nxt(WAIT)]))
+        self.assertEqual(len(self.claude_calls()), 2)
+        out = self.once(Script(next=[nxt(SPAWN)] * 3 + [nxt(WAIT)]))  # restarted conductor
+        self.assertEqual(len(self.claude_calls()), 3)  # one spawn, repeat stops without a retry
+        self.assertIn(f"{JID} detenido atta next repite el mismo spawn", out)
 
     def test_guard_deny_from_the_exploradora_still_saves_its_reply(self):  # U7 S1
         self.make_job()
@@ -786,10 +853,10 @@ class ScriptedTests(WorkBase):
     def test_same_spawn_right_after_finishing_stops_the_job(self):  # S4
         self.make_job(stage="build")
         self.set_plan(default={"json": ok_json()})
-        script = Script(next=[nxt(SPAWN), nxt(SPAWN), nxt(WAIT)])
+        script = Script(next=[nxt(SPAWN), nxt(SPAWN), nxt(SPAWN), nxt(WAIT)])
         out = self.once(script)
-        self.assertEqual(len(self.claude_calls()), 1)
-        self.assertEqual(len(script.of("next")), 2)
+        self.assertEqual(len(self.claude_calls()), 2)  # U24: the one retry, then the stop
+        self.assertEqual(len(script.of("next")), 3)
         self.assertIn(f"{JID} detenido atta next repite el mismo spawn (atta-cortadora, mismo "
                       "modelo y mismo prompt) justo después de que terminó: no escribió su "
                       "artefacto", out)
@@ -987,7 +1054,7 @@ class ScriptedTests(WorkBase):
                 items = by_job[rest[1]]
                 return items.pop(0) if len(items) > 1 else items[0]
 
-        def fake_agent(root, agent, model, prompt, timeout_s):
+        def fake_agent(root, agent, model, prompt, timeout_s, job_id=None):
             with lock:
                 state["now"] += 1
                 state["max"] = max(state["max"], state["now"])
@@ -1464,7 +1531,7 @@ class EndToEndTests(FlowBase):
         self.assertEqual((self.jobs_dir / FLOW_JID / "intake.md").read_text(encoding="utf-8"),
                          intake)
         agents = [c["argv"][c["argv"].index("--agent") + 1] for c in self.claude_calls()]
-        self.assertEqual(agents, ["atta-exploradora", "atta-guia"])
+        self.assertEqual(agents, ["atta-exploradora", "atta-guia", "atta-guia"])  # U24: one retry
         self.assertIn(f"{FLOW_JID} save-artifact intake guardado", out)
         self.assertIn("start #12 ok", out)
         # the Guía wrote no spec.md: the same spawn again stops the job (S4)

@@ -27,6 +27,10 @@ File writes (Write, Edit, MultiEdit, NotebookEdit)
     `intake.md`, `spec.md`, `spec-review.md`, `decision.md`, `feedback-<x>.md`,
     `round-<N>/build.md`, `round-<N>/review-<x>.md`, `round-<N>/refute.md`,
     `round-<N>/refute-retry.md`;
+  - C5: an agent the conductor launched for one job carries `ATTA_JOB_ID=<id>` in its
+    environment (inherited by this hook); it may write only that job's worktree and artifacts.
+    An invalid value denies every job write; without the variable (interactive `/atta run`)
+    any active job is writable as before;
   - outside the project, inside the system temp folder (`tempfile.gettempdir()` plus `$TEMP`,
     `$TMP`, `$TMPDIR` when absolute; a folder that is a drive root, the user's home or an
     ancestor of it never counts), e.g. the orchestrator's scratchpad. Project rules win when the
@@ -169,9 +173,30 @@ Guard wiring and protected config in shell commands (subagents only)
   a single agent run, nor `atta/checks.json`). The main session is not affected.
 
 Known limits (best effort, not detected)
+  - U25 (open, see docs/PLAN.md): a cp/mv/install destination can still hide behind a word the
+    tokenizer splits on: a quoted or escaped punctuation word (`cp a ';' /etc/`, `\<`), an unquoted
+    backtick word, process substitution or zsh glob qualifiers (`cp <(x) /etc/x`, `cp a(N) /etc/x`);
+    behind a quoted `{}` inside a destination word (`xargs -I{} cp a '{}/x'`); behind `~-`, `~+`,
+    `~N` or zsh `=cmd` targets; behind a late `-t` on BSD (`cp a -t x $D`); and behind a variable
+    that splits into options (`X='-t /etc'; cp $X a b`). `echo /etc/x | xargs -I{} tee {}` too;
   - the guard is not a sandbox: network access, installing packages and arbitrary programs are
     out of its reach;
-  - writes by other programs: `cp`, `mv`, `sed -i`, `rm`, `install`, `git apply`, hard links;
+  - writes by other programs: `sed -i`, `rm`, `git apply`, hard links, `ln`, `dd of=`, `rsync`,
+    `tar -C`, `curl -o` (every word of a `cp`, `mv` or `install` command that does not start with
+    `-` is checked like a `>` target, operands and option values alike, as is the last word and
+    any dash-led word with a `/`; so a source outside the project and the system temp folder, or
+    in the main checkout when the session stands at the root, is denied by design. An unquoted
+    brace in any of their words is denied (L7: use literal paths, one copy per file or a loop),
+    except the literal `{}` placeholder, which is a source but is denied as the destination
+    (`find -exec cp a {} \\;`, `xargs -I{} cp a {}`, `cp -t {} a`). A word with `$`, `%` or a
+    backtick is allowed only as a source, never as the destination or a `-t` value. Not seen: a
+    `*` glob destination, an xargs replacement string other than `{}` (`-I@`), zsh `>!`, and
+    launchers not modelled);
+  - comments are not stripped (the shell and the scanner disagree in too many contexts): when
+    any word of a `cp`/`mv`/`install` line starts with `#` (quoted or not) every operand is a
+    candidate destination, so comments naming outside paths (`cp a b # see /etc/x`, `# {note}`)
+    are denied by design; an apostrophe inside a comment desynchronises the quoting (`echo a # it's` + newline + `echo x > /etc/x`), as does
+    ANSI-C `$'a\\' # '`; a command containing the control character `\x01` is denied;
   - other interpreters (`python -c`, `node -e`, `perl -e`, `ruby -e`) and scripts run from files
     (`bash deploy.sh`, `pwsh -File x.ps1`, `python x.py`, `make`): their content is not read;
   - commands built at run time: `X=push; git $X ...`, brace expansion (`git pu{sh,ll}`),
@@ -632,6 +657,29 @@ def _job_from_part(part: str) -> str:
         raise Deny(f"«{part}» no es un id de job válido.") from None
 
 
+JOB_ENV = "ATTA_JOB_ID"  # C5: set by the conductor for the agents of one job
+
+
+def _bound_job(environ) -> str | None:
+    """The job the agent was launched for (C5), or None when it is not bound to one."""
+    env = os.environ if environ is None else environ
+    raw = env.get(JOB_ENV)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return sanitize_id(raw.strip())
+    except InvalidId:
+        raise Deny(f"{JOB_ENV}=«{raw}» no es un id de job válido; Atta bloquea las escrituras "
+                   "en los jobs por seguridad.") from None
+
+
+def _check_bound(jid: str, environ) -> None:
+    """Deny writing for job `jid` when the agent is bound to another job (C5)."""
+    bound = _bound_job(environ)
+    if bound is not None and _key(bound) != _key(jid):
+        raise Deny(f"Este agente trabaja en el job {bound}; no puede escribir en el job {jid}.")
+
+
 def _active_job(root: Path, jid: str) -> dict:
     try:
         job = store.JobStore(project.jobs_dir(root)).load(jid)
@@ -684,11 +732,12 @@ def check_write(raw, root: Path, base: Path, cfg: dict, environ=None) -> None:
                    "del proyecto y de la carpeta temporal del sistema.")
     keys = [_key(p) for p in rel]
     if len(rel) >= 3 and keys[0] == _key(WORKTREES_DIR):
-        _check_worktree_rel(rel, root, cfg)
+        _check_worktree_rel(rel, root, cfg, environ)
         return
     jobs_rel = [_key(p) for p in project.PROJECT_SUBDIR.parts] + [_key("jobs")]
     if len(rel) >= len(jobs_rel) + 2 and keys[:len(jobs_rel)] == jobs_rel:
         jid = _job_from_part(rel[len(jobs_rel)])
+        _check_bound(jid, environ)
         _active_job(root, jid)
         inner_s = "/".join(rel[len(jobs_rel) + 1:])
         if _ARTIFACT.fullmatch(inner_s.lower() if CASE_INSENSITIVE else inner_s):
@@ -699,9 +748,11 @@ def check_write(raw, root: Path, base: Path, cfg: dict, environ=None) -> None:
                f"(.worktrees/<id>/) o sus artefactos; «{'/'.join(rel) or raw}» queda fuera.")
 
 
-def _check_worktree_rel(rel, root: Path, cfg: dict) -> None:
-    """`rel` = (.worktrees, <id>, ...): deny unless it is a writable path of an active job."""
+def _check_worktree_rel(rel, root: Path, cfg: dict, environ=None) -> None:
+    """`rel` = (.worktrees, <id>, ...): deny unless it is a writable path of an active job
+    (and, for an agent bound to a job through ATTA_JOB_ID, of that job only: C5)."""
     jid = _job_from_part(rel[1])
+    _check_bound(jid, environ)
     _active_job(root, jid)
     if not (root / WORKTREES_DIR / jid).is_dir():
         raise Deny(f"El worktree del job {jid} no existe.")
@@ -749,7 +800,23 @@ def deny_rules(cfg: dict):
     return rules
 
 
+class _Fd(str):
+    """A digit-only word glued to a redirect operator (`2>`): a file descriptor, not an operand."""
+
+
+def _fd_word(tok: str) -> str:
+    if tok.startswith(_FD_MARK):
+        tok = tok.replace(_FD_MARK, "")
+        return _Fd(tok) if tok.isdigit() else tok
+    return tok.replace(_FD_MARK, "")
+
+
+_FD_MARK = "\x01"
+_FD_GLUE = re.compile(r"(?<![^\s;|&()])(\d+)(?=[<>])")
+
+
 def _tokenize(command: str, powershell: bool) -> list[str]:
+    command = _FD_GLUE.sub(lambda m: _FD_MARK + m.group(1), command)
     lex = shlex.shlex(command, posix=True,
                       punctuation_chars=_PUNCT_PS if powershell else _PUNCT_BASH)
     lex.whitespace = " \t\r"
@@ -758,11 +825,11 @@ def _tokenize(command: str, powershell: bool) -> list[str]:
     if powershell:
         lex.escape = "`"
     try:
-        return list(lex)
+        return [_fd_word(t) for t in lex]
     except ValueError:
         # Unbalanced quotes: ignore quoting altogether (over-splitting only adds checks).
         punct = re.escape(_PUNCT_PS if powershell else _PUNCT_BASH)
-        return [t.strip("'\"") for t in re.findall(rf"[{punct}]+|[^\s{punct}]+", command)
+        return [_fd_word(t.strip("'\"")) for t in re.findall(rf"[{punct}]+|[^\s{punct}]+", command)
                 if t.strip("'\"")]
 
 
@@ -1142,11 +1209,15 @@ def check_command(command: str, ctx: _Ctx, *, powershell: bool = False, depth: i
     """Raise Deny when any part of `command` is refused."""
     if depth > MAX_DEPTH:
         raise Deny("Comando demasiado anidado para verificarlo; Atta bloquea por seguridad.")
+    if _FD_MARK in command:
+        raise Deny("El comando contiene el carácter de control \\x01, que Atta usa para marcar "
+                   "descriptores de archivo; bloquea por seguridad.")
     command = _strip_heredocs(command, ctx, powershell, depth)
     command = (_CONTINUATION_PS if powershell else _CONTINUATION_BASH).sub("", command)
     if any(p.search(command) for p in _GIT_ENV):
         raise Deny("Atta no deja definir variables GIT_CONFIG_* / GIT_ALIAS*: podrían crear alias "
                    "o desviar un push.")
+    _check_raw_targets(command, powershell)
     for inner in _SUBST_DOLLAR.findall(command):
         check_command(inner, ctx, powershell=powershell, depth=depth + 1)
     if not powershell:
@@ -1156,12 +1227,304 @@ def check_command(command: str, ctx: _Ctx, *, powershell: bool = False, depth: i
         _check_segment(seg, ctx, powershell, depth)
 
 
+_COPIERS = {"cp", "mv", "install"}
+_COPY_VALUED_SHORT = {"cp": "tS", "mv": "tS", "install": "tSmog"}
+_COPY_PLACEHOLDER_ERROR = ("No se puede verificar el destino «{}» de cp/mv/install: lo fijará "
+                           "find/xargs al ejecutar; usa -t DIR o una ruta literal.")
+
+
+def _has_var(word: str) -> bool:
+    return any(c in word for c in "$`%")
+
+
+def _unquoted_brace(raw: str) -> bool:
+    """True when the raw word has a `{` or `}` outside quotes and not backslash-escaped."""
+    i, n, quote = 0, len(raw), ""
+    while i < n:
+        c = raw[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            quote = c
+        elif c in "{}":
+            return True
+        i += 1
+    return False
+
+
+def _copy_info(name: str, args: list[str]) -> tuple[list[str], list[str]]:
+    """(candidates, strict) of `cp`/`mv`/`install`. All-words rule: no option-arity table (GNU
+    and BSD disagree), so every word that does not start with `-` is a candidate destination
+    (operands and option values alike), the value glued to `-tDIR`, `-S.bak`, `--opt=value`, the
+    LAST word even when dash-led, and any dash-led word with a `/` (`-d/../../x`). A word with
+    `$`, `%` or a backtick is accepted only as a source: not a `-t` value, not the last non-dash
+    word (before any `#` word), and not in a line with a `#` word or `install -d` (there every
+    word is a destination). The literal `{}` placeholder is a source, but a destination (denied)
+    as a `-t` value or as the last non-dash word without `-t`."""
+    cands: list[str] = []
+    targets: list[str] = []
+    positional: list[str] = []
+    make_dirs = False
+    short = _COPY_VALUED_SHORT[name]
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            cands.extend(args[i + 1:])
+            positional.extend(args[i + 1:])
+            break
+        if a.startswith("--"):
+            opt, eq, value = a.partition("=")
+            if name == "install" and len(opt) >= 3 and "--directory".startswith(opt):
+                make_dirs = True
+            if "/" in a and not eq:  # `--opt=value`: only the value is a path (not `--opt=C:/x`)
+                cands.append(a)
+            if eq:
+                cands.append(value)
+                if len(opt) > 2 and "--target-directory".startswith(opt):
+                    targets.append(value)
+            elif len(opt) > 2 and "--target-directory".startswith(opt) and i + 1 < len(args):
+                targets.append(args[i + 1])
+        elif a.startswith("-") and a != "-":
+            glued = False
+            for k, c in enumerate(a[1:], 1):
+                if name == "install" and c == "d":
+                    make_dirs = True
+                if c in short:
+                    value = a[k + 1:]
+                    if value:
+                        glued = True
+                        cands.append(value)
+                        if c == "t":
+                            targets.append(value)
+                    elif c == "t" and i + 1 < len(args):
+                        targets.append(args[i + 1])
+                    break
+            if "/" in a and not glued:  # `-tDIR`: only the value; `-d/../x`: the whole word (B7)
+                cands.append(a)
+        else:
+            cands.append(a)
+            positional.append(a)
+        i += 1
+    hash_at = next((k for k, w in enumerate(positional) if w.startswith("#")), len(positional))
+    before = positional[:hash_at]
+    if "{}" in targets or (not targets and before and before[-1] == "{}"):
+        raise Deny(_COPY_PLACEHOLDER_ERROR)
+    dest = list(targets)
+    if not targets:
+        dest += before[-1:] + args[-1:]
+    if make_dirs or any(w.startswith("#") for w in args):
+        dest = cands + dest
+    cands = [c for c in dict.fromkeys(cands + args[-1:])
+             if c != "{}" and (not _has_var(c) or c in dest)]
+    strict = [d for d in dict.fromkeys(dest + [w for w in args[-1:] if not _has_var(w)])
+              if d != "{}"]
+    return cands, strict
+
+
+def _copy_destinations(name: str, args: list[str]) -> list[str]:
+    """Every candidate write destination of `cp`/`mv`/`install` (see `_copy_info`)."""
+    return list(dict.fromkeys(_copy_info(name, args)[0]))
+
+
+def _raw_words(command: str, powershell: bool):
+    """Split `command` on the raw text into segments of (word, risky, redirect) where `risky`
+    marks an unquoted `{` `}` or backtick, or an expansion `$(`, inside the word and `redirect`
+    is "w" for the target of a `>` operator, "r" for the word after any other redirect operator
+    (`<`, `>&2`, `<<EOF`) and "" for an ordinary word. The tokenizer treats braces and substitutions as
+    punctuation, so a literal prefix like `<tmp>/` would otherwise look like the whole target."""
+    segments: list[list[tuple[str, bool, str]]] = [[]]
+    word, risky, pending, in_word = [], False, "", False
+    n, i = len(command), 0
+
+    def end_word():
+        nonlocal word, risky, pending, in_word
+        if in_word:
+            segments[-1].append(("".join(word), risky, pending))
+            pending = ""
+        word, risky, in_word = [], False, False
+
+    def balanced(start):
+        depth, j = 0, start
+        while j < n:
+            if command[j] == "(":
+                depth += 1
+            elif command[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    return j + 1
+            j += 1
+        return n
+
+    while i < n:
+        c = command[i]
+        if c in " \t":
+            end_word()
+        elif c in ";|\n" or (c == "&" and not command[i + 1:i + 2] == ">"):
+            end_word()
+            pending = ""
+            if segments[-1]:
+                segments.append([])
+        elif c in "()":
+            end_word()
+            pending = ""
+            if segments[-1]:
+                segments.append([])
+        elif c in "<>" or (c == "&" and command[i + 1:i + 2] == ">"):
+            if not (in_word and "".join(word).isdigit()):
+                end_word()
+            word, in_word = [], False
+            j = i
+            while j < n and command[j] in "<>&|":
+                j += 1
+            op = command[i:j]
+            if command[j:j + 1] == "(":
+                pending = ""
+            elif ">" in op and not (op.endswith("&") and command[j:j + 1] in tuple("0123456789-")):
+                pending = "w"
+            else:
+                pending = "r"
+            i = j
+            continue
+        elif c == "\\" and not powershell:
+            in_word = True
+            word.append(command[i:i + 2])
+            i += 2
+            continue
+        elif c == "'" :
+            in_word = True
+            j = command.find("'", i + 1)
+            j = n - 1 if j < 0 else j
+            word.append(command[i:j + 1])
+            i = j + 1
+            continue
+        elif c == '"':
+            in_word = True
+            j = i + 1
+            while j < n and command[j] != '"':
+                if command[j] == "\\" and not powershell:
+                    j += 1
+                elif command[j] == "`" or command.startswith("$(", j):
+                    risky = True
+                j += 1
+            word.append(command[i:j + 1])
+            i = j + 1
+            continue
+        elif command.startswith("$(", i):
+            in_word, risky = True, True
+            j = balanced(i + 1)
+            word.append(command[i:j])
+            i = j
+            continue
+        else:
+            in_word = True
+            if c in "{}`":
+                risky = True
+            word.append(c)
+        i += 1
+    end_word()
+    return segments
+
+
+def _raw_target_error(raw: str) -> Deny:
+    return Deny(f"No se puede verificar el destino «{raw}» de la escritura: llaves, comillas "
+                "invertidas y $(...) pueden apuntar fuera de la carpeta permitida; usa una "
+                "ruta literal.")
+
+
+def _unquote_raw(text: str) -> str:
+    return re.sub(r"""["'\\]""", "", text)
+
+
+def _check_raw_targets(command: str, powershell: bool) -> None:
+    """S2: deny `{` `}` backticks and `$(` in any write target, seen on the raw command text."""
+    for seg in _raw_words(command, powershell):
+        for text, risky, kind in seg:
+            if kind == "w" and risky:
+                raise _raw_target_error(text)
+        _check_raw_words([(t, r) for t, r, k in seg if not k], powershell)
+
+
+def _check_raw_words(words: list[tuple[str, bool]], powershell: bool, depth: int = 0) -> None:
+    """Unwrap the same launchers `_check_words` does (sudo, env, xargs, timeout, find -exec,
+    eval, ...) so the raw check sees the command the token check sees, then check the targets of
+    tee, cp/mv/install (also option-like brace words) and the PowerShell writers."""
+    if depth > MAX_DEPTH:
+        raise Deny("Comando demasiado anidado para verificarlo; Atta bloquea por seguridad.")
+    while words and (_ASSIGN.match(words[0][0]) or words[0][0] in _KEYWORDS):
+        words = words[1:]
+    if not words:
+        return
+    plain = [_unquote_raw(w) for w, _r in words]
+    name, args = _cmd_name(plain[0]), words[1:]
+    if name == "find":
+        for j, a in enumerate(plain[1:], 1):
+            if a in _FIND_EXEC:
+                end = next((k for k in range(j + 1, len(words))
+                            if plain[k] in (";", "+", "\\;")), len(words))
+                _check_raw_words(words[j + 1:end], powershell, depth + 1)
+    tail = _wrapper_tail(name, plain[1:])
+    if tail is not None:
+        return _check_raw_words(words[len(words) - len(tail):], powershell, depth + 1)
+    if name in ("eval", "invoke-expression", "iex"):
+        for raw, risky in args:
+            # The shell expands an unquoted brace list before eval runs, so eval's own
+            # arguments can turn into any command.
+            if name == "eval" and risky and re.search(r"(?<!\$)\{[^{}]*(,|\.\.)[^{}]*\}", raw):
+                raise _raw_target_error(raw)
+        return _check_raw_targets(" ".join(w for w, _r in args), name != "eval")
+    flat = plain[1:]
+    if name == "tee":
+        targets = [a for a in flat if not a.startswith("-")]
+    elif name in _COPIERS:
+        for (raw, _risky) in args:
+            # L7: an unquoted brace in any word hides words and options from the scanner (the
+            # tokenizer splits on braces); only the literal `{}` placeholder is let through.
+            if raw != "{}" and _unquoted_brace(raw):
+                raise Deny(f"cp/mv/install con llaves sin comillas («{raw}»): Atta no puede "
+                           "verificar el destino de la escritura; usa rutas literales, una copia por archivo "
+                           "o un bucle.")
+        targets = _copy_info(name, flat)[1]
+    elif name in PS_WRITERS:
+        targets = _ps_writer_targets(flat)
+    else:
+        return
+    for t in targets:
+        if t and t != "{}" and any(r and t in a for (_raw, r), a in zip(args, flat)):
+            raise _raw_target_error(t)
+
+
+def _ps_writer_targets(args: list[str]) -> list[str]:
+    out, positional, i = [], [], 0
+    while i < len(args):
+        a = args[i]
+        low = a.lower()
+        flag, _, glued = low.partition(":")
+        if flag in _PS_PATH_FLAGS:
+            out.append(a.split(":", 1)[1] if glued else (args[i + 1] if i + 1 < len(args) else ""))
+            i += 1 if glued else 2
+            continue
+        if a.startswith("-"):
+            i += 2 if low in ("-value", "-encoding", "-inputobject", "-width") else 1
+            continue
+        positional.append(a)
+        i += 1
+    return out + positional[:1]
+
+
 def _check_segment(seg: list[str], ctx: _Ctx, powershell: bool, depth: int) -> None:
     words: list[str] = []
     i = 0
     while i < len(seg):
         tok = seg[i]
         if _is_punct(tok) and set(tok) & set("<>"):
+            if words and isinstance(words[-1], _Fd) and tok[0] in "<>":
+                words.pop()  # the fd of `2>&1` / `1>&2`, not an operand
             target = seg[i + 1] if i + 1 < len(seg) else None
             if tok == "<<<" and target is not None:
                 check_command(target, ctx, powershell=powershell, depth=depth + 1)
@@ -1198,6 +1561,22 @@ def _skip_flags(args: list[str], valued=(), numeric=False) -> list[str]:
     return args[i:]
 
 
+def _wrapper_tail(name: str, args: list[str]) -> list[str] | None:
+    """The command a launcher runs (`sudo -u x CMD`, `timeout 5 CMD`, `xargs -I % CMD`, ...), or
+    None when `name` is not a launcher."""
+    if name in ("sudo", "doas"):
+        return _skip_flags(args, ("-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t"))
+    if name == "env":
+        return _skip_flags(args, ("-u", "--unset", "-C", "--chdir"))
+    if name == "xargs":
+        return _skip_flags(args, ("-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a"))
+    if name in WRAPPERS:
+        return _skip_flags(args, ("-n", "-s", "-k", "-c"), numeric=True)
+    if name in ("npm", "pnpm", "yarn") and args and args[0] in ("exec", "dlx", "x"):
+        return _skip_flags(args[1:])
+    return None
+
+
 def _check_words(words: list[str], ctx: _Ctx, powershell: bool, depth: int) -> None:
     while words and (_ASSIGN.match(words[0]) or words[0] in _KEYWORDS):
         words = words[1:]
@@ -1216,25 +1595,14 @@ def _check_words(words: list[str], ctx: _Ctx, powershell: bool, depth: int) -> N
                     inner.append(b)
                 _check_words(inner, ctx, powershell, depth + 1)
 
-    if name in ("sudo", "doas"):
-        return _check_words(_skip_flags(args, ("-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t")),
-                            ctx, powershell, depth)
     if name == "env":
-        rest = args
         for j, a in enumerate(args):
             if a in ("-S", "--split-string") and j + 1 < len(args):
                 sub(" ".join(args[j + 1:]), False)
                 return
-        return _check_words(_skip_flags(rest, ("-u", "--unset", "-C", "--chdir")),
-                            ctx, powershell, depth)
-    if name == "xargs":
-        return _check_words(_skip_flags(args, ("-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a")),
-                            ctx, powershell, depth)
-    if name in WRAPPERS:
-        return _check_words(_skip_flags(args, ("-n", "-s", "-k", "-c"), numeric=True),
-                            ctx, powershell, depth)
-    if name in ("npm", "pnpm", "yarn") and args and args[0] in ("exec", "dlx", "x"):
-        return _check_words(_skip_flags(args[1:]), ctx, powershell, depth)
+    tail = _wrapper_tail(name, args)
+    if tail is not None:
+        return _check_words(tail, ctx, powershell, depth)
     if name in POSIX_SHELLS:
         return _check_posix_shell_args(name, args, sub,
                                        on_script=lambda rest: _check_atta_script(rest, ctx))
@@ -1268,6 +1636,9 @@ def _check_words(words: list[str], ctx: _Ctx, powershell: bool, depth: int) -> N
         for a in args:
             if not a.startswith("-"):
                 _check_shell_target(a, ctx)
+    elif name in _COPIERS:
+        for dest in _copy_destinations(name, args):
+            _check_shell_target(dest, ctx, directory=True)
     elif name in PS_WRITERS:
         _check_ps_writer(args, ctx)
     elif name in HTTP_CLIENTS:
@@ -1610,8 +1981,9 @@ def _check_ps_writer(args: list[str], ctx: _Ctx) -> None:
         _check_shell_target(positional[0], ctx)
 
 
-def _check_shell_target(raw: str, ctx: _Ctx) -> None:
-    """Shell write target: allowed in an active job worktree or the system temp folder."""
+def _check_shell_target(raw: str, ctx: _Ctx, directory: bool = False) -> None:
+    """Shell write target: allowed in an active job worktree or the system temp folder. A
+    `directory` destination (cp/mv/install) may be the worktree root itself."""
     text = raw.strip()
     if not text or text.lower() in _NULL_TARGETS:
         return
@@ -1632,7 +2004,7 @@ def _check_shell_target(raw: str, ctx: _Ctx) -> None:
                    "proyecto y de la carpeta temporal.")
     if any(_key(p) == _key(".git") for p in rel):
         raise Deny(f"Atta no deja escribir dentro de .git desde la terminal («{raw}»).")
-    in_worktree = len(rel) >= 3 and _key(rel[0]) == _key(WORKTREES_DIR)
+    in_worktree = len(rel) >= (2 if directory else 3) and _key(rel[0]) == _key(WORKTREES_DIR)
     inner = rel[2:] if in_worktree else rel
     if inner and (matches_protected("/".join(inner), ctx.cfg["protected_paths"])
                   or matches_protected("/".join(inner), SPINE_PATHS)):
@@ -1641,7 +2013,20 @@ def _check_shell_target(raw: str, ctx: _Ctx) -> None:
         raise Deny(f"Atta solo deja escribir desde la terminal dentro del worktree de un job "
                    f"activo (.worktrees/<id>/) o en la carpeta temporal del sistema; «{raw}» "
                    "queda en el proyecto.")
-    _check_worktree_rel(rel, ctx.root, ctx.cfg)
+    if len(rel) == 2:
+        # The worktree root as a directory destination: only the job's own (C5) active worktree.
+        _check_bound(_job_from_part(rel[1]), ctx.environ)
+        try:
+            _active_job(ctx.root, _job_from_part(rel[1]))
+        except Deny:
+            in_worktree = False
+        else:
+            in_worktree = (ctx.root / WORKTREES_DIR / _job_from_part(rel[1])).is_dir()
+        if not in_worktree:
+            raise Deny(f"Atta solo deja escribir desde la terminal dentro del worktree de un job "
+                       f"activo (.worktrees/<id>/) o en la carpeta temporal del sistema; «{raw}» "
+                       "queda en el proyecto.")
+    _check_worktree_rel(rel, ctx.root, ctx.cfg, ctx.environ)
 
 
 def _check_deny_rules(name: str, args: list[str], ctx: _Ctx) -> None:

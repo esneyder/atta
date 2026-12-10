@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -200,6 +201,8 @@ class Encoding(Base):
 class InitRegistersTests(Base):
     def run_init(self, *extra):
         root = self.project("nuevo")
+        subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True,
+                       stdin=subprocess.DEVNULL)
         code, out, err = run_cli("--project", str(root), "init", "--no-github", *extra)
         return root, code, out, err
 
@@ -219,7 +222,8 @@ class InitRegistersTests(Base):
 
     def test_check_does_not_register(self):
         root = self.project("nuevo")
-        run_cli("--project", str(root), "init", "--check")
+        code, _, _ = run_cli("--project", str(root), "init", "--check")
+        self.assertEqual(code, 1)  # not a git repo: --check writes nothing, so it still runs
         self.assertFalse((self.home / "watch.json").exists())
 
     def test_broken_registry_is_a_warning_not_a_failure_of_init(self):
@@ -229,6 +233,109 @@ class InitRegistersTests(Base):
         self.assertEqual(code, 1)
         self.assertIn("no pude registrar el proyecto en la máquina", err)
         self.assertTrue((root / "atta" / "config.json").exists())
+
+
+class InitOutsideGitTests(Base):
+    MSG = ("atta init: {root} no es un repositorio git y Atta no escribió nada. Corre `git init` "
+           "ahí o pasa --allow-no-git si de verdad quieres preparar esta carpeta.\n")
+
+    def empty_dir(self):
+        d = self.project("sin-git")
+        self.assertEqual(os.listdir(d), [])
+        return d
+
+    def test_refuses_outside_git_and_writes_nothing(self):
+        root = self.empty_dir()
+        code, out, err = run_cli("--project", str(root), "init", "--no-github")
+        self.assertEqual((code, out, err), (2, "", self.MSG.format(root=root)))
+        self.assertEqual(os.listdir(root), [])
+        self.assertFalse((self.home / "watch.json").exists())
+
+    def test_allow_no_git_proceeds(self):
+        root = self.empty_dir()
+        code, out, err = run_cli("--project", str(root), "init", "--no-github", "--allow-no-git")
+        self.assertEqual(code, 0, err)
+        self.assertTrue((root / "atta" / "config.json").exists())
+        self.assertTrue((root / "AGENTS.md").exists())
+
+    def test_check_stays_allowed_outside_git(self):
+        root = self.empty_dir()
+        code, _, err = run_cli("--project", str(root), "init", "--check")
+        self.assertNotEqual(code, 2, err)
+        self.assertEqual(os.listdir(root), [])
+
+    def test_help_names_the_option(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.suppress(SystemExit):
+            cli.main(["init", "--help"])
+        self.assertIn("--allow-no-git", out.getvalue())
+
+
+FAKEGH = Path(__file__).resolve().parent / "fakegh" / "fakegh.py"
+OTHER = "0123456789ab"
+
+
+class InitOtherFactoryTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.root = self.project("clon")
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True, capture_output=True,
+                       stdin=subprocess.DEVNULL)
+        self.state = self.tmp / "fakegh.json"
+        patcher = mock.patch.dict(os.environ, {"ATTA_GH": str(FAKEGH),
+                                               "FAKEGH_STATE": str(self.state)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def set_gh(self, **state):
+        self.state.write_text(json.dumps({"user": "operador", "repo": {"name": "clon"},
+                                          "repo_labels": [], **state}), encoding="utf-8")
+
+    def issues(self, *bodies):
+        return {"issues": {str(i): {"number": i, "title": "t", "state": "OPEN",
+                                    "labels": [{"name": "atta"}],
+                                    "comments": [{"author": {"login": "operador"}, "body": b}]}
+                           for i, b in enumerate(bodies, 3)}}
+
+    def init(self):
+        return run_cli("--project", str(self.root), "init")
+
+    def test_foreign_mark_does_not_register_and_says_why(self):
+        self.set_gh(**self.issues(f"<!-- atta factory={OTHER} -->\nhola"))
+        code, out, err = self.init()  # exit 1 is fine: no develop on origin in this fixture
+        self.assertFalse((self.home / "watch.json").exists())
+        self.assertIn(f"máquina: NO registré el proyecto en watch: la cola ya tiene marcas de otra "
+                      f"fábrica ({OTHER} en #3)", out)
+        self.assertIn(f"`atta watch add {self.root}`", out)
+        self.assertTrue((self.root / "atta" / "config.json").exists())  # init itself went on
+
+    def test_no_marks_registers(self):
+        self.set_gh(**self.issues("hola", "<!-- atta -->\nviejo"))
+        code, out, err = self.init()  # exit 1 is fine: no develop on origin in this fixture
+        self.assertIn("máquina: registrado como «clon»", out)
+        self.assertEqual(self.stored()["projects"], [{"path": str(self.root), "name": "clon"}])
+
+    def test_own_mark_registers(self):
+        from atta.spine import factory, project
+        jobs = project.jobs_dir(self.root)
+        jobs.mkdir(parents=True)
+        (jobs / ".factory").write_text(OTHER + "\n", encoding="utf-8")
+        self.set_gh(**self.issues(f"<!-- atta factory={OTHER} -->\nmío"))
+        code, out, err = self.init()  # exit 1 is fine: no develop on origin in this fixture
+        self.assertIn("máquina: registrado como «clon»", out)
+
+    def test_gh_failure_warns_and_registers_as_before(self):
+        self.set_gh(fail={"issue list": "HTTP 502"})
+        code, out, err = self.init()
+        self.assertIn("no pude revisar si otra fábrica comenta en la cola (HTTP 502)", err)
+        self.assertEqual(self.stored()["projects"], [{"path": str(self.root), "name": "clon"}])
+
+    def test_no_github_skips_the_check_and_registers(self):
+        self.set_gh(**self.issues(f"<!-- atta factory={OTHER} -->\nhola"))
+        code, out, err = run_cli("--project", str(self.root), "init", "--no-github")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.stored()["projects"], [{"path": str(self.root), "name": "clon"}])
+        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8")).get("calls", []), [])
 
 
 if __name__ == "__main__":

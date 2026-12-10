@@ -9,6 +9,7 @@ Detection happens after the other factory's first comment: it is not an atomic l
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -175,3 +176,19 @@ def foreign_by_issue(rows, own_id: str | None, *, unverified: list | None = None
             if mine and unverified is not None and other not in unverified:
                 unverified.append(other)
     return {k: sorted(v) for k, v in out.items()}
+
+
+def scan_queue(proc, own_id: str | None, *, operator: str | None = None, cwd=None):
+    """Parse a finished `gh issue list --json number,comments` (`proc`, None when it did not run)
+    and look for other factories: `(rows, {other id: [issue numbers]}, unverified ids)`, or None
+    when the list could not be read. Shared by `atta doctor` and `atta init` (U21, U22)."""
+    try:
+        rows = json.loads(proc.stdout) if proc is not None and proc.returncode == 0 else None
+    except json.JSONDecodeError:
+        rows = None
+    if not isinstance(rows, list):
+        return None
+    unverified: list[str] = []
+    found = foreign_by_issue(rows, own_id, operator=operator, check_write=True,
+                             unverified=unverified, cwd=cwd)
+    return rows, found, unverified

@@ -93,6 +93,7 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | Una máquina lista con dos comandos (U1): `atta init` registra el proyecto en `watch.json` y `atta watch install` instala el servicio de usuario (macOS, Linux, Windows) que mantiene un `atta work` por proyecto | ✅ U1 (el servicio no se ha corrido aún en un Linux ni un Windows reales) |
 | Un hormiguero para toda la máquina (U2): `atta-board --machine` con los jobs de todos los proyectos, filtro y conductor por proyecto; `--project` sigue igual | ✅ U2 |
 | Un equipo en un repo (U21): una fábrica por repositorio, autor en cada job y label `by:@login`, el autor con permiso de escritura destraba sus jobs, filtro «Persona» en el hormiguero, menciones `@autor`, turnos por autor en la cola y aviso de otra fábrica (§5.7) | ✅ U21 (probado en vivo con dos cuentas en el sandbox) |
+| Guard sin huecos: `cp`/`mv`/`install` revisados, destinos con llaves o backticks negados (U20) y cada agente atado a su job con `ATTA_JOB_ID` (C5); `atta init` se niega fuera de git (U23) y no registra una segunda fábrica (U22); un reintento por artefacto mal formado en todos los roles (U24) | ✅ U20, C5, U22-U24 |
 | Hormiguero en la nube (U3) | ⏳ backlog U3 |
 | Aviso cuando un job espera a una persona (U11): notificación del sistema y webhook, recordatorios | ✅ U11 |
 | Pi como segundo runtime, benchmark | ⏳ F5-F6 |
@@ -529,12 +530,13 @@ existe y es distinto se respeta y se reporta como «ya existe, la dejé igual: �
 | `--check` | No escribe nada ni usa la red: compara lo que `atta init` escribiría (agentes con sus modelos resueltos, skill, comando `/atta`, menús `/atta:*`, hook del guard) con los archivos del proyecto. Dice «al día» y sale `0`, o lista cada archivo como `falta:` o `distinto:`, sugiere `atta init --force` y sale `1`. No se combina con `--force` ni con `--ci` (sale `2`, sin escribir nada) |
 | `--no-github` | No verifica `origin/develop` ni crea labels (sin red) |
 | `--ci` | Crea `.github/workflows/atta-checks.yml`: un workflow de GitHub Actions (ubuntu-latest) que corre los checks de `atta/checks.json` en cada pull request hacia `develop` (la rama de integración configurada) y en cada push a ella. No necesita Atta: un script de Python (solo biblioteca estándar) lee `checks.json` cuando corre el CI, así que cambiar los checks no obliga a regenerar nada; respeta `shell` y `timeout_s` (y falla con los mismos errores de configuración que el Filtro: un `shell` sin `linux` ni `default`, o un `timeout_s` que no es un número mayor que 0), se detiene en el primer check que falla e ignora `when`. Si tus checks necesitan dependencias, agrega esos pasos al archivo. Nunca reemplaza uno existente (ni con `--force`: «ya existe, la dejé igual»). Sin `--ci`, `atta init` no toca `.github/` |
-| `--no-watch` | No registra el proyecto en la lista de la máquina (`watch.json`, sección 7.6). Sin esta opción, `atta init` lo registra solo, con el nombre de la carpeta; si ya estaba, dice «ya estaba registrado como «…»» |
+| `--no-watch` | No registra el proyecto en la lista de la máquina (`watch.json`, sección 7.6). Sin esta opción, `atta init` lo registra solo, con el nombre de la carpeta; si ya estaba, dice «ya estaba registrado como «…»». **No lo registra** si la cola ya tiene comentarios firmados por otra fábrica (U22: «NO registré el proyecto en watch: la cola ya tiene marcas de otra fábrica…», §5.7); si de verdad quieres esta fábrica, regístrala con `atta watch add`. Con `--no-github` esa revisión no corre y registra como antes; si `gh` falla, registra con un aviso (sale `1`) |
+| `--allow-no-git` | Prepara una carpeta que no es un repositorio git. Sin esta opción, `atta init` fuera de git **se niega sin escribir nada** y sale `2` (U23); `--check` no escribe y sigue permitido |
 | `--runtime claude-code` | Runtime de los agentes (hoy el único) |
 
 Códigos de salida: **`0`** ok · **`1`** aviso de GitHub (falta `develop` en `origin` o no se pudo crear
-una label; los archivos sí se escribieron) · **`2`** rechazado, por ejemplo un `.claude/settings.json`
-que no es JSON válido: todo se valida antes de escribir, así que no cambia nada.
+una label; los archivos sí se escribieron) · **`2`** rechazado, por ejemplo una carpeta que no es un repositorio git (sin `--allow-no-git`) o un
+`.claude/settings.json` que no es JSON válido: todo se valida antes de escribir, así que no cambia nada.
 
 Si falta `develop` en `origin`, el aviso es: «Atta: no encontré la rama develop en origin. Atta integra
 solo en develop (nunca en main): crea develop en origin y vuelve a correr `atta init`.».
@@ -876,7 +878,14 @@ una máquina virtual. La respuesta de la Exploradora se guarda con
 agente que falla por otra causa (no cuota, rate limit ni red); un `atta save-artifact` o
 `atta model-failed` que sale `2`; un `run` que sale `2` u otra cosa distinta de `0` y `1`. Ante
 cuota, rate limit o red el conductor corre `atta model-failed` (una vez por agente) y `atta next`
-relanza con el siguiente modelo de la cadena (sección 5.4). Un job detenido **no se reintenta**
+relanza con el siguiente modelo de la cadena (sección 5.4). **Un reintento por artefacto (U24):**
+antes de detenerse por un artefacto que falta o viene mal formado (el mismo `spawn` repetido, o un
+`atta save-artifact` de la Exploradora que sale `2`), el conductor relanza **una vez** al mismo
+agente con un recordatorio del formato (un solo bloque entre `<<<ATTA-ARTIFACT` y
+`ATTA-ARTIFACT>>>`, o escribir el archivo en la ruta exacta). El reintento usado queda en
+`atta/jobs/.work/retries.json` por job y etapa, así que reiniciar el conductor no da otro; el
+segundo fallo detiene el job con el mismo motivo de siempre. Además, `save-artifact` ignora una
+apertura `<<<ATTA-ARTIFACT` repetida y vacía después del cierre. Un job detenido **no se reintenta**
 hasta que cambie su etapa (alguien lo movió) o reinicies el conductor; `atta work --status` lo
 muestra como «detenido (misma etapa): reinicia el conductor o mueve el job».
 
@@ -1158,7 +1167,7 @@ un archivo `.py` se corre con el mismo Python): así los tests usan un `gh` fals
 
 ### 7.1 Ciclo de vida
 
-#### `init [--force | --check] [--no-github] [--runtime claude-code]`
+#### `init [--force | --check] [--no-github] [--no-watch] [--ci] [--allow-no-git] [--runtime claude-code]`
 
 Prepara el proyecto. Ver sección 4. Con `--check` no escribe nada: dice si los archivos de Claude
 Code del proyecto están al día con esta versión de Atta (`0` al día, `1` hay diferencias, `2`
@@ -1297,7 +1306,11 @@ Si perdiste `atta/jobs/.factory`, la fábrica no reconoce sus propios comentario
 misma: escribe en `atta/jobs/.factory` el id que muestra el mensaje y vuelve a intentar (el mensaje nombra la ruta real de la carpeta de jobs en uso, relativa al proyecto cuando está dentro de él). Un
 `.factory` que existe pero no se puede leer da un error en vez de crear un id nuevo (también en `atta start`: «el archivo existe pero no se puede leer»; arregla los permisos, p. ej. `chmod u+r`). **Límite:** detecta después del primer comentario de la otra fábrica; no es un candado
 atómico, y una carrera exacta entre dos fábricas sigue siendo posible. `atta queue` no la mira (su
-`gh issue list` no trae comentarios y pedirlos costaría una llamada por issue).
+`gh issue list` no trae comentarios y pedirlos costaría una llamada por issue). `atta init` sí la
+mira antes de registrar el proyecto en `atta watch` (U22): en un clon del repositorio compartido no
+registra si hay marcas de otra fábrica, así un desarrollador no levanta una segunda fábrica sin
+querer. **Los desarrolladores no corren `atta init` sobre el repositorio compartido**: solo la
+máquina de la fábrica lo hace; el resto crea tickets en GitHub.
 
 **Turnos por autor.** Entre los issues que pueden arrancar ya (sin job y sin esperar dependencias ni
 archivos compartidos), el cupo libre se reparte en orden circular por autor y no solo por número de
@@ -3065,6 +3078,12 @@ Y, para un comando de configuración aprobable:
 - fuera del proyecto, dentro de la carpeta temporal del sistema (nunca la raíz de una unidad ni tu
   carpeta de usuario).
 
+**Cada agente, en su job (C5).** El conductor lanza cada agente con `ATTA_JOB_ID=<id>` en su
+entorno, y el hook lo hereda: ese agente solo escribe en el worktree y los artefactos de **su** job
+(«Este agente trabaja en el job 7-a; no puede escribir en el job 9-b.»). Un `ATTA_JOB_ID` inválido
+bloquea toda escritura en jobs. Sin la variable (una sesión con `/atta run`) cualquier job activo
+sigue permitido, como antes.
+
 Todo lo demás se bloquea: `config.json`, `checks.json`, `job.json`, `events.jsonl`, `.claude/**`, el
 checkout principal, otros proyectos. En Windows también los streams alternos (`a:b`), puntos o
 espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de dispositivo (`\\?\`).
@@ -3119,9 +3138,24 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
 - comandos de despliegue: `guard.deny_commands` de `config.json` o, si no está, la lista por defecto
   (`kubectl apply`, `helm install`, `terraform apply`, `vercel --prod`, `docker push`, `npm publish`,
   `gh workflow run`, …);
-- escribir con `>`, `>>`, `tee`, `Out-File`, `Set-Content`, `Add-Content` o `Tee-Object` dentro del
-  proyecto pero fuera del worktree de un job activo, en rutas protegidas o en `.git`. Fuera del
-  proyecto (carpetas temporales) se permite;
+- escribir con `>`, `>>`, `tee`, `cp`, `mv`, `install`, `Out-File`, `Set-Content`, `Add-Content` o
+  `Tee-Object` dentro del proyecto pero fuera del worktree de un job activo, en rutas protegidas o en
+  `.git`. Fuera del proyecto solo se permite la carpeta temporal del sistema. El destino de `cp`,
+  `mv` e `install` se revisa con la regla de «todas las palabras»: toda palabra que no empiece por
+  `-` (operandos y valores de opciones por igual) y el valor pegado a `-t…`/`--opción=valor` cuentan
+  como destino, porque GNU y BSD no coinciden en la aridad de las opciones. Por diseño se niega
+  copiar desde un origen fuera del proyecto y de la carpeta temporal (usa la herramienta Read), o
+  desde el checkout principal si la sesión está en la raíz; un `{}` literal de `find -exec`/`xargs`
+  como última palabra sin `-t` es un destino desconocido y se niega; y una línea con una palabra
+  que empiece por `#` (comentario) revisa todas sus palabras, así que un comentario que nombre una
+  ruta externa se niega. Cualquier llave sin comillas en una palabra de `cp`/`mv`/`install` se
+  niega (usa rutas literales, una copia por archivo o un bucle; solo el `{}` literal pasa, y como
+  origen). Una palabra con `$`, `%` o backtick se acepta únicamente como origen
+  (`cp "$f" dst/`), nunca como destino ni como valor de `-t`. Quedan sin revisar los destinos con
+  glob, zsh `>!`, un `xargs -I@` con otra cadena de reemplazo y los lanzadores no modelados;
+- un destino de escritura con variables (`$`, `%`), llaves, backticks o `$(…)` en cualquier parte
+  (`<tmp>/{a,../x}`, `` <tmp>/a`cmd` ``): la shell lo expandiría a una ruta que el guard no ve. Usa
+  una ruta literal (U20);
 - **solo para subagentes** (con `agent_id` o `agent_type` `atta-*`): cualquier comando de shell cuyo
   texto nombre un componente de ruta `.claude` (`.claude/settings.json`, `./.claude/agents`,
   `<raíz>/.claude`), `atta/config.json` o `atta/checks.json`. Cubre `cp`, `mv`, `sed -i`,
@@ -3132,13 +3166,22 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
 
 **Límites conocidos** (no se detectan):
 
+- **U25 (abierto):** el destino de `cp`/`mv`/`install` todavía se puede esconder detrás de una
+  palabra que el tokenizador corta: puntuación entre comillas o escapada (`cp a ';' /etc/`,
+  `cp a \< /etc/`), backticks sin comillas, sustitución de procesos o calificadores de glob de zsh
+  (`cp <(x) /etc/x`, `cp a(N) /etc/x`); detrás de un `{}` entre comillas dentro del destino
+  (`xargs -I{} cp a '{}/x'`); con destinos `~-`, `~+`, `~N` o `=cmd` de zsh; con un `-t` tardío en
+  BSD (`cp a -t x $D`), y con una variable que se parte en opciones (`X='-t /etc'; cp $X a b`).
+  También `echo /etc/x | xargs -I{} tee {}`. Además, `cp ${f} dst/` (llaves sin comillas) se niega:
+  usa `"${f}"`;
 - el guard no es un sandbox: acceso a la red, instalar paquetes y programas arbitrarios quedan
   fuera de su alcance (corre `atta work` con un usuario dedicado, un contenedor o una VM);
 - nombres armados en tiempo de ejecución (`'.cl'+'aude'`, `cd atta && sed -i x config.json`): la
   regla de `.claude/` y `atta/config.json` lee el texto del comando. La verificación de integridad
   del conductor detecta después un cambio en el cableado, pero no uno que el agente haga y deshaga
   dentro de la misma corrida, ni cambios en `atta/checks.json`;
-- escrituras de otros programas fuera de esos nombres: `cp`, `mv`, `sed -i`, `rm`, `install`, `git apply`, hard links;
+- escrituras de otros programas fuera de esos nombres: `sed -i`, `rm`, `ln`, `dd of=`, `rsync`,
+  `tar -C`, `curl -o`, `git apply`, hard links (`cp`, `mv` e `install` sí se revisan, U20);
 - otros intérpretes (`python -c`, `node -e`, `perl -e`, `ruby -e`) y scripts desde archivo
   (`bash deploy.sh`, `pwsh -File x.ps1`, `python x.py`, `make`): su contenido no se lee;
 - comandos armados en tiempo de ejecución: `X=push; git $X …`, expansión de llaves, globbing, alias o

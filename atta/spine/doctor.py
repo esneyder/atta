@@ -576,18 +576,13 @@ def _other_factory(r: Report, root: Path, cfg: dict, jobs_dir=None, operator=Non
     this checkout is read, never created (a checkout that never commented owns no id)."""
     proc = _proc([*github.command(), "issue", "list", "--label", cfg["labels"]["queue"],
                   "--state", "open", "--json", "number,comments", "--limit", str(LIST_LIMIT)], root)
-    try:
-        rows = json.loads(proc.stdout) if proc is not None and proc.returncode == 0 else None
-    except json.JSONDecodeError:
-        rows = None
-    if not isinstance(rows, list):
+    own = factory.read_id(jobs_dir if jobs_dir is not None else project.jobs_dir(root))
+    scanned = factory.scan_queue(proc, own, operator=operator, cwd=root)
+    if scanned is None:
         r.warn(f"no pude revisar si otra fábrica comenta en la cola: {_last_line(proc)}",
                "Revisa gh issue list en el proyecto.")
         return
-    own = factory.read_id(jobs_dir if jobs_dir is not None else project.jobs_dir(root))
-    unverified: list[str] = []
-    found = factory.foreign_by_issue(rows, own, operator=operator,
-                                       check_write=True, unverified=unverified, cwd=root)
+    rows, found, unverified = scanned
     seen = f" (revisé los primeros {LIST_LIMIT} issues de la cola)" if len(rows) >= LIST_LIMIT else ""
     if not found:
         r.ok(f"ninguna otra fábrica comenta en los issues de la cola{seen}")
