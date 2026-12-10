@@ -228,6 +228,14 @@ def _safe_name(text) -> str:
     return "_" if set(name) <= {"."} else name
 
 
+RETRIES_FILE = "retries.json"   # U24: the artifact re-spawns already spent (never granted twice)
+RETRY_REMINDER = (
+    "\n\nREMINDER: your previous run left no valid artifact. Your reply must contain exactly one "
+    "block between a line `<<<ATTA-ARTIFACT` and a line `ATTA-ARTIFACT>>>` (open the block once, "
+    "close it once, nothing repeated), or, if your role writes a file, the artifact file must be "
+    "written at the exact path given above.")
+
+
 def work_dir(jobs_root) -> Path:
     return Path(jobs_root) / WORK_DIR
 
@@ -306,6 +314,7 @@ class Conductor:
         self._wiring = wiring_fingerprint(self.root)
         self._tampered: str | None = None   # sticky: set once the guard wiring changed
         self._wiring_lock = threading.Lock()
+        self._retry_lock = threading.Lock()
 
     def _wiring_changed(self) -> str | None:
         """The stop message when the guard wiring differs from the start (and for ever after
@@ -587,14 +596,18 @@ class Conductor:
                     key = tuple((s["agent"], s["model"], s["prompt"]) for s in spawns)
                 except (KeyError, TypeError):
                     return "stopped", "atta next devolvió un spawn incompleto"
-                if key == previous:
+                retry = False
+                if key == previous and self._take_retry(jid, key):
+                    # U24: one re-spawn with a format reminder before giving up.
+                    retry = True
+                elif key == previous:
                     names = ", ".join(a for a, _, _ in key)
                     return "stopped", (f"atta next repite el mismo spawn ({names}, mismo modelo y "
                                        "mismo prompt) justo después de que terminó: no escribió "
                                        "su artefacto")
                 if not self._ensure_slot(jid):
                     return "interrumpido", "el conductor se está deteniendo"
-                reason = self._spawn(jid, kind, key)
+                reason = self._spawn(jid, kind, key, retry)
                 if reason == "timeout":
                     previous = None
                 elif reason:
@@ -633,18 +646,44 @@ class Conductor:
                 continue
             return "stopped", f"acción desconocida de atta next: {kind}"
 
-    def _spawn(self, jid, kind, key) -> str | None:
-        """Run the agents; None = ask `atta next` again, "timeout" = the same, else a stop reason."""
+    def _take_retry(self, jid, key) -> bool:
+        """U24: grant the one re-spawn of (job, stage entry, agents) after a missing or malformed
+        artifact. The grant is persisted (RETRIES_FILE under the conductor dir) before it is
+        used, so restarting the conductor never gives a second one. False = already spent."""
+        stage_since = ""
+        try:
+            stage_since = str(self.jobs.load(jid).get("stage_since", ""))
+        except Exception:  # noqa: BLE001 - an unreadable job.json just keys on the stage alone
+            pass
+        mark = "|".join([jid, str(self._stage(jid)), stage_since] + [a for a, _, _ in key])
+        with self._retry_lock:
+            used = _read_json(self.dir / RETRIES_FILE) or {}
+            if mark in used:
+                return False
+            used[mark] = to_iso(utcnow())
+            try:
+                _write_json(self.dir / RETRIES_FILE, used)
+            except OSError:
+                return False  # cannot persist the grant: never retry without the record
+        self.log(jid, "reintento", "el agente no dejó su artefacto: lo lanzo una vez más con el "
+                                   "recordatorio de formato")
+        return True
+
+    def _spawn(self, jid, kind, key, retry=False) -> str | None:
+        """Run the agents; None = ask `atta next` again, "timeout" = the same, else a stop reason.
+        `retry` appends RETRY_REMINDER to every prompt (the one re-spawn, U24)."""
         reason = self._wiring_changed()
         if reason:
             return reason
+        if retry:
+            key = tuple((a, m, p + RETRY_REMINDER) for a, m, p in key)
         limit = self._limit(jid)
         names = ", ".join(a for a, _, _ in key)
         self.log(jid, f"spawn {names}", f"modelo {', '.join(m for _, m, _ in key)}")
         if kind == "spawn":
-            results = [runner.run_agent(self.root, *key[0], limit)]
+            results = [runner.run_agent(self.root, *key[0], limit, job_id=jid)]
         else:
-            results = runner.run_group(self.root, list(key), limit)
+            results = runner.run_group(self.root, list(key), limit, job_id=jid)
         for r in results:
             line = r.status + (f" ({r.reason})" if r.reason else "")
             if r.status == "ok" and r.reply.strip():
@@ -658,7 +697,8 @@ class Conductor:
             denial = (r.detail if r.status == "guard-deny" else r.guard) or None
             if r.status == "model-failed" and r.permission_denials:
                 try:
-                    denial = runner._guard_denial(self.root, r.agent, r.permission_denials)
+                    denial = runner._guard_denial(self.root, r.agent, r.permission_denials,
+                                                   job_id=jid)
                 except Exception as exc:  # noqa: BLE001
                     return f"No se pudo consultar el guard sobre {r.agent}: {exc}"
             if denial:
@@ -671,6 +711,8 @@ class Conductor:
             if r.agent == "atta-exploradora" and (r.status == "ok"
                                                   or (r.status == "guard-deny" and r.reply)):
                 reason = self._save_intake(jid, r.reply)
+                if reason and not retry and kind == "spawn" and self._take_retry(jid, key):
+                    return self._spawn(jid, kind, key, True)  # U24: the one retry
                 if reason:
                     return reason
             elif r.status == "model-failed":

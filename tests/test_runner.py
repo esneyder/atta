@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import time
 import unittest
@@ -460,6 +461,51 @@ class GroupTests(RunnerBase):
 
     def test_empty_group(self):
         self.assertEqual(runner.run_group(self.root, [], 5), [])
+
+
+class JobEnvTests(RunnerBase):
+    """C5: the conductor binds each agent to its job through ATTA_JOB_ID."""
+
+    def envs(self, call):
+        seen = []
+        real = subprocess.Popen
+
+        def spy(*a, **kw):
+            seen.append(kw.get("env"))
+            return real(*a, **kw)
+        self.set_plan(default={"json": ok_json("hecho")})
+        with mock.patch.object(runner.subprocess, "Popen", spy):
+            call()
+        return seen
+
+    def test_run_agent_sets_the_job_id(self):
+        env, = self.envs(lambda: runner.run_agent(self.root, "atta-x", "haiku", "p", 30,
+                                                   job_id="7-agregar-csv"))
+        self.assertEqual(env["ATTA_JOB_ID"], "7-agregar-csv")
+        self.assertIn("ATTA_CONDUCTOR", env)
+
+    def test_run_group_sets_the_job_id_on_every_agent(self):
+        envs = self.envs(lambda: runner.run_group(
+            self.root, [("atta-a", "haiku", "p"), ("atta-b", "haiku", "p")], 30,
+            job_id="7-agregar-csv"))
+        self.assertEqual([e["ATTA_JOB_ID"] for e in envs], ["7-agregar-csv"] * 2)
+
+    def test_without_a_job_an_inherited_job_id_is_dropped(self):
+        with mock.patch.dict(os.environ, {"ATTA_JOB_ID": "1-heredado"}):
+            env, = self.envs(lambda: runner.run_agent(self.root, "atta-x", "haiku", "p", 30))
+        self.assertFalse("ATTA_JOB_ID" in env, "ATTA_JOB_ID heredado en el entorno del agente")
+
+    def test_guard_denial_is_replayed_with_the_job_id(self):
+        seen = []
+
+        def spy(hook, **kw):
+            seen.append(kw)
+            return None
+        with mock.patch.object(runner.guard, "decide", spy):
+            runner._guard_denial(self.root, "atta-x", [DENIAL], job_id="7-agregar-csv")
+            runner._guard_denial(self.root, "atta-x", [DENIAL])
+        self.assertEqual(seen[0]["environ"]["ATTA_JOB_ID"], "7-agregar-csv")
+        self.assertEqual(seen[1], {})
 
 
 if __name__ == "__main__":

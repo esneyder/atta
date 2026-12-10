@@ -377,6 +377,7 @@ class CITest(InitBase):
         self.assertNotIn("creé:", out)
 
     def test_cli_registers_the_ci_option(self):
+        git("init", "-q", cwd=self.root)  # outside a git work tree init refuses (U23)
         out = io.StringIO()
         with mock.patch.dict(os.environ, {}), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -998,6 +999,7 @@ class RegisterTest(TempDirMixin, unittest.TestCase):
     def test_cmd_init_uses_args_root(self):
         root = self.tmp / "p"
         root.mkdir()
+        git("init", "-q", cwd=root)  # outside a git work tree init refuses (U23)
         args = self.parser().parse_args(["init", "--no-github"])
         args.root = root
         with contextlib.redirect_stdout(io.StringIO()):

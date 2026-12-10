@@ -645,6 +645,271 @@ class OutsideShellWriteTests(GuardBase):
             with self.subTest(cmd=cmd):
                 self.assertAllowed(self.bash_reason(cmd, tool="PowerShell", cwd=self.wt))
 
+    def test_cp_mv_install_destination_checked_like_redirect(self):
+        """S1: the destination of cp/mv/install is checked like a `>` target."""
+        out = (self.systmp.parent / "fuera").as_posix()
+        tmp = self.systmp.as_posix()
+        denied = (
+            "cp a /etc/x", f"cp a {out}/x", "mv a /etc/x", "install a /etc/x",
+            "install -m 644 a /etc/x", "cp a ../x",
+            "cp -t /etc a b", "cp --target-directory=/etc a", "cp --target-directory /etc a",
+            "mv -t/etc a", "cp -rt /etc a", "cp -- a /etc/x", "cp -- -a /etc/x",
+            "sudo cp a /etc/x", "echo y && cp a /etc/x", "install -d /etc/x",
+            f"cp a {tmp}/ok {out}/x",
+        )
+        for cmd in denied:
+            with self.subTest(cmd=cmd):
+                self.assertDenied(self.bash_reason(cmd, cwd=self.wt), "carpeta temporal")
+        # All-words rule: a source in the main checkout is a candidate too, so the sources here
+        # are system-temp paths and only the destination can be refused.
+        self.assertDenied(self.bash_reason(f"cp -r {tmp}/src .git/x", cwd=self.root), ".git")
+        self.assertDenied(self.bash_reason(f"cp {tmp}/a {tmp}/b .git/x", cwd=self.root), ".git")
+        self.assertDenied(self.bash_reason(f"cp {tmp}/a atta/checks.json", cwd=self.root),
+                          "protegida")
+        allowed = (
+            f"cp a {tmp}/x", f"mv a {tmp}/x", f"install -m 644 a {tmp}/x",
+            f"cp -t {tmp} a b", f"cp --target-directory={tmp} a", "cp a out.txt",
+            f"cp -r src {tmp}/dst", f"cp -- a {tmp}/x", f"cp {tmp}/a b.txt",
+            f"cp {self.wt.as_posix()}/a {self.wt.as_posix()}/b", "cp a",
+        )
+        self.allowed_all(allowed, cwd=self.wt)
+        wt_dest = f".worktrees/{JID}/x"
+        self.assertAllowed(self.bash_reason(f"cp {tmp}/a {wt_dest}", cwd=self.root))
+        # Flipped by the all-words decision (fail closed, no option-arity table): a source
+        # outside the project and the system temp folder, or in the main checkout when cwd is
+        # the root, is a candidate destination and is denied.
+        self.assertDenied(self.bash_reason("cp /etc/hosts out.txt", cwd=self.wt))
+        self.assertDenied(self.bash_reason(f"cp a {wt_dest}", cwd=self.root))
+
+    def test_glued_option_values_are_checked_without_the_option_text(self):
+        """`--opt=value` / `-tVALUE`: only the value is a path (a `C:` in it is no NTFS stream)."""
+        for args, want in (
+            (["--target-directory=C:/x/d", "a"], ["C:/x/d", "a"]),
+            (["--target-dir=C:/x/d", "a"], ["C:/x/d", "a"]),
+            (["-tC:/x/d", "a"], ["C:/x/d", "a"]),
+            (["-rtC:/x/d", "a"], ["C:/x/d", "a"]),
+            (["--suffix=.bak", "a", "b"], [".bak", "a", "b"]),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(guard._copy_destinations("cp", args), want)
+        # B7 stays: a dash-led word with a `/` that is not an option value is checked whole.
+        self.assertIn("-d/../../x", guard._copy_destinations("cp", ["-d/../../x", "a"]))
+        self.assertIn("--x/../y", guard._copy_destinations("cp", ["--x/../y", "a"]))
+
+    def test_glued_target_directory_with_a_drive_passes_the_windows_rules(self):
+        tmp = self.systmp.as_posix()
+        with mock.patch.object(guard, "IS_WINDOWS", True), \
+                mock.patch.object(guard.os.path, "splitdrive",
+                                  side_effect=lambda p: (p[:2], p[2:]) if p[1:2] == ":" else ("", p)):
+            for cmd in (f"cp --target-directory={tmp} a", f"cp -t{tmp} a"):
+                with self.subTest(cmd=cmd):
+                    self.assertAllowed(self.bash_reason(cmd, cwd=self.wt))
+
+    def test_copier_destination_survives_redirects_comments_and_late_options(self):  # S1
+        out = (self.systmp.parent / "fuera").as_posix()
+        tmp = self.systmp.as_posix()
+        self.denied_all((
+            "cp a /etc/x 2>&1", "cp a /etc/x 2>/dev/null", "cp a /etc/x 2> err.log",
+            "cp a /etc/x 1>&2", "cp a /etc/x >/dev/null 2>&1", "mv a /etc/x 2>/dev/null",
+            "install a /etc/x 2>&1", "cp a /etc/x # nota", f"cp a /etc/x # {tmp}/ok",
+            f"cp a -S {out}/", f"mv a -S {out}/", f"install a -m {out}/",
+            f"install a -o {out}/", f"cp a --suffix {out}/", f"cp {{-t,/etc}} a {tmp}/",
+            f"install --directory /etc/x {tmp}/y"), cwd=self.wt)
+        (self.wt / "sub").mkdir()
+        self.allowed_all(("cp sub/a .", "cp sub/a ./", "mv sub/a .", "cp -v a b 2>&1",
+                          "cp a b > /dev/null", "cp a b # nota"), cwd=self.wt)
+        # Fail closed: comments are not stripped, so braces in a comment word are a candidate
+        # destination the guard cannot verify (flipped from allowed: it relied on stripping).
+        self.denied_all(("cp a b # {note}",), cwd=self.wt)
+        self.allowed_all(("cp a ..",), cwd=self.wt / "sub")
+        self.allowed_all((f"cp {tmp}/a .worktrees/{JID}/",), cwd=self.root)
+        # Flipped by the all-words decision: from the main checkout the relative source `a` is a
+        # candidate destination in the project (outside any worktree), so it is denied.
+        self.denied_all((f"cp a .worktrees/{JID}/",), cwd=self.root)
+
+    def test_copier_brace_target_denied_behind_redirects_and_wrappers(self):  # S2
+        ev = f"{self.systmp.as_posix()}/{{a,../../evil/f}}"
+        for cmd in (f"cp a {ev} 2>&1", f"cp a {ev} 2>/dev/null", f"cp a {ev} > log.txt",
+                    f"cp a {ev} </dev/null", f"mv a {ev} >&2", f"install a {ev} 2>&1",
+                    f"sudo -u root cp a {ev}", f"timeout 5 cp a {ev}", f"nice -n 5 cp a {ev}",
+                    f"env -u X cp a {ev}", f"xargs -I % cp % {ev}",
+                    f"find . -exec cp x {ev} \\;", f"eval cp a {ev}", f'c"p" a {ev}',
+                    f"echo x | sudo -u root tee {ev}", f"cp a {ev} # x"):
+            with self.subTest(cmd=cmd):
+                self.assertDenied(self.bash_reason(cmd, cwd=self.wt))
+
+    def test_braces_backticks_and_substitution_in_write_target_denied(self):
+        """S2: `{`, `}`, backticks and `$(` in a write target are refused on the raw text."""
+        tmp = self.systmp.as_posix()
+        denied = (
+            f"echo x > {tmp}/{{a,../evil/f}}",
+            f"echo x >> {tmp}/{{a,b}}",
+            f"echo x > {tmp}/a`echo /../evil/f`",
+            f"echo x > {tmp}/a$(echo /../evil/f)",
+            f"echo x 2> {tmp}/{{a,../e}}",
+            f"echo x &> {tmp}/{{a,../e}}",
+            f"echo x >{tmp}/{{a,../e}}",
+            f"echo x | tee {tmp}/{{a,../evil/f}}",
+            f"echo x | tee -a {tmp}/a`echo /../evil/f`",
+            f"cp a {tmp}/{{a,../evil/f}}",
+            f"cp a {tmp}/a$(echo /../evil/f)",
+            f"cp -t {tmp}/{{a,../evil}} a",
+            f"mv a {tmp}/a`echo /../evil/f`",
+            f"install a {tmp}/{{a,b}}",
+            "echo x > out/{a,b}",
+        )
+        for cmd in denied:
+            with self.subTest(cmd=cmd):
+                self.assertDenied(self.bash_reason(cmd, cwd=self.wt), "destino")
+        for cmd in (f"'x' | Out-File {tmp}/{{a,../e}}", f"Set-Content -Path {tmp}/a$(1) x",
+                    f"'x' > {tmp}/{{a,../e}}"):
+            with self.subTest(cmd=cmd):
+                self.assertDenied(self.bash_reason(cmd, tool="PowerShell", cwd=self.wt), "destino")
+
+    def test_braces_outside_write_targets_keep_outcome(self):
+        tmp = self.systmp.as_posix()
+        self.allowed_all(("echo {a,b}", "{ echo a; } > out.txt", f"{{ echo a; }} > {tmp}/o.txt",
+                          f"echo {{a,b}} > {tmp}/o.txt", "echo `echo a` > out.txt",
+                          "echo $(echo a) > out.txt", f"echo '{{a}}' > {tmp}/o.txt"), cwd=self.wt)
+        # Flipped by L7 (fail closed): an unquoted brace in any cp/mv/install word is denied.
+        self.denied_all(("{ echo a; } > /etc/x", "echo {a,b} > /etc/x", f"cp {{a,b}} {tmp}/"),
+                        cwd=self.wt)
+
+    def test_hash_inside_expansions_is_not_a_comment(self):  # S1, S2 (N1, N2)
+        self.denied_all((
+            "echo ${x:- # } > /etc/x", 'echo "$(echo "a # b")" > /etc/x',
+            'echo "${x:-" # "}" > /etc/x', "echo a\r# ; echo x > /etc/x",
+            "echo ${x:- # }; cp a /etc/x", "echo `echo a # b`; cp a /etc/x",
+            'echo "$(echo "a # b")"; cp a /etc/x', "echo a\r# ; cp a /etc/x"), cwd=self.wt)
+        # Known limit (pre-existing): ANSI-C quoting `echo $'a\\' # ' ; cp a /etc/x #'` desyncs.
+
+    def test_hash_forms_keep_their_outcome(self):  # S1, S2
+        self.denied_all(("echo '# x' > /etc/x", "echo a#b > /etc/x", "echo ${#x} > /etc/x",
+                         "echo $# > /etc/x", "echo \\# > /etc/x", "echo x > /etc/x # c",
+                         "echo a # c\ncp a /etc/x"), cwd=self.wt)
+        # Known limit (comments are not stripped, as on origin/develop): an apostrophe inside a
+        # comment desynchronises the quoting, e.g. "echo a # it's\necho x > /etc/x\n# '".
+        self.allowed_all(('git commit -m "fix #12"', 'echo "# title" > README.md',
+                          "grep -n '#' f > out.txt", "cp -r src/ dst/", "mv a b 2>/dev/null",
+                          "cp a 2", "echo 1 2>err.txt"), cwd=self.wt)
+
+    def test_copier_digit_operand_and_late_dir_options(self):  # S1 (N3, N4)
+        tmp = self.systmp.as_posix()
+        self.denied_all((f"cd /etc && cp {tmp}/a 2 >/dev/null",
+                         "install -d a -m /etc/x b"), cwd=self.wt)
+
+    def test_copier_options_with_gnu_bsd_arity_differences(self):  # S1 (N5)
+        tmp = self.systmp.as_posix()
+        self.denied_all(("cp --context -t /etc a", "mv --context -t /etc a",
+                         "install --strip-program -t a /etc/x"), cwd=self.wt)
+        self.allowed_all(("cp --context a b", f"cp --context -t {tmp}/d a",
+                          "install --strip-program=strip a b"), cwd=self.wt)
+
+    def test_eval_arguments_with_brace_expansion_denied(self):  # S2 (N6)
+        tmp = self.systmp.as_posix()
+        self.denied_all((f"eval 'cp a' {tmp}/{{a,../../evil/f}}",), cwd=self.wt)
+        self.allowed_all(("eval 'echo a'", "eval \"echo $x\""), cwd=self.wt)
+
+    def test_hash_inside_arithmetic_command_is_not_a_comment(self):  # S1, S2 (P1)
+        self.denied_all(("(( 1 # 2 )); echo x > /etc/x", "(( 1 # 2 )); cp a /etc/x",
+                         "for (( i=0 # ; i<1; i++ )); do cp a /etc/x; done"), cwd=self.wt)
+        self.allowed_all(("echo $((1+2)) > out.txt", "echo $((2#101)) > o.txt",
+                          "diff <(sort a) <(sort b) > d.txt", "cp a b # don't forget"),
+                         cwd=self.wt)
+
+    def test_target_option_after_operand_still_checks_the_last_word(self):  # S1 (P2)
+        tmp = self.systmp.as_posix()
+        self.denied_all((f"cp a -t {tmp}/ /etc/", f"mv a -t {tmp}/ /etc/",
+                         f"install a -t {tmp}/ /etc/", f"cp a --target-directory {tmp}/ /etc/",
+                         f"cp a --target-directory={tmp} /etc/", f"cp a -vt {tmp} /etc/"),
+                        cwd=self.wt)
+        self.allowed_all((f"cp -t {tmp} a b", "cp -t dst a b", f"cp a -t {tmp}/ dst/"),
+                         cwd=self.wt)
+
+    def test_control_character_does_not_fake_a_file_descriptor(self):  # S1 (P3)
+        tmp = self.systmp.as_posix()
+        self.denied_all((f"cd /etc && cp {tmp}/a \x012> {tmp}/l",
+                         f"cd /etc && cp {tmp}/a 2\x01> {tmp}/l"), cwd=self.wt)
+
+    def test_quoted_hash_word_does_not_hide_the_destination(self):  # S1 (H1)
+        tmp = self.systmp.as_posix()
+        self.denied_all(("cp a '#x' /etc/ # c", "cp a \\#x /etc/ # c", 'cp a "#" /etc/x/ # c',
+                         "mv a '#' /etc/ # x", "install a '#x' /etc/ # c",
+                         "sudo cp a '#x' /etc/ # c", "cp a '#x' /etc/ 2>&1 # c",
+                         f"cp a '#x' -t {tmp} /etc/ # c", "cp '#x' /etc/ # c",
+                         "cp a -S '#x' /etc/ # c"), cwd=self.wt)
+        self.allowed_all(("cp a '#x' dst/ # c", "cp a b # nota"), cwd=self.wt)
+
+    def test_find_and_xargs_placeholder_with_target_option_allowed(self):  # S1 (F1)
+        self.allowed_all(("find . -name '*.py' -exec cp -t dst {} +",
+                          "find . -exec mv -t dst {} +", "xargs -I{} cp -t dst {}",
+                          "find . -type f -exec install -m 644 -t dst {} +"),
+                         cwd=self.wt)
+        self.denied_all(("find . -exec cp -t /etc {} +", "xargs -I{} cp -t /etc {}"),
+                        cwd=self.wt)
+
+    def test_copier_option_value_before_comment_is_a_destination(self):  # S1 (B1)
+        self.denied_all((
+            "cp a -S /etc/ # c", "cp a -S /etc/ #", "cp a b -S /etc/ # c d", "mv a -S /etc/ # c",
+            "install a -m /etc/ # c", "install a -o /etc/ # c", "install a -g /etc/ # c",
+            "cp a --suffix /etc/ # c", "install a --mode /etc/ # c",
+            "install a --owner /etc/ # c", "sudo cp a -S /etc/ # c"), cwd=self.wt)
+
+    def test_placeholder_as_copier_destination_denied(self):  # S1 (B2)
+        self.denied_all((
+            r"find /etc -name x -exec cp a {} \;", r"find /etc -exec install a {} \;",
+            "xargs -I{} cp a {}", "xargs -I{} mv a {}"), cwd=self.wt)
+        self.allowed_all((
+            r"find . -exec cp {} dst/ \;", "xargs -I{} cp -t dst {}",
+            "xargs -I{} cp {} dst/", r"find . -exec cp -t dst {} +"), cwd=self.wt)
+
+    def test_gnu_copier_long_options_after_operands(self):  # S1 (GNU)
+        self.denied_all((
+            "cp a /etc/x --sparse always", "cp a /etc/x --no-preserve mode",
+            "cp a --o /etc/x -v", "install --d /etc/newdir sub"), cwd=self.wt)
+
+    def test_copier_sources_outside_the_project_are_denied_by_design(self):  # S1 all-words
+        tmp = self.systmp.as_posix()
+        self.denied_all(("cp /etc/hosts dst/", "cp -r /usr/share/x ."), cwd=self.wt)
+        self.allowed_all((f"cp {tmp}/x .", "install -m 644 a dst/", "cp -S .bak a b",
+                          "cp -r src/ dst/", "mv a b 2>/dev/null"), cwd=self.wt)
+
+    def test_copier_with_brace_word_still_checks_destination(self):  # S1 (B6)
+        self.denied_all((
+            "cp {a,b} /etc/", "cp {a,b}.txt /etc/", "cp a{1..3} /etc/", "cp a{,} /etc/x",
+            "mv src/{a,b} /etc/x", "install {a,b} /etc", "cp {a,b} -t /etc",
+            "cp {a,b} --target-directory=/etc", "cp -r {a,b} ~/x", "mv {a,b} ../../",
+            "sudo cp {a,b} /etc/", "cp x {a,b} /etc/ 2>/dev/null",
+            "cp a {b,/etc/} $nothing", "cp a {b,/etc/} zz*(N)",
+            r"cp {a,\-t,/etc} b", "cp {a,'-t',/etc} b", r"cp {\-t,/etc} a",
+            "cp {a,'--target-directory=/etc'} b", "cp {a,b} dst/"), cwd=self.wt)
+
+    def test_copier_dash_led_destination_path(self):  # S1 (B7)
+        self.denied_all((
+            "cp a -d/../../../../../../x", "mv a -/../../../README.md",
+            "cp a -v/../../../../../../etc/", "install a -x/../../../x"), cwd=self.wt)
+
+    def test_placeholder_destination_variants_denied(self):  # S1 (B8)
+        self.denied_all((
+            "xargs -I{} cp a {} # c", "xargs -I{} cp a {} -v", "xargs -I{} cp a {} --",
+            "cp -t {} a", "cp --target-directory {} a",
+            r"find /etc -type d -exec cp -t {} a \;"), cwd=self.wt)
+        self.allowed_all((
+            r"find . -exec cp {} dst/ \;", "xargs -I{} cp -t dst {}",
+            "xargs -I{} cp {} dst/", r"find . -exec cp -t dst {} +"), cwd=self.wt)
+
+    def test_variables_allowed_only_as_copier_sources(self):  # S1 (L7)
+        self.allowed_all(('cp "$f" dst/', "cp $SRC dst/",
+                          'for f in *.txt; do cp "$f" dst/; done', 'cp -t dst "$f"'),
+                         cwd=self.wt)
+        self.denied_all(('cp a "$DEST"', 'cp -t "$D" a', "cp a $HOME/x"), cwd=self.wt)
+
+    def test_tee_and_redirect_inside_worktree_still_allowed(self):
+        self.allowed_all(("echo x | tee out.txt", "echo x | tee -a out.txt log.txt",
+                          "echo x > out.txt", "echo x >> out.txt", "echo x 2>&1 | tee log.txt",
+                          "echo x > /dev/null"), cwd=self.wt)
+        self.denied_all(("echo x | tee .claude/x", "echo x > .git/x"), cwd=self.root)
+
     def test_reason_is_spanish_and_signed(self):
         _code, spec = self.run_hook(
             self.shell_hook(f"echo x >> {(self.tmp / '.bashrc').as_posix()}"))
@@ -1771,6 +2036,87 @@ class FeedbackCommandTests(GuardBase):
                 self.assertAllowed(self.bash_reason(command))
 
 
+class JobBoundAgentTests(GuardBase):
+    """C5: an agent launched for one job (ATTA_JOB_ID in its environment) writes only that
+    job's worktree and artifacts; without the variable the guard behaves as before."""
+
+    OTHER = "9-otro-job"
+
+    def setUp(self):
+        super().setUp()
+        self.make_job(self.OTHER, "build")
+        self.other_wt = self.root / ".worktrees" / self.OTHER
+        self.other_wt.mkdir()
+        self.env = {guard.JOB_ENV: JID}
+
+    def write_as(self, path, env):
+        h = self.hook("Write", file_path=str(path))
+        return guard.evaluate(h, root=self.root, environ=env)
+
+    def bash_as(self, command, env, cwd=None):
+        return guard.evaluate(self.shell_hook(command, cwd=cwd or self.wt), root=self.root,
+                              environ=env)
+
+    def test_write_tool_into_another_jobs_worktree_is_denied(self):
+        reason = self.write_as(self.other_wt / "a.py", self.env)
+        self.assertDenied(reason, JID, self.OTHER)
+
+    def test_symlink_case_and_cd_into_another_job_are_denied(self):
+        if not hasattr(os, "symlink"):
+            self.skipTest("os.symlink unavailable")
+        try:
+            os.symlink(self.other_wt, self.wt / "link")
+        except (OSError, NotImplementedError):
+            self.skipTest("cannot create symlinks")
+        self.assertDenied(self.write_as(self.wt / "link" / "a.py", self.env), self.OTHER)
+        self.assertDenied(self.bash_as("echo x > link/a.py", self.env), self.OTHER)
+        up = self.root / ".worktrees" / self.OTHER.upper() / "a.py"
+        # Case-insensitive FS: the upper-case path is the other job (C5 message). Case-sensitive:
+        # it is just another, invalid, job id; still denied, with a different message.
+        if guard.CASE_INSENSITIVE:
+            self.assertDenied(self.write_as(up, self.env), self.OTHER)
+        else:
+            self.assertDenied(self.write_as(up, self.env))
+        self.assertDenied(self.bash_as(f"cd ../{self.OTHER} && echo x > a.py", self.env),
+                          self.OTHER)
+        for tool, key in (("Edit", "file_path"), ("NotebookEdit", "notebook_path")):
+            h = self.hook(tool, **{key: str(self.other_wt / "a.py")})
+            self.assertDenied(guard.evaluate(h, root=self.root, environ=self.env), self.OTHER)
+
+    def test_write_tool_into_its_own_worktree_is_allowed(self):
+        self.assertAllowed(self.write_as(self.wt / "a.py", self.env))
+
+    def test_artifacts_of_another_job_are_denied_and_its_own_allowed(self):
+        jobs = self.root / "atta" / "jobs"
+        self.assertDenied(self.write_as(jobs / self.OTHER / "intake.md", self.env),
+                          JID, self.OTHER)
+        self.assertAllowed(self.write_as(jobs / JID / "intake.md", self.env))
+
+    def test_shell_write_into_another_jobs_worktree_is_denied(self):
+        reason = self.bash_as(f"echo x > {(self.other_wt / 'a.py').as_posix()}", self.env)
+        self.assertDenied(reason, JID, self.OTHER)
+        reason = self.bash_as(f"cp a.py {(self.other_wt / 'b.py').as_posix()}", self.env)
+        self.assertDenied(reason, JID, self.OTHER)
+
+    def test_shell_write_into_its_own_worktree_is_allowed(self):
+        self.assertAllowed(self.bash_as("echo x > a.py", self.env))
+        self.assertAllowed(self.bash_as(f"tee {(self.wt / 'b.py').as_posix()}", self.env))
+
+    def test_without_the_variable_any_active_job_stays_writable(self):  # PRESERVE
+        self.assertAllowed(self.write_as(self.other_wt / "a.py", {}))
+        self.assertAllowed(self.bash_as(f"echo x > {(self.other_wt / 'a.py').as_posix()}", {}))
+        self.assertAllowed(self.write_as(self.wt / "a.py", {guard.JOB_ENV: "  "}))
+
+    def test_an_invalid_job_id_in_the_variable_denies_every_job_write(self):
+        env = {guard.JOB_ENV: "../evil"}
+        self.assertDenied(self.write_as(self.wt / "a.py", env), guard.JOB_ENV)
+        self.assertDenied(self.bash_as("echo x > a.py", env), guard.JOB_ENV)
+
+    def test_temp_and_main_checkout_rules_are_unchanged(self):  # PRESERVE
+        self.assertAllowed(self.write_as(self.systmp / "x", self.env))
+        self.assertDenied(self.write_as(self.root / "README.md", self.env))
+
+
 class HeadlessAgentTests(GuardBase):
     """A3 T2: `claude -p --agent atta-<rol>` sends `agent_type` and no `agent_id` (spike L4);
     an Atta colony agent is a subagent, with the same answers an in-session subagent gets."""
@@ -2034,7 +2380,9 @@ class WiringCommandTests(GuardBase):
                 self.assertIsNone(guard.decide(hook, root=self.root))
 
     def test_case_follows_the_file_system(self):
-        got = self.decide("cp x .CLAUDE/settings.json")
+        # `cat`, not `cp`: since S1 (L7) every word of cp/mv/install is a destination candidate,
+        # so `cp x .CLAUDE/...` is denied on a case-sensitive FS as a write into the project.
+        got = self.decide("cat .CLAUDE/settings.json")
         if guard.CASE_INSENSITIVE:
             self.assertEqual(got and got[1], guard.WIRING_DENY)
         else:

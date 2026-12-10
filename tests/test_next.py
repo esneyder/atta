@@ -2242,6 +2242,32 @@ class CommandTest(NextBase):
                 self.assertEqual(sorted(p.name for p in self.dir.iterdir()),
                                  ["intake.md", "job.json"])
 
+    def test_save_artifact_ignores_an_empty_repeated_opening_after_the_close(self):  # U24 S6 (e)
+        body = "DECISION: ACCEPT\nRISK: low\nSURFACES: none\n\n## Summary\n\nResta.\n"
+        replies = {
+            "apertura vacía": f"<<<ATTA-ARTIFACT\n{body}ATTA-ARTIFACT>>>\n<<<ATTA-ARTIFACT\n",
+            "apertura y cierre vacíos":
+                f"<<<ATTA-ARTIFACT\n{body}ATTA-ARTIFACT>>>\n\n<<<ATTA-ARTIFACT\n\nATTA-ARTIFACT>>>\n\n",
+        }
+        for name, text in replies.items():
+            with self.subTest(name):
+                self.job["stage"] = "intake"
+                self.jobs.save(self.job)
+                (self.dir / "intake.md").unlink(missing_ok=True)
+                code, out, err = self.call("save-artifact", JID, "intake",
+                                           "--from-reply", self.reply(text))
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual((self.dir / "intake.md").read_text(encoding="utf-8"), body)
+        # content after the extra opening is still refused (nothing written)
+        (self.dir / "intake.md").unlink()
+        self.job["stage"] = "intake"
+        self.jobs.save(self.job)
+        text = f"<<<ATTA-ARTIFACT\n{body}ATTA-ARTIFACT>>>\n<<<ATTA-ARTIFACT\nDECISION: ACCEPT\n"
+        code, out, err = self.call("save-artifact", JID, "intake", "--from-reply", self.reply(text))
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("La respuesta no trae el artefacto", err)
+        self.assertFalse((self.dir / "intake.md").exists())
+
     def test_save_artifact_l17_shape_still_validates_and_refuses(self):
         self.jobs.save(self.job)
         missing = ("La respuesta no trae el artefacto entre «<<<ATTA-ARTIFACT» y "
