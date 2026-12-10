@@ -177,12 +177,15 @@ Known limits (best effort, not detected)
     out of its reach;
   - writes by other programs: `sed -i`, `rm`, `git apply`, hard links, `ln`, `dd of=`, `rsync`,
     `tar -C`, `curl -o` (every word of a `cp`, `mv` or `install` command that does not start with
-    `-` is checked like a `>` target, operands and option values alike, so a source outside the
-    project and the system temp folder, or in the main checkout when the session stands at the
-    root, is denied by design; a `*` glob or a destination built at run time is not seen; an
-    option-like brace word such as `{-t,/etc}` is denied; a literal `{}` as the last word without
-    `-t` (`find -exec cp a {} \\;`) is denied; an xargs replacement string other than `{}` is
-    not recognised);
+    `-` is checked like a `>` target, operands and option values alike, as is the last word and
+    any dash-led word with a `/`; so a source outside the project and the system temp folder, or
+    in the main checkout when the session stands at the root, is denied by design. An unquoted
+    brace in any of their words is denied (L7: use literal paths, one copy per file or a loop),
+    except the literal `{}` placeholder, which is a source but is denied as the destination
+    (`find -exec cp a {} \\;`, `xargs -I{} cp a {}`, `cp -t {} a`). A word with `$`, `%` or a
+    backtick is allowed only as a source, never as the destination or a `-t` value. Not seen: a
+    `*` glob destination, an xargs replacement string other than `{}` (`-I@`), zsh `>!`, and
+    launchers not modelled);
   - comments are not stripped (the shell and the scanner disagree in too many contexts): when
     any word of a `cp`/`mv`/`install` line starts with `#` (quoted or not) every operand is a
     candidate destination, so comments naming outside paths (`cp a b # see /etc/x`, `# {note}`)
@@ -1224,25 +1227,57 @@ _COPY_PLACEHOLDER_ERROR = ("No se puede verificar el destino «{}» de cp/mv/ins
                            "find/xargs al ejecutar; usa -t DIR o una ruta literal.")
 
 
+def _has_var(word: str) -> bool:
+    return any(c in word for c in "$`%")
+
+
+def _unquoted_brace(raw: str) -> bool:
+    """True when the raw word has a `{` or `}` outside quotes and not backslash-escaped."""
+    i, n, quote = 0, len(raw), ""
+    while i < n:
+        c = raw[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            quote = c
+        elif c in "{}":
+            return True
+        i += 1
+    return False
+
+
 def _copy_info(name: str, args: list[str]) -> tuple[list[str], list[str]]:
     """(candidates, strict) of `cp`/`mv`/`install`. All-words rule: no option-arity table (GNU
-    and BSD disagree), so every word after the command name that does not start with `-` is a
-    candidate destination (operands and option values alike), plus the value glued to `-tDIR`,
-    `-vtDIR`, `-S.bak`, `--opt=value`. `strict` is the subset whose unverifiable (brace/backtick)
-    spelling is denied: `-t` values, the last word, and every candidate when any word starts with
-    `#` (comments are not stripped). A literal `{}` (find/xargs placeholder) is a source unless
-    it is the last word without `-t`: then it is a run-time destination and is denied."""
+    and BSD disagree), so every word that does not start with `-` is a candidate destination
+    (operands and option values alike), the value glued to `-tDIR`, `-S.bak`, `--opt=value`, the
+    LAST word even when dash-led, and any dash-led word with a `/` (`-d/../../x`). A word with
+    `$`, `%` or a backtick is accepted only as a source: not a `-t` value, not the last non-dash
+    word (before any `#` word), and not in a line with a `#` word or `install -d` (there every
+    word is a destination). The literal `{}` placeholder is a source, but a destination (denied)
+    as a `-t` value or as the last non-dash word without `-t`."""
     cands: list[str] = []
     targets: list[str] = []
+    positional: list[str] = []
+    make_dirs = False
     short = _COPY_VALUED_SHORT[name]
     i = 0
     while i < len(args):
         a = args[i]
         if a == "--":
             cands.extend(args[i + 1:])
+            positional.extend(args[i + 1:])
             break
         if a.startswith("--"):
             opt, eq, value = a.partition("=")
+            if name == "install" and len(opt) >= 3 and "--directory".startswith(opt):
+                make_dirs = True
+            if "/" in a:
+                cands.append(a)
             if eq:
                 cands.append(value)
                 if len(opt) > 2 and "--target-directory".startswith(opt):
@@ -1250,7 +1285,11 @@ def _copy_info(name: str, args: list[str]) -> tuple[list[str], list[str]]:
             elif len(opt) > 2 and "--target-directory".startswith(opt) and i + 1 < len(args):
                 targets.append(args[i + 1])
         elif a.startswith("-") and a != "-":
+            if "/" in a:
+                cands.append(a)
             for k, c in enumerate(a[1:], 1):
+                if name == "install" and c == "d":
+                    make_dirs = True
                 if c in short:
                     value = a[k + 1:]
                     if value:
@@ -1262,15 +1301,21 @@ def _copy_info(name: str, args: list[str]) -> tuple[list[str], list[str]]:
                     break
         else:
             cands.append(a)
+            positional.append(a)
         i += 1
-    if "{}" in cands:
-        if not targets and args and args[-1] == "{}":
-            raise Deny(_COPY_PLACEHOLDER_ERROR)
-        cands = [c for c in cands if c != "{}"]
-        targets = [t for t in targets if t != "{}"]
-    strict = list(targets) + ([args[-1]] if args and args[-1] != "{}" else [])
-    if any(a.startswith("#") for a in args):
-        strict = cands + strict
+    hash_at = next((k for k, w in enumerate(positional) if w.startswith("#")), len(positional))
+    before = positional[:hash_at]
+    if "{}" in targets or (not targets and before and before[-1] == "{}"):
+        raise Deny(_COPY_PLACEHOLDER_ERROR)
+    dest = list(targets)
+    if not targets:
+        dest += before[-1:] + args[-1:]
+    if make_dirs or any(w.startswith("#") for w in args):
+        dest = cands + dest
+    cands = [c for c in dict.fromkeys(cands + args[-1:])
+             if c != "{}" and (not _has_var(c) or c in dest)]
+    strict = [d for d in dict.fromkeys(dest + [w for w in args[-1:] if not _has_var(w)])
+              if d != "{}"]
     return cands, strict
 
 
@@ -1429,13 +1474,14 @@ def _check_raw_words(words: list[tuple[str, bool]], powershell: bool, depth: int
     if name == "tee":
         targets = [a for a in flat if not a.startswith("-")]
     elif name in _COPIERS:
+        for (raw, _risky) in args:
+            # L7: an unquoted brace in any word hides words and options from the scanner (the
+            # tokenizer splits on braces); only the literal `{}` placeholder is let through.
+            if raw != "{}" and _unquoted_brace(raw):
+                raise Deny(f"cp/mv/install con llaves sin comillas («{raw}»): Atta no puede "
+                           "verificar el destino de la escritura; usa rutas literales, una copia por archivo "
+                           "o un bucle.")
         targets = _copy_info(name, flat)[1]
-        for (raw, risky) in args:
-            # A brace word that can expand into an option (`{-t,/etc}`, `-{t,S}`) hides a
-            # destination from the token check; plain `{a,b}` sources stay allowed.
-            if risky and ("{" in raw or "}" in raw) and (
-                    raw.startswith("-") or re.search(r"[{,]-", raw)):
-                raise _raw_target_error(raw)
     elif name in PS_WRITERS:
         targets = _ps_writer_targets(flat)
     else:

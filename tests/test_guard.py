@@ -746,9 +746,10 @@ class OutsideShellWriteTests(GuardBase):
         tmp = self.systmp.as_posix()
         self.allowed_all(("echo {a,b}", "{ echo a; } > out.txt", f"{{ echo a; }} > {tmp}/o.txt",
                           f"echo {{a,b}} > {tmp}/o.txt", "echo `echo a` > out.txt",
-                          "echo $(echo a) > out.txt", f"cp {{a,b}} {tmp}/",
-                          f"echo '{{a}}' > {tmp}/o.txt"), cwd=self.wt)
-        self.denied_all(("{ echo a; } > /etc/x", "echo {a,b} > /etc/x"), cwd=self.wt)
+                          "echo $(echo a) > out.txt", f"echo '{{a}}' > {tmp}/o.txt"), cwd=self.wt)
+        # Flipped by L7 (fail closed): an unquoted brace in any cp/mv/install word is denied.
+        self.denied_all(("{ echo a; } > /etc/x", "echo {a,b} > /etc/x", f"cp {{a,b}} {tmp}/"),
+                        cwd=self.wt)
 
     def test_hash_inside_expansions_is_not_a_comment(self):  # S1, S2 (N1, N2)
         self.denied_all((
@@ -848,6 +849,36 @@ class OutsideShellWriteTests(GuardBase):
         self.denied_all(("cp /etc/hosts dst/", "cp -r /usr/share/x ."), cwd=self.wt)
         self.allowed_all((f"cp {tmp}/x .", "install -m 644 a dst/", "cp -S .bak a b",
                           "cp -r src/ dst/", "mv a b 2>/dev/null"), cwd=self.wt)
+
+    def test_copier_with_brace_word_still_checks_destination(self):  # S1 (B6)
+        self.denied_all((
+            "cp {a,b} /etc/", "cp {a,b}.txt /etc/", "cp a{1..3} /etc/", "cp a{,} /etc/x",
+            "mv src/{a,b} /etc/x", "install {a,b} /etc", "cp {a,b} -t /etc",
+            "cp {a,b} --target-directory=/etc", "cp -r {a,b} ~/x", "mv {a,b} ../../",
+            "sudo cp {a,b} /etc/", "cp x {a,b} /etc/ 2>/dev/null",
+            "cp a {b,/etc/} $nothing", "cp a {b,/etc/} zz*(N)",
+            r"cp {a,\-t,/etc} b", "cp {a,'-t',/etc} b", r"cp {\-t,/etc} a",
+            "cp {a,'--target-directory=/etc'} b", "cp {a,b} dst/"), cwd=self.wt)
+
+    def test_copier_dash_led_destination_path(self):  # S1 (B7)
+        self.denied_all((
+            "cp a -d/../../../../../../x", "mv a -/../../../README.md",
+            "cp a -v/../../../../../../etc/", "install a -x/../../../x"), cwd=self.wt)
+
+    def test_placeholder_destination_variants_denied(self):  # S1 (B8)
+        self.denied_all((
+            "xargs -I{} cp a {} # c", "xargs -I{} cp a {} -v", "xargs -I{} cp a {} --",
+            "cp -t {} a", "cp --target-directory {} a",
+            r"find /etc -type d -exec cp -t {} a \;"), cwd=self.wt)
+        self.allowed_all((
+            r"find . -exec cp {} dst/ \;", "xargs -I{} cp -t dst {}",
+            "xargs -I{} cp {} dst/", r"find . -exec cp -t dst {} +"), cwd=self.wt)
+
+    def test_variables_allowed_only_as_copier_sources(self):  # S1 (L7)
+        self.allowed_all(('cp "$f" dst/', "cp $SRC dst/",
+                          'for f in *.txt; do cp "$f" dst/; done', 'cp -t dst "$f"'),
+                         cwd=self.wt)
+        self.denied_all(('cp a "$DEST"', 'cp -t "$D" a', "cp a $HOME/x"), cwd=self.wt)
 
     def test_tee_and_redirect_inside_worktree_still_allowed(self):
         self.allowed_all(("echo x | tee out.txt", "echo x | tee -a out.txt log.txt",

@@ -3148,7 +3148,11 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
   desde el checkout principal si la sesión está en la raíz; un `{}` literal de `find -exec`/`xargs`
   como última palabra sin `-t` es un destino desconocido y se niega; y una línea con una palabra
   que empiece por `#` (comentario) revisa todas sus palabras, así que un comentario que nombre una
-  ruta externa se niega;
+  ruta externa se niega. Cualquier llave sin comillas en una palabra de `cp`/`mv`/`install` se
+  niega (usa rutas literales, una copia por archivo o un bucle; solo el `{}` literal pasa, y como
+  origen). Una palabra con `$`, `%` o backtick se acepta únicamente como origen
+  (`cp "$f" dst/`), nunca como destino ni como valor de `-t`. Quedan sin revisar los destinos con
+  glob, zsh `>!`, un `xargs -I@` con otra cadena de reemplazo y los lanzadores no modelados;
 - un destino de escritura con variables (`$`, `%`), llaves, backticks o `$(…)` en cualquier parte
   (`<tmp>/{a,../x}`, `` <tmp>/a`cmd` ``): la shell lo expandiría a una ruta que el guard no ve. Usa
   una ruta literal (U20);
