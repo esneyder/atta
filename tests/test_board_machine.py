@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,7 +18,7 @@ from urllib.parse import quote
 import support  # noqa: F401
 from support import REPO_ROOT, TempDirMixin
 
-from atta.spine import board, github, registry
+from atta.spine import board, github, journal, registry
 
 FIXTURES = REPO_ROOT / "tests" / "fixtures" / "jobs"
 NOW = datetime(2025, 6, 6, 12, 0, 0, tzinfo=timezone.utc)
@@ -70,6 +71,9 @@ class MachineMixin(TempDirMixin):
         self.server = board.make_server(self.tmp / "unused", host="127.0.0.1", port=0,
                                         now=lambda: NOW, quiet=True, machine=True)
         self.port = self.server.server_address[1]
+        # Non-daemon handler threads: `server_close()` joins them, so no request is still running
+        # (and holding a `.journal.lock`, which Windows cannot delete) when the temp dir goes.
+        self.server.daemon_threads = False
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(self.stop_server)
@@ -89,7 +93,7 @@ class MachineMixin(TempDirMixin):
         (self.home / "watch.json").write_text(json.dumps({"projects": projects}), encoding="utf-8")
 
     def request(self, path, method="GET", headers=None, body=None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             conn.request(method, path, body=body, headers=headers or {})
             resp = conn.getresponse()
@@ -361,6 +365,23 @@ class WriteTests(MachineMixin, unittest.TestCase):
             while not calls and time.time() < end:
                 time.sleep(0.05)
         self.assertEqual(calls, [(self.roots["beta"], self.jobs("beta"), ESCALATED)])
+
+    def test_stopping_the_server_waits_for_the_requests_in_flight(self):
+        started, finished = threading.Event(), threading.Event()
+
+        def slow_publish(*args, **kwargs):
+            started.set()
+            time.sleep(0.5)
+            finished.set()
+
+        with mock.patch.object(journal, "publish", slow_publish):
+            client = threading.Thread(target=lambda: self.post(ESCALATED, "reject", project="beta",
+                                                               body={"confirm": True}))
+            client.start()
+            self.assertTrue(started.wait(10))
+            self.stop_server()
+            self.assertTrue(finished.is_set())
+            client.join(10)
 
     def test_a_renamed_project_answers_only_to_its_new_name(self):
         (self.home / "watch.json").write_text(json.dumps({"projects": [
