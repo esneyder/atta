@@ -3166,6 +3166,14 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
 
 **Límites conocidos** (no se detectan):
 
+- **U25 (abierto):** el destino de `cp`/`mv`/`install` todavía se puede esconder detrás de una
+  palabra que el tokenizador corta: puntuación entre comillas o escapada (`cp a ';' /etc/`,
+  `cp a \< /etc/`), backticks sin comillas, sustitución de procesos o calificadores de glob de zsh
+  (`cp <(x) /etc/x`, `cp a(N) /etc/x`); detrás de un `{}` entre comillas dentro del destino
+  (`xargs -I{} cp a '{}/x'`); con destinos `~-`, `~+`, `~N` o `=cmd` de zsh; con un `-t` tardío en
+  BSD (`cp a -t x $D`), y con una variable que se parte en opciones (`X='-t /etc'; cp $X a b`).
+  También `echo /etc/x | xargs -I{} tee {}`. Además, `cp ${f} dst/` (llaves sin comillas) se niega:
+  usa `"${f}"`;
 - el guard no es un sandbox: acceso a la red, instalar paquetes y programas arbitrarios quedan
   fuera de su alcance (corre `atta work` con un usuario dedicado, un contenedor o una VM);
 - nombres armados en tiempo de ejecución (`'.cl'+'aude'`, `cd atta && sed -i x config.json`): la

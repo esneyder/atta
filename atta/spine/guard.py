@@ -173,6 +173,12 @@ Guard wiring and protected config in shell commands (subagents only)
   a single agent run, nor `atta/checks.json`). The main session is not affected.
 
 Known limits (best effort, not detected)
+  - U25 (open, see docs/PLAN.md): a cp/mv/install destination can still hide behind a word the
+    tokenizer splits on: a quoted or escaped punctuation word (`cp a ';' /etc/`, `\<`), an unquoted
+    backtick word, process substitution or zsh glob qualifiers (`cp <(x) /etc/x`, `cp a(N) /etc/x`);
+    behind a quoted `{}` inside a destination word (`xargs -I{} cp a '{}/x'`); behind `~-`, `~+`,
+    `~N` or zsh `=cmd` targets; behind a late `-t` on BSD (`cp a -t x $D`); and behind a variable
+    that splits into options (`X='-t /etc'; cp $X a b`). `echo /etc/x | xargs -I{} tee {}` too;
   - the guard is not a sandbox: network access, installing packages and arbitrary programs are
     out of its reach;
   - writes by other programs: `sed -i`, `rm`, `git apply`, hard links, `ln`, `dd of=`, `rsync`,
