@@ -2224,6 +2224,76 @@ class HeadlessAgentTests(GuardBase):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, agent_type="atta-cortadora"))
 
+    # ---- T13 (L16): G1-G7 and A-1..A-3 of the verifier's re-check of 5e7647c
+
+    L16_DENIED = (
+        "git symbolic-ref -m x refs/remotes/origin/develop refs/heads/atta/7-x",  # G2
+        "git symbolic-ref refs/heads/atta/alias refs/remotes/origin/develop",  # G3
+        "git symbolic-ref HEAD refs/remotes/origin/develop",  # G3
+        "git symbolic-ref HEAD refs/heads/develop",  # G3 (integration branch as target)
+        "git update-ref refs/remotes/origin/HEAD HEAD",  # G4
+        "git update-ref --stdi",  # G6
+        "echo '+HEAD:refs/remotes/origin/develop' | git fetch --stdin .",  # G5
+        "git pull --stdin .", "git fetch --std .",  # G5/G6
+        "git fetch --refm=+refs/heads/atta/x:refs/remotes/origin/develop . atta/x",  # G6
+        "git fetch . '+refs/heads/e/*:refs/*'",  # G7
+        "git fetch . '+refs/heads/evil*:refs/remote*'",  # G7
+        "git fetch /tmp/evil.git '+refs/*:refs/*'",  # G7
+        "git fetch . '+refs/heads/*:refs/heads/*'",  # G7: every branch, develop included
+        "git branch --remote -f origin/develop HEAD",  # G6
+        "git branch --remot --forc origin/develop HEAD",  # G6
+        "git branch -r --mov origin/develop origin/x",  # G6
+        "git branch -r --cop origin/develop origin/x",  # G6
+        "git config --rename-section e url./tmp/evil.git",  # G1
+        "git config rename-section e url./tmp/evil.git",  # G1
+        "git config --rename-section e remote.origin",  # G1
+        "git config --rename-section remote.origin e",  # G1: old name protected
+        "git config --remove-section remote.origin", "git config remove-section url.x",  # G1
+        "git config --add remote.origin.url /tmp/evil.git",
+        "git config --replace-all url./tmp/evil.git.insteadOf x",
+        "git config set remote.origin.url /tmp/evil.git", "git config unset remote.origin.url",
+        "git config core.sshCommand 'sh /tmp/x'", "git config http.proxy http://x",
+        "git config http.sslVerify false", "git config core.fsmonitor /tmp/x",  # A-2
+        "git --config-env remote.origin.url=EVIL fetch origin",  # A-3
+        "git --config-env=url.x.insteadOf=EVIL fetch origin",
+        "git -c core.sshCommand=x fetch origin",
+    )
+    L16_ALLOWED = ("git fetch -q origin", "git pull origin develop", "git fetch --all",
+                   "git symbolic-ref --short HEAD", "git branch -r -v", "git config e.x y",
+                   "git config --get remote.origin.url",
+                   "git symbolic-ref -m x HEAD refs/heads/atta/7-x",
+                   "git fetch origin 'refs/heads/atta/*:refs/heads/atta/*'",
+                   "git fetch origin '+refs/tags/*:refs/tags/*'",
+                   "git update-ref -m x refs/heads/atta/7-x HEAD",
+                   "git --attr-source HEAD status", "git config e.x remote.y")
+
+    def test_l16_guard_forms_are_denied_with_a_reason(self):
+        for command in self.L16_DENIED:
+            with self.subTest(command=command):
+                got = self.decide(command, agent_type="atta-cortadora")
+                self.assertIsNotNone(got)
+                self.assertEqual(got[0], "deny")
+                self.assertTrue(got[1].strip())
+
+    def test_l16_nearby_normal_forms_stay_allowed(self):  # PRESERVE
+        for command in self.L16_ALLOWED:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_type="atta-cortadora"))
+
+    def test_l16_denials_apply_to_the_main_session_too(self):
+        for command in ("git config --rename-section e url./tmp/evil.git",
+                        "git update-ref refs/remotes/origin/HEAD HEAD"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command)[0], "deny")
+
+    def test_a12_fetching_into_all_remote_tracking_refs_is_denied(self):
+        """A-12: `git fetch origin '+refs/heads/*:refs/remotes/origin/*'` is the conductor's own
+        job (fresh.py/baseline.py run it outside the guard); an agent has no flow that needs it."""
+        for command in ("git fetch origin '+refs/heads/*:refs/remotes/origin/*'",
+                        "git pull origin '+refs/heads/*:refs/remotes/origin/*'"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command, agent_type="atta-cortadora")[0], "deny")
+
     def test_headless_atta_agent_on_a_powershell_payload(self):
         self.assertEqual(self.decide(self.COMMANDS[0], agent_type="atta-reina", tool="PowerShell"),
                          ("deny", DriverOnlyCommandTests.MESSAGE))

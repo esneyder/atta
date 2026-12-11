@@ -380,6 +380,22 @@ PIN_TIMEOUT_S = 60  # ls-remote / fetch that fix the pin (the network may be slo
 _PIN_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
+_STDERR_NOISE = ("please make sure", "and the repository exists", "hint:")
+
+
+def _stderr_summary(raw, default: str, limit: int = 240) -> str:
+    """A-10: a short, informative excerpt of a git stderr: the first non-empty lines without
+    git's boilerplate («Please make sure you have the correct access rights…»), joined and cut.
+    `default` when nothing informative is left."""
+    text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else (raw or "")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    useful = [ln for ln in lines if not ln.lower().startswith(_STDERR_NOISE)] or lines
+    if not useful:
+        return default
+    out = " | ".join(useful[:2])
+    return out if len(out) <= limit else out[:limit - 1] + "…"
+
+
 def _remote_branch_sha(main_checkout: Path, branch: str) -> tuple[str | None, str]:
     """(sha, why): the commit `git ls-remote origin refs/heads/<branch>` reports; sha is None and
     `why` says so when origin is unreachable, has no such branch or answers nonsense."""
@@ -394,9 +410,7 @@ def _remote_branch_sha(main_checkout: Path, branch: str) -> tuple[str | None, st
     except (OSError, subprocess.SubprocessError) as exc:
         return None, str(exc)
     if proc.returncode != 0:
-        lines = [ln.strip() for ln in proc.stderr.decode("utf-8", "replace").splitlines()
-                 if ln.strip()]
-        return None, lines[-1] if lines else "git ls-remote falló"
+        return None, _stderr_summary(proc.stderr, "git ls-remote falló")
     for line in proc.stdout.decode("utf-8", "replace").splitlines():
         sha, _, name = line.partition("\t")
         if name.strip() == ref and _PIN_RE.fullmatch(sha.strip()):
@@ -410,6 +424,11 @@ def _has_commit(main_checkout: Path, sha: str) -> bool:
 
 
 def record_config_pin(jobs_dir, main_checkout: Path, branch: str) -> str | None:
+    """The sha pinned (see `record_config_pin_detail`), None when it could not be."""
+    return record_config_pin_detail(jobs_dir, main_checkout, branch)[0]
+
+
+def record_config_pin_detail(jobs_dir, main_checkout: Path, branch: str) -> tuple[str | None, str]:
     """A8: remember the commit `origin` has for `<branch>` right now. The gate reads the
     configuration from this sha, never from the ref by name: the local ref is shared with every
     job worktree, so a `git update-ref` or `git fetch . x:refs/remotes/origin/<branch>` from one
@@ -417,30 +436,31 @@ def record_config_pin(jobs_dir, main_checkout: Path, branch: str) -> str | None:
     `git ls-remote origin` (not from the shared ref); when its object is not here yet it is
     fetched first, and the pin is only written once the object is present. None (nothing
     written, an older pin stays) when origin cannot be asked, the branch is missing or the
-    object cannot be had."""
+    object cannot be had. Returns `(sha, why)`: `why` says what failed when `sha` is None (A-6,
+    A-8: callers report it without asking origin a second time)."""
     main_checkout = Path(main_checkout)
-    sha, _why = _remote_branch_sha(main_checkout, branch)
+    sha, why = _remote_branch_sha(main_checkout, branch)
     if sha is None:
-        return None
+        return None, why
     if not _has_commit(main_checkout, sha):
         env = dict(_git_env(), GIT_TERMINAL_PROMPT="0", LC_ALL="C", LANG="C")
         try:
             subprocess.run(["git", "--no-replace-objects", "-C", str(main_checkout), "fetch",
                             "-q", "origin", f"refs/heads/{branch}"], capture_output=True,
                            stdin=subprocess.DEVNULL, env=env, timeout=PIN_TIMEOUT_S)
-        except (OSError, subprocess.SubprocessError):
-            return None
+        except (OSError, subprocess.SubprocessError) as exc:
+            return None, f"no pude traer {sha[:12]}: {exc}"
         if not _has_commit(main_checkout, sha):
-            return None
+            return None, f"no pude traer el commit {sha[:12]} de origin"
     path = _pin_file(jobs_dir, branch)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
         tmp.write_text(sha + "\n", encoding="utf-8")
         os.replace(tmp, path)
-    except OSError:
-        return None
-    return sha
+    except OSError as exc:
+        return None, f"no pude escribir el pin: {getattr(exc, 'strerror', None) or exc}"
+    return sha, ""
 
 
 def _read_pin(jobs_dir, branch: str) -> str | None:
@@ -496,9 +516,8 @@ def config_ref(main_checkout: Path, branch: str | None, jobs_dir=None) -> str | 
     remote = _git_quick(main_checkout, "remote", "get-url", "origin")
     if remote is None or remote.returncode != 0:
         return None  # no git repo or no origin: nothing to read a configuration from
-    pin = record_config_pin(jobs_dir, main_checkout, branch)
+    pin, why = record_config_pin_detail(jobs_dir, main_checkout, branch)
     if pin is None:
-        _sha_, why = _remote_branch_sha(main_checkout, branch)
         raise GateError(f"No hay pin de la configuración de origin/{branch} y no pude fijarlo "
                         f"({why or 'no pude traer el commit'}); el Filtro no lee el ref local "
                         f"compartido. {PIN_REMEDY}")
@@ -507,7 +526,7 @@ def config_ref(main_checkout: Path, branch: str | None, jobs_dir=None) -> str | 
 
 def _ref_failure(label: str, relpath: str, proc) -> GateError:
     why = ("git no respondió a tiempo" if proc is None else
-           (proc.stderr.decode("utf-8", "replace").strip().splitlines() or ["git falló"])[-1])
+           _stderr_summary(proc.stderr, "git falló"))
     return GateError(f"No pude leer {relpath} de {label} ({why}); el Filtro no usa el checkout "
                      "principal cuando lee de ese ref. Revisa el repositorio y corre "
                      "`atta baseline --refresh` (o espera la vuelta del conductor).")

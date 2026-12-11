@@ -84,10 +84,25 @@ Shell commands: denied
     `branches.check_push_target` (only `atta/<id>`); `+refspec`, `:branch`, `HEAD` without a
     destination, `--force*`, `--mirror`, `--all`, `--tags`, `--delete`, `--prune`,
     `--receive-pack` and unknown options are denied; also `git -c alias.*|remote.*|url.*|
-    include.*|includeIf.*|core.hooksPath`, writing those keys with `git config` (the values of
-    `-f/--file/--blob/--type/--default/--comment` are skipped when locating the key),
+    include.*|includeIf.*|core.hooksPath|core.sshCommand|core.fsmonitor|core.gitProxy|
+    core.askPass|http.*|credential.*` (also through `--config-env`, separated or not), writing
+    those keys with `git config` (the values of `-f/--file/--blob/--type/--default/--comment`
+    are skipped when locating the key; `--rename-section`/`rename-section` check the old AND the
+    new section name, so `url.<x>` or `remote.<x>` cannot be created by renaming),
     `git send-pack`, `git update-ref -d|--delete|--stdin`, `git update-ref` of the integration
-    or a forbidden branch, and branch deletion (`git branch -d|-D|--delete`);
+    or a forbidden branch or any `refs/remotes/**` ref, and branch deletion
+    (`git branch -d|-D|--delete`);
+  - moving the remote-tracking refs the Filtro reads its configuration from (T12/T13): `git
+    fetch|pull` with a refspec destination under `refs/remotes/**` or the integration branch,
+    `--refmap` and `--stdin` (the refspecs it reads cannot be checked), a destination with `*`
+    unless it is under `refs/heads/<branch_prefix>` or `refs/tags/` (`refs/*`, `refs/remote*`
+    and `refs/heads/*` are denied, so `git fetch origin '+refs/heads/*:refs/remotes/origin/*'`
+    is denied too: A-12, the conductor does that itself outside the guard), `git branch -r` with
+    `-f/-m/-c` (or their long forms), `git symbolic-ref` that writes or deletes a protected ref
+    or points anything at one (also `HEAD`; the value of `-m` is skipped), and `git remote
+    set-url|add|rename|remove|rm|set-head|set-branches`. Long options match as git matches them
+    (any unique prefix: `--refm=`, `--remote`, `--forc`, `--mov`, `--cop`, `--stdi`), so the
+    dangerous ones are denied by prefix;
   - `gh pr merge`, `gh repo delete|archive`, `gh release ...`, `gh alias set|import`, `gh api`
     with DELETE, `gh api` with a write method (PUT/POST/PATCH, or `-f/-F/--input` implying POST)
     to `pulls/<n>/merge`, `git/refs`, `branches/*/protection`, `merges`, `merge-upstream` or
@@ -207,6 +222,10 @@ Known limits (best effort, not detected)
   - git aliases or `remote.*.push` mappings already in the user's git config, gh aliases or
     extensions defined outside the session, GraphQL queries passed through files
     (`-F query=@q.graphql`, `--input`), `gh api -X PATCH pulls/<n>` changing a PR base;
+  - A-4 (T13, open): `git branch -f develop <sha>` (no `-r`) can still move the LOCAL integration
+    branch; A-5 (T13, open): the pin can be pointed at a local commit by writing
+    `atta/jobs/.baseline/config-ref-<branch>.sha` with an interpreter (`python x.py`; scripts and
+    interpreters are not read). Both depend on the conductor's own checks, not on this guard;
   - heavily obfuscated shell code;
   - a heredoc stored in a variable and run later without a dynamic-execution word in the same
     command (`read X <<EOF` then, in a later call, `$X`); a heredoc read by a program not listed
@@ -342,8 +361,12 @@ _PUSH_SAFE = {"--set-upstream", "--quiet", "--verbose", "--progress", "--no-prog
               "--no-force-with-lease", "--no-follow-tags", "--no-recurse-submodules"}
 _PUSH_VALUED = {"--repo", "--push-option"}
 _GIT_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
-               "--super-prefix", "--exec-path"}
-_GIT_CONFIG_KEYS = ("alias.", "remote.", "url.", "include.", "includeif.", "core.hookspath")
+               "--super-prefix", "--exec-path", "--attr-source"}
+# Keys (and section names) a job may not write: they redirect origin (url.*, remote.*), run
+# programs (alias, hooks, ssh/askpass/gitproxy/fsmonitor) or reroute the network (http.*).
+_GIT_CONFIG_KEYS = ("alias.", "remote.", "url.", "include.", "includeif.", "core.hookspath",
+                    "core.sshcommand", "core.fsmonitor", "core.gitproxy", "core.askpass",
+                    "http.", "credential.")
 _GIT_CONFIG_VALUED = {"-f", "--file", "--blob", "--type", "--default", "--comment"}
 
 # Atta CLI (L29): names it runs under, global options that take a value, and the subcommand
@@ -2050,7 +2073,7 @@ def _check_git(args: list[str], ctx: _Ctx) -> None:
         a = args[i]
         if a in _GIT_VALUED:
             value = args[i + 1] if i + 1 < len(args) else ""
-            if a == "-c":
+            if a in ("-c", "--config-env"):
                 _check_git_key(value.split("=", 1)[0])
             i += 2
             continue
@@ -2082,6 +2105,12 @@ def _check_git(args: list[str], ctx: _Ctx) -> None:
         _check_update_ref(rest, ctx)
 
 
+def _long_prefix(name: str, full: str) -> bool:
+    """True when `name` is `full` or an abbreviation of it the way git accepts long options (any
+    unique prefix): `--refm`, `--stdi`. An ambiguous prefix is an error in git, never a bypass."""
+    return name.startswith("--") and len(name) > 2 and full.startswith(name)
+
+
 _FETCH_VALUED = {"--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs",
                  "--upload-pack", "--filter", "--negotiation-tip", "-o", "--server-option",
                  "--recurse-submodules-default", "--submodule-prefix", "--origin", "-s",
@@ -2096,8 +2125,11 @@ def _moves_protected_ref(dst: str, ctx: _Ctx) -> bool:
         norm = norm[len("refs/"):]
     if norm.startswith(("remotes/", "remotes*")) or norm == "remotes":
         return True
-    if "*" in norm and norm.startswith(("heads/", "heads*")):
-        return True  # a pattern over every branch includes the integration branch
+    if "*" in norm:
+        # G7: a pattern destination only under the job's branches or tags (`refs/*`,
+        # `refs/remote*`, `refs/heads/*` could reach refs/remotes/** or the integration branch).
+        prefix = str(ctx.cfg.get("branch_prefix", "atta/")).strip().casefold()
+        return not (norm.startswith(("heads/" + prefix, "tags/")) and prefix.endswith("/"))
     integration = config._canonical_branch(ctx.cfg["integration_branch"])
     return config.is_forbidden_branch(dst, ctx.cfg) or integration in config.branch_aliases(dst)
 
@@ -2114,9 +2146,12 @@ def _check_fetch(subcmd: str, rest: list[str], ctx: _Ctx) -> None:
             positional += rest[i + 1:]
             break
         name = a.partition("=")[0]
-        if name == "--refmap":
+        if _long_prefix(name, "--refmap"):
             raise Deny(f"git {subcmd} --refmap no está permitido: puede escribir refs/remotes/**, "
                        "que el Filtro usa para leer su configuración.")
+        if _long_prefix(name, "--stdin"):
+            raise Deny(f"git {subcmd} --stdin no está permitido: los refspecs que lee no se "
+                       "pueden revisar y podrían escribir refs/remotes/**.")
         if a.startswith("-") and len(a) > 1:
             i += 2 if (name in _FETCH_VALUED and "=" not in a) else 1
             continue
@@ -2135,28 +2170,45 @@ def _check_fetch(subcmd: str, rest: list[str], ctx: _Ctx) -> None:
 def _check_branch_remote_edit(rest: list[str]) -> None:
     short = {c for a in rest if a.startswith("-") and not a.startswith("--") for c in a[1:]}
     longs = {a.partition("=")[0] for a in rest if a.startswith("--")}
-    remote = "r" in short or "--remotes" in longs
-    edits = bool(short & {"f", "m", "M", "c", "C"}) or bool(
-        longs & {"--force", "--move", "--copy"})
+    remote = "r" in short or any(_long_prefix(n, "--remotes") for n in longs)
+    edits = bool(short & {"f", "m", "M", "c", "C"}) or any(
+        _long_prefix(n, full) for n in longs for full in ("--force", "--move", "--copy"))
     if remote and edits:
         raise Deny("git branch con -r y -f/-m/-c no está permitido: reescribiría refs remotos "
                    "(refs/remotes/**) que el Filtro usa para leer su configuración.")
 
 
 def _check_symbolic_ref(rest: list[str], ctx: _Ctx) -> None:
-    positional = [a for a in rest if not a.startswith("-")]
-    deleting = any(a in ("-d", "--delete") for a in rest)
+    positional: list[str] = []
+    deleting = False
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "-m":  # G2: the value of -m is a reflog message, not a ref
+            i += 2
+            continue
+        if a == "--":
+            positional += rest[i + 1:]
+            break
+        if a == "-d" or _long_prefix(a, "--delete"):
+            deleting = True
+        elif not a.startswith("-"):
+            positional.append(a)
+        i += 1
     if not positional or not (deleting or len(positional) >= 2):
         return  # reading a symbolic ref is fine
     ref = positional[0]
     if _moves_protected_ref(ref, ctx) and ref.casefold() != "head":
         raise Deny(f"git symbolic-ref sobre {ref} no está permitido: es un ref remoto "
                    "(refs/remotes/**) o la rama de integración.")
+    if not deleting and _moves_protected_ref(positional[1], ctx):  # G3: where it points
+        raise Deny(f"git symbolic-ref {ref} {positional[1]} no está permitido: apunta a un ref "
+                   "remoto (refs/remotes/**) o a la rama de integración.")
 
 
 def _check_remote(rest: list[str]) -> None:
     sub = next((a for a in rest if not a.startswith("-")), "").lower()
-    if sub in ("set-url", "add", "rename", "remove", "rm"):
+    if sub in ("set-url", "add", "rename", "remove", "rm", "set-head", "set-branches"):
         raise Deny(f"git remote {sub} no está permitido: cambiaría de dónde lee Atta la rama de "
                    "integración y su configuración.")
 
@@ -2166,7 +2218,7 @@ def _check_update_ref(rest: list[str], ctx: _Ctx) -> None:
     i = 0
     while i < len(rest):
         a = rest[i]
-        if a in ("-d", "--delete", "--stdin"):
+        if a == "-d" or _long_prefix(a, "--delete") or _long_prefix(a, "--stdin"):
             raise Deny(f"git update-ref {a} no está permitido: los agentes de Atta no borran ni "
                        "reescriben ramas.")
         if a == "-m":
@@ -2177,11 +2229,10 @@ def _check_update_ref(rest: list[str], ctx: _Ctx) -> None:
         i += 1
     if not positional:
         return
-    ref, cfg = positional[0], ctx.cfg
-    integration = config._canonical_branch(cfg["integration_branch"])
-    if config.is_forbidden_branch(ref, cfg) or integration in config.branch_aliases(ref):
-        raise Deny(f"git update-ref {ref} no está permitido: es la rama de integración o una rama "
-                   "prohibida.")
+    ref = positional[0]
+    if _moves_protected_ref(ref, ctx):  # G4: the same rule as fetch (refs/remotes/** included)
+        raise Deny(f"git update-ref {ref} no está permitido: es la rama de integración, una rama "
+                   "prohibida o un ref remoto (refs/remotes/**).")
 
 
 def _check_git_key(key: str) -> None:
@@ -2205,16 +2256,25 @@ def _check_git_config(rest: list[str]) -> None:
         i += 1
     if any(f in ("--edit", "-e") for f in flags) or (positional and positional[0] == "edit"):
         raise Deny("git config --edit no está permitido.")
+    renaming = any(_long_prefix(f, "--rename-section") for f in flags)
     if positional and positional[0] in ("set", "unset", "rename-section", "remove-section"):
+        renaming = positional[0] == "rename-section"
         positional = positional[1:]
         writing = True
     else:
         writing = len(positional) >= 2 or any(
-            f in ("--add", "--replace-all", "--unset", "--unset-all", "--rename-section",
-                  "--remove-section") for f in flags)
-    if writing and positional and positional[0].lower().startswith(_GIT_CONFIG_KEYS):
-        raise Deny(f"git config {positional[0]} no está permitido: podría desviar un push, crear "
-                   "alias o ejecutar hooks ajenos.")
+            f in ("--add", "--replace-all", "--unset", "--unset-all", "--remove-section")
+            or _long_prefix(f, "--rename-section") or _long_prefix(f, "--remove-section")
+            or _long_prefix(f, "--replace-all") or _long_prefix(f, "--unset-all")
+            for f in flags)
+    if not writing:
+        return
+    # G1: a rename names two sections (old and new); either one may be protected. For the other
+    # forms the second positional is a value, which is data.
+    for name in (positional if renaming else positional[:1]):
+        if name.lower().startswith(_GIT_CONFIG_KEYS):
+            raise Deny(f"git config {name} no está permitido: podría desviar un push, crear "
+                       "alias o ejecutar hooks ajenos.")
 
 
 def _check_push(rest: list[str], ctx: _Ctx) -> None:

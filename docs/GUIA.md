@@ -977,12 +977,22 @@ refresca el pin: usa `atta baseline --refresh` o espera la vuelta del conductor.
 por nombre sino el **commit que la espina fijó** (`atta/jobs/.baseline/config-ref-<rama>.sha`), tomado de
 `git ls-remote origin refs/heads/<rama>` (trayendo el objeto si falta), no de la ref local compartida con
 los worktrees. Un job no puede cambiar los checks con los que se lo juzga: el guard niega a los agentes
-`git update-ref` y `git fetch … <origen>:refs/remotes/…` o `:refs/heads/develop`, `git branch -f -r`,
-`git symbolic-ref` sobre `refs/remotes` y `git remote set-url|add|rename|remove`. Si el pin existe pero
+`git update-ref` sobre `refs/remotes/**` o la rama de integración, `git fetch|pull … <origen>:refs/remotes/…`
+o `:refs/heads/develop` (también con `--refmap`, `--stdin` o un destino con `*` fuera de
+`refs/heads/atta/` y `refs/tags/`: `refs/*`, `refs/remote*`), `git branch -r` con `-f/-m/-c`,
+`git symbolic-ref` que escriba sobre `refs/remotes` o apunte a un ref remoto o a `develop`, y
+`git remote set-url|add|rename|remove|set-head|set-branches`; las opciones largas se reconocen por
+prefijo único como hace git (`--refm=`, `--remote`, `--forc`). Tampoco se puede redirigir origin con
+`git config` (ni renombrando una sección a `url.*` o `remote.*`) ni tocar `core.sshCommand`,
+`core.fsmonitor`, `http.*` ni `credential.*`. Si el pin existe pero
 no es válido (texto roto, vacío, sha corto, mayúsculas o un commit que el repositorio no tiene), el Filtro
 se detiene con un problema de configuración en vez de usar la ref local; `atta baseline --refresh` lo
 repara. Sin pin y fuera de `develop`, lo fija en el momento con `ls-remote`; si origin no responde,
-también es un problema de configuración.
+también es un problema de configuración. Si la pasada del conductor no logra fijar el pin de nuevo,
+lo escribe en `work.log` (una vez por motivo) y el Filtro sigue con el pin anterior; el motivo del
+fallo muestra las primeras líneas útiles del error de git, no su última línea de cortesía. Nota: un
+`git fetch origin '+refs/heads/*:refs/remotes/origin/*'` de un agente ahora se niega (lo hace el
+conductor, fuera del guard).
 
 **Un conductor por checkout.** El conductor toma un lock en `atta/jobs/.work/.lock` mientras vive.
 Un segundo `atta work` sale `2`: «Ya hay un conductor trabajando en este checkout (pid …, host …,
@@ -3198,7 +3208,12 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
 - definir variables `GIT_CONFIG*` o `GIT_ALIAS*`;
 - `git push` salvo con remoto y refspecs explícitos cuyo destino sea `atta/<id>`; `--force*`,
   `--mirror`, `--all`, `--tags`, `--delete`, `+refspec` y similares; `git -c alias.*|remote.*|url.*…`,
-  escribir esas claves con `git config`, `git send-pack`, `git update-ref -d`, borrar ramas;
+  escribir esas claves (o renombrar una sección a ellas) con `git config`, `git send-pack`,
+  `git update-ref -d` y `git update-ref` sobre `refs/remotes/**`, borrar ramas; mover los refs
+  remotos que lee el Filtro (`fetch`/`pull` con destino `refs/remotes/**`, `--refmap`, `--stdin` o un
+  `*` fuera de `refs/heads/atta/` y `refs/tags/`; `git branch -r -f|-m|-c`; `git symbolic-ref` hacia
+  o desde ellos; `git remote set-url|add|rename|remove`), con las opciones largas abreviadas como
+  las acepta git (`--refm=`, `--forc`);
 - los comandos de Atta que cambian la configuración: `atta settings set|reset`,
   `atta models set|unset|reset|fallback`, `atta profiles use|clear` y `atta init` (con cualquier
   opción). Las formas de solo
@@ -3275,6 +3290,10 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
   BSD (`cp a -t x $D`), y con una variable que se parte en opciones (`X='-t /etc'; cp $X a b`).
   También `echo /etc/x | xargs -I{} tee {}`. Además, `cp ${f} dst/` (llaves sin comillas) se niega:
   usa `"${f}"`;
+- **A-4 (abierto):** `git branch -f develop <sha>` (sin `-r`) aún puede mover la rama local de
+  integración; **A-5 (abierto):** el pin se puede apuntar a un commit local escribiendo
+  `atta/jobs/.baseline/config-ref-<rama>.sha` con un intérprete (`python x.py`, cuyo contenido no se
+  lee). Ambos dependen de los controles del conductor, no del guard;
 - el guard no es un sandbox: acceso a la red, instalar paquetes y programas arbitrarios quedan
   fuera de su alcance (corre `atta work` con un usuario dedicado, un contenedor o una VM);
 - nombres armados en tiempo de ejecución (`'.cl'+'aude'`, `cd atta && sed -i x config.json`): la

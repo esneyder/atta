@@ -296,6 +296,113 @@ class ChecksFromOriginTests(OriginFixture, GateFixture, unittest.TestCase):
         self.assertIn("`arbol`", self.report())
         self.assertIsNone(gate.config_ref(self.main, "develop", jobs_dir))
 
+    # ---- T13 (L16): more invalid pins, on-branch without network, detached HEAD, A-6/A-8/A-10
+
+    def test_more_invalid_pins_are_config_stops(self):
+        jobs_dir = self.setup_strict_origin_lax_checkout()
+        gate.record_config_pin(jobs_dir, self.main, "develop")
+        good = git(self.main, "ls-remote", "origin", "refs/heads/develop").split()[0]
+        tree = git(self.main, "rev-parse", f"{good}^{{tree}}")
+        for label, body in (("bom", "\ufeff" + good + "\n"), ("dos líneas", good + "\n" + good + "\n"),
+                            ("árbol", tree + "\n"), ("sha y texto", good + " extra\n")):
+            with self.subTest(label=label):
+                self.pin_file().write_text(body, encoding="utf-8")
+                result = self.run_gate()
+                self.assertEqual((result.passed, result.kind), (False, "config"))
+                self.assertNotIn("`laxo`", self.report())
+
+    def test_on_the_branch_the_gate_needs_no_network_and_writes_no_pin(self):
+        self.add_origin()
+        self.publish("atta/checks.json", checks_json([check("origen", FAIL)]))
+        write(self.main / "atta" / "checks.json", checks_json([check("arbol", OK)]))
+        git(self.main, "remote", "set-url", "origin", str(self.tmp / "no-existe.git"))
+        calls = []
+        real = subprocess.run
+
+        def spy(cmd, *a, **kw):
+            # the pin's calls; the read-only freshness report (`ls-remote --heads`) is separate
+            if isinstance(cmd, list) and (("ls-remote" in cmd and "--heads" not in cmd)
+                                          or "fetch" in cmd):
+                calls.append(cmd)
+            return real(cmd, *a, **kw)
+
+        with mock.patch.object(gate.subprocess, "run", spy):
+            result = self.run_gate()
+        self.assertTrue(result.passed, result.summary)
+        self.assertEqual(calls, [])
+        self.assertFalse(self.pin_file().exists())
+
+    def test_the_conductor_pass_on_a_detached_head_repins(self):
+        self.add_origin()
+        self.publish("atta/checks.json", checks_json([check("viejo", FAIL)]))
+        self.off_develop([check("local", OK)])
+        git(self.main, "checkout", "-q", "--detach")
+        jobs_dir = self.round.parent.parent
+        gate.record_config_pin(jobs_dir, self.main, "develop")
+        self.publish("atta/checks.json", checks_json([check("nuevo", OK)]))
+        git(self.main, "checkout", "-q", "--detach", "ci/x")  # publish() returned to develop
+        result = fresh.refresh_main(self.main, self.cfg, jobs_dir=jobs_dir)
+        self.assertEqual((result["ok"], result["kind"]), (False, "branch"))
+        self.assertIn("HEAD suelto", result["message"])
+        self.assertEqual(gate._read_pin(jobs_dir, "develop"),
+                         git(self.main, "ls-remote", "origin", "refs/heads/develop").split()[0])
+
+    def test_a_failed_repin_in_the_conductor_pass_is_reported_not_ignored(self):
+        """A-6: the old pin stays and the Filtro judges by it; the conductor says so once."""
+        self.add_origin()
+        jobs_dir = self.round.parent.parent
+        with mock.patch.object(gate, "_remote_branch_sha", return_value=(None, "origin caído")):
+            first = fresh.refresh_main(self.main, self.cfg, jobs_dir=jobs_dir)
+            again = fresh.refresh_main(self.main, self.cfg, jobs_dir=jobs_dir)
+        self.assertIn("origin caído", first["pin_warning"])
+        line = fresh.announce(first, None)
+        self.assertIn("origin caído", line)
+        self.assertIn("pin", line)
+        self.assertIsNone(fresh.announce(again, first))  # the same warning is logged once
+        ok = fresh.refresh_main(self.main, self.cfg, jobs_dir=jobs_dir)
+        self.assertNotIn("pin_warning", ok)
+        self.assertIsNone(fresh.announce(ok, first))
+
+    def test_the_gate_asks_origin_once_when_it_cannot_pin(self):
+        """A-8: no pin and no reachable origin: one ls-remote per call, not two."""
+        self.setup_strict_origin_lax_checkout()
+        git(self.main, "remote", "set-url", "origin", str(self.tmp / "no-existe.git"))
+        calls = []
+        real = subprocess.run
+
+        def spy(cmd, *a, **kw):
+            if isinstance(cmd, list) and "ls-remote" in cmd:
+                calls.append(cmd)
+            return real(cmd, *a, **kw)
+
+        with mock.patch.object(gate.subprocess, "run", spy):
+            with self.assertRaises(gate.GateError):
+                gate.config_ref(self.main, "develop", self.round.parent.parent)
+        self.assertEqual(len(calls), 1)
+
+    def test_the_failure_reason_shows_the_informative_stderr_not_the_last_boilerplate_line(self):
+        """A-10."""
+        self.setup_strict_origin_lax_checkout()
+        git(self.main, "remote", "set-url", "origin", str(self.tmp / "no-existe.git"))
+        with self.assertRaises(gate.GateError) as caught:
+            gate.config_ref(self.main, "develop", self.round.parent.parent)
+        text = str(caught.exception)
+        self.assertIn("no-existe.git", text)
+        self.assertIn("does not appear to be a git repository", text)
+        self.assertNotIn("(and the repository exists.)", text)
+        _sha, why = gate._remote_branch_sha(self.main, "develop")
+        self.assertNotEqual(why.strip(), "and the repository exists.")
+
+    def test_stderr_summary_joins_short_informative_lines(self):
+        raw = (b"ssh: Could not resolve hostname evil\nfatal: Could not read from remote "
+               b"repository.\n\nPlease make sure you have the correct access rights\n"
+               b"and the repository exists.\n")
+        self.assertEqual(gate._stderr_summary(raw, "x"),
+                         "ssh: Could not resolve hostname evil | fatal: Could not read from "
+                         "remote repository.")
+        self.assertEqual(gate._stderr_summary(b"", "por defecto"), "por defecto")
+        self.assertLessEqual(len(gate._stderr_summary(b"a" * 1000, "x")), 240)
+
     def test_config_problems_does_not_repeat_the_ref_failure_line(self):
         self.add_origin()
         self.publish("atta/checks.json", checks_json([check("desde-origin", OK)]))
