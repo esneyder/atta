@@ -530,9 +530,10 @@ class BypassTests(GuardBase):
                          "git config set --file x alias.p push", "git config include.path /tmp/x",
                          "git config includeIf.gitdir:/x/.path /tmp/x",
                          "git config core.hooksPath /tmp/h", "git config --global alias.p push"))
-        self.allowed_all(("git config user.name x", "git config --get remote.origin.url",
+        self.allowed_all(("git config --get remote.origin.url",
                           "git config -f .gitmodules submodule.x.url",
-                          "git config --file x user.email a@b"))
+                          "git config --file x --get user.email"))
+        self.denied_all(("git config user.name x", "git config --file x user.email a@b"))  # L20
 
     def test_b8_powershell_parameter_spellings(self):
         import base64
@@ -2259,13 +2260,67 @@ class HeadlessAgentTests(GuardBase):
         "git -c core.sshCommand=x fetch origin",
     )
     L16_ALLOWED = ("git fetch -q origin", "git pull origin develop", "git fetch --all",
-                   "git symbolic-ref --short HEAD", "git branch -r -v", "git config e.x y",
+                   "git symbolic-ref --short HEAD", "git branch -r -v",
                    "git config --get remote.origin.url",
                    "git symbolic-ref -m x HEAD refs/heads/atta/7-x",
                    "git fetch origin 'refs/heads/atta/*:refs/heads/atta/*'",
                    "git fetch origin '+refs/tags/*:refs/tags/*'",
                    "git update-ref -m x refs/heads/atta/7-x HEAD",
-                   "git --attr-source HEAD status", "git config e.x remote.y")
+                   "git --attr-source HEAD status")
+
+    L19_DENIED = (
+        "git config --rename-section e include", "git config rename-section e include",
+        "git config --rename-section e core", "git config --rename-section e http",
+        "git config --rename-section e credential", "git config --rename-section e alias",
+        "git config --rename-section e remote", "git config --rename-section e URL",
+        "git config --fil .git/config url./tmp/evil.git.insteadOf https://x/y.git",
+        "git config --commen c url./tmp/evil.git.insteadOf https://x/y.git",
+        "git config --typ path include.path /tmp/evil.cfg",
+        "git config --defaul d url./tmp/evil.git.insteadOf https://x/y.git",
+        "git config set --value zzz url./tmp/evil.git.insteadOf https://x/y.git",
+        "git config set --value zzz include.path /tmp/evil.cfg",
+        "git config e.x y", "git config --rename-section e f", "git config user.name X",
+        # L20: the rest of the write family, in every spelling
+        "git config --type bool e.x true", "git config --add e.x y", "git config --unset e.x",
+        "git config --unset-all e.x", "git config --replace-all e.x y", "git config --edit",
+        "git config -e", "git config edit", "git config --global user.name X",
+        "git config --system user.name X", "git config --worktree e.x y",
+        "git config --local e.x y", "git config --file x e.x y", "git config -f x e.x y",
+        "git config --blob HEAD:x e.x y", "git config set e.x y", "git config unset e.x",
+        "git config remove-section e", "git config --remove-section e",
+        "git config --rename-sec e f", "git config --unset-a e.x", "git config --repl e.x y",
+        "git config --ed", "git config --list --edit", "git config --get e.x --add e.y z",
+        "git config --get set e.x y", "git config --frobnicate e.x", "git config --global",
+        "git config --in e.x", "git config -le", "git config --get-color e.x",
+    )
+    L19_ALLOWED = (
+        "git fetch origin", "git fetch origin develop", "git fetch --prune origin",
+        "git config --get remote.origin.url", "git config --list", "git config -l",
+        "git config get user.name", "git config --get-regexp ^remote",
+        "git config --type bool --get e.x", "git config --get-all remote.origin.fetch",
+        "git config --get-urlmatch http https://x", "git config list",
+        "git config --show-origin --list", "git config --show-scope --get user.name",
+        "git config --global --get user.name", "git config --system --list",
+        "git config --local --get user.name", "git config --worktree --get e.x",
+        "git config --file .gitmodules --get submodule.x.url",
+        "git config --fil .gitmodules --get submodule.x.url", "git config -f x --list",
+        "git config --blob HEAD:.gitmodules --list", "git config --get --default d e.x",
+        "git config --get-reg ^remote", "git config user.name", "git config --file=x --list",
+        "git config --global get user.name", "git config get --all remote.origin.fetch",
+    )
+
+    def test_l20_git_config_write_forms_are_denied_with_a_reason(self):
+        for command in self.L19_DENIED:
+            with self.subTest(command=command):
+                got = self.decide(command, agent_type="atta-cortadora")
+                self.assertIsNotNone(got)
+                self.assertEqual(got[0], "deny")
+                self.assertIn("git config", got[1])
+
+    def test_l20_git_config_reads_and_plain_fetch_stay_allowed(self):  # PRESERVE
+        for command in self.L19_ALLOWED:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_type="atta-cortadora"))
 
     def test_l16_guard_forms_are_denied_with_a_reason(self):
         for command in self.L16_DENIED:

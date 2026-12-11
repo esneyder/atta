@@ -85,10 +85,15 @@ Shell commands: denied
     destination, `--force*`, `--mirror`, `--all`, `--tags`, `--delete`, `--prune`,
     `--receive-pack` and unknown options are denied; also `git -c alias.*|remote.*|url.*|
     include.*|includeIf.*|core.hooksPath|core.sshCommand|core.fsmonitor|core.gitProxy|
-    core.askPass|http.*|credential.*` (also through `--config-env`, separated or not), writing
-    those keys with `git config` (the values of `-f/--file/--blob/--type/--default/--comment`
-    are skipped when locating the key; `--rename-section`/`rename-section` check the old AND the
-    new section name, so `url.<x>` or `remote.<x>` cannot be created by renaming),
+    core.askPass|http.*|credential.*` (also through `--config-env`, separated or not);
+    `git config` is read-only for agents (L20): allowed only with `--get`, `--get-all`,
+    `--get-regexp`, `--get-urlmatch`, `--list`/`-l`, the subcommands `get`/`list`, or a bare
+    `<key>`, with `--show-origin|--show-scope|--show-names|--name-only|--null|--type|--default|
+    --global|--system|--local|--worktree|--file|-f|--blob`; set, unset, add, replace-all,
+    rename-section, remove-section, edit/-e, `<key> <value>`, any other or ambiguous option and
+    every abbreviation that does not resolve to one of those (options match by unique prefix, as
+    in git: `--fil`, `--commen`, `--typ`) are denied, so no config key (`url.*`, `include.*`,
+    `core.*`, `filter.*`, `diff.*`, a renamed section) can be written,
     `git send-pack`, `git update-ref -d|--delete|--stdin`, `git update-ref` of the integration
     or a forbidden branch or any `refs/remotes/**` ref, and branch deletion
     (`git branch -d|-D|--delete`);
@@ -226,6 +231,10 @@ Known limits (best effort, not detected)
     branch; A-5 (T13, open): the pin can be pointed at a local commit by writing
     `atta/jobs/.baseline/config-ref-<branch>.sha` with an interpreter (`python x.py`; scripts and
     interpreters are not read). Both depend on the conductor's own checks, not on this guard;
+  - `git fast-import` can still write refs (`refs/remotes/**` included; the pin does not depend on
+    them) and interpreters can write `.git/config` directly (`python x.py`); `filter.*` and
+    `diff.external` execute code from the config, but they can no longer be written with `git
+    config`; a value already in the user's own git config stays out of reach;
   - heavily obfuscated shell code;
   - a heredoc stored in a variable and run later without a dynamic-execution word in the same
     command (`read X <<EOF` then, in a later call, `$X`); a heredoc read by a program not listed
@@ -367,8 +376,6 @@ _GIT_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-
 _GIT_CONFIG_KEYS = ("alias.", "remote.", "url.", "include.", "includeif.", "core.hookspath",
                     "core.sshcommand", "core.fsmonitor", "core.gitproxy", "core.askpass",
                     "http.", "credential.")
-_GIT_CONFIG_VALUED = {"-f", "--file", "--blob", "--type", "--default", "--comment"}
-
 # Atta CLI (L29): names it runs under, global options that take a value, and the subcommand
 # actions that change atta/config.json or .claude/ (None = the subcommand itself, any form).
 ATTA_NAMES = {"atta", "atta.sh"}
@@ -2241,40 +2248,77 @@ def _check_git_key(key: str) -> None:
                    "ejecutar hooks ajenos.")
 
 
+# L20: `git config` is read-only for agents. Every long option git config knows is listed so a
+# unique prefix (`--fil`, `--commen`) resolves to the full name the way git does; only the names in
+# _CONFIG_READ_FLAGS are accepted, so a write option, an unknown one or an ambiguous prefix is denied.
+_CONFIG_READ_FLAGS = {
+    "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "--show-origin",
+    "--show-scope", "--show-names", "--name-only", "--null", "--includes", "--no-includes",
+    "--global", "--system", "--local", "--worktree", "--file", "--blob", "--type", "--bool",
+    "--int", "--bool-or-int", "--path", "--expiry-date", "--no-type", "--default",
+    "--fixed-value", "--all", "--regexp", "--url"}
+_CONFIG_WRITE_FLAGS = {
+    "--add", "--replace-all", "--unset", "--unset-all", "--remove-section", "--rename-section",
+    "--edit", "--comment", "--value", "--append", "--get-color", "--get-colorbool", "--help",
+    "--no-show-names", "--no-show-origin", "--no-show-scope"}
+_CONFIG_VALUED = {"--file", "--blob", "--type", "--default", "--url"}
+_CONFIG_READ_ACTIONS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list"}
+_CONFIG_SUBCOMMANDS = {"get", "list", "set", "unset", "edit", "rename-section", "remove-section",
+                       "replace-all", "add"}
+
+
+def _config_long(name: str) -> str | None:
+    """The full long option `name` stands for (exact, or a unique prefix among every option git
+    config has), or None when it matches nothing or is ambiguous."""
+    known = _CONFIG_READ_FLAGS | _CONFIG_WRITE_FLAGS
+    if name in known:
+        return name
+    hits = [full for full in known if _long_prefix(name, full)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def _check_git_config(rest: list[str]) -> None:
-    flags: list[str] = []
+    """Only read-only forms of `git config`; anything else is denied."""
+    why = ("git config solo se permite para leer (--get, --get-all, --get-regexp, --list/-l, "
+           "get, list); los agentes de Atta no escriben la configuración de git: podría desviar "
+           "un push, redirigir origin, crear alias o ejecutar código ajeno.")
+    actions: set[str] = set()
     positional: list[str] = []
     i = 0
     while i < len(rest):
         a = rest[i]
-        if a.startswith("-"):
-            low = a.lower()
-            flags.append(low.split("=", 1)[0])
-            i += 2 if low in _GIT_CONFIG_VALUED else 1
+        low = a.lower()
+        if a == "--" or not a.startswith("-") or a == "-":
+            positional.append(a)
+            i += 1
             continue
-        positional.append(a)
-        i += 1
-    if any(f in ("--edit", "-e") for f in flags) or (positional and positional[0] == "edit"):
-        raise Deny("git config --edit no está permitido.")
-    renaming = any(_long_prefix(f, "--rename-section") for f in flags)
-    if positional and positional[0] in ("set", "unset", "rename-section", "remove-section"):
-        renaming = positional[0] == "rename-section"
-        positional = positional[1:]
-        writing = True
-    else:
-        writing = len(positional) >= 2 or any(
-            f in ("--add", "--replace-all", "--unset", "--unset-all", "--remove-section")
-            or _long_prefix(f, "--rename-section") or _long_prefix(f, "--remove-section")
-            or _long_prefix(f, "--replace-all") or _long_prefix(f, "--unset-all")
-            for f in flags)
-    if not writing:
+        if a.startswith("--"):
+            name, eq, _ = low.partition("=")
+            full = _config_long(name)
+            if full is None or full not in _CONFIG_READ_FLAGS:
+                raise Deny(f"git config {a} no está permitido: {why}")
+            if full in _CONFIG_READ_ACTIONS:
+                actions.add(full)
+            i += 1 if (eq or full not in _CONFIG_VALUED) else 2
+            continue
+        if a in ("-l", "-z"):
+            if a == "-l":
+                actions.add("--list")
+            i += 1
+        elif a == "-f":
+            i += 2
+        else:  # -e, clusters, anything else
+            raise Deny(f"git config {a} no está permitido: {why}")
+    sub = positional[0].lower() if positional else ""
+    if sub in _CONFIG_SUBCOMMANDS:
+        if sub not in ("get", "list"):
+            raise Deny(f"git config {sub} no está permitido: {why}")
         return
-    # G1: a rename names two sections (old and new); either one may be protected. For the other
-    # forms the second positional is a value, which is data.
-    for name in (positional if renaming else positional[:1]):
-        if name.lower().startswith(_GIT_CONFIG_KEYS):
-            raise Deny(f"git config {name} no está permitido: podría desviar un push, crear "
-                       "alias o ejecutar hooks ajenos.")
+    if actions:
+        return
+    if len(positional) == 1:  # a bare `git config <key>` is a read
+        return
+    raise Deny(f"git config {' '.join(rest)[:60]} no está permitido: {why}")
 
 
 def _check_push(rest: list[str], ctx: _Ctx) -> None:
