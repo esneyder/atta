@@ -2358,7 +2358,7 @@ class HeadlessAgentTests(GuardBase):
         "git config filter.x.smudge x", "git config diff.external x", "git config alias.p x",
         "git config --global url.x.insteadOf y", "git config -f.git/config url.x.insteadOf y",
         "git config -t path include.path /x", "git config --add remote.origin.fetch x",
-        "git config e.x y --get remote.origin.url", "git config --file f e.x include.path --get",
+        "git config e.x y --get remote.origin.url",  # four positionals: git rejects it
         "git config --frobnicate e.x")
 
     def test_t17_agents_read_only_after_first_positional_rule(self):
@@ -2383,6 +2383,87 @@ class HeadlessAgentTests(GuardBase):
                 self.assertIsNotNone(got)
                 self.assertEqual(got[0], "deny")
                 self.assertIn("git config", got[1])
+
+    # ---- T18 (L26): B11 edit forms, A-1 expansions for agents, A-3 key positions only
+
+    SESSIONS = ({}, {"agent_type": "atta-cortadora"}, {"agent_id": "a1"})
+
+    def assertConfigDenied(self, command, **who):
+        got = self.decide(command, **who)
+        self.assertIsNotNone(got, (command, who))
+        self.assertEqual(got[0], "deny", (command, who))
+        self.assertIn("git config", got[1], (command, who))
+
+    def test_b11_config_edit_is_denied_in_every_session(self):
+        for command in ("git config -e", "git config --edit", "git config edit",
+                        "git config --global --edit", "GIT_EDITOR=true git config -e",
+                        "git config --ed", "git config -e -f f"):
+            for who in self.SESSIONS:
+                with self.subTest(command=command, who=who):
+                    self.assertConfigDenied(command, **who)
+
+    def test_t17_more_forms_denied_for_main_and_agents(self):
+        for command in (
+                "git config --rename e include", "git config rename-section e Include",
+                "git config --rename-section -- e url./tmp/evil.git",
+                "git config -f.git/config --rename-section e INCLUDE",
+                "git config URL./tmp/evil.git.insteadOf https://x/y.git",
+                "git config Include.path /tmp/evil.cfg", "git config CORE.FSMONITOR /tmp/x",
+                "git config 'url.\"/tmp/x\".insteadOf' https://x/y.git",
+                "git config -ff include.path /x", "git config -tpath include.path /x",
+                "git config --file=f include.path /x", "git config --type=path include.path /x",
+                "git config set --val=zzz include.path /x",
+                "git config set --comm c include.path /x",
+                "git config --unset remote.origin.url",
+                "git config --remove-section remote.origin",
+                "sh -c 'git config include.path /x'", "git -C . config include.path /x"):
+            for who in self.SESSIONS:
+                with self.subTest(command=command, who=who):
+                    self.assertConfigDenied(command, **who)
+
+    def test_t17_main_session_ordinary_writes_allowed(self):
+        for command in ("git config core.editor vim",
+                        "git config --global --add safe.directory /x",
+                        "git config --unset e.x", "git config --rename-section e zzz",
+                        "git -c x.y=z config user.name X"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+
+    def test_a3_main_session_checks_keys_not_values_or_read_markers(self):
+        for command in ("git config user.name core", "git config --global init.defaultBranch remote",
+                        "git config merge.tool diff", "git config user.name Alias",
+                        "git config core.editor url.sh", "git config -lz", "git config -zl",
+                        "git config -h", "git config --end-of-options --get user.name",
+                        "git config --no-global --get user.name",
+                        "git config --no-file --get user.name",
+                        "git config --no-default --get user.name",
+                        "git config --no-comment --get user.name",
+                        "git config --no-null -l", "git config --no-includes -l",
+                        "git config --no-type --get user.name",
+                        "git config set user.name core", "git config unset e.x"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+        for command in ("git config --remove-section core", "git config remove-section core",
+                        "git config --rename-section core e", "git config unset include.path"):
+            with self.subTest(command=command):
+                self.assertConfigDenied(command)
+
+    def test_a1_agents_config_with_expansions_is_denied(self):
+        for command in ("A='include.path /x'; git config $A",
+                        "git config $(echo include.path) /x",
+                        "git config ${X:-include.path} /x", "git config include.{path,x}",
+                        "git config e.y$IFS''z", "git config `echo include.path` /x",
+                        "git config --get user.n*", "git config --get user.nam?",
+                        "git config --get user.[n]ame"):
+            for who in self.SESSIONS[1:]:
+                with self.subTest(command=command, who=who):
+                    self.assertConfigDenied(command, **who)
+
+    def test_a1_plain_agent_reads_and_unrelated_expansions_stay_allowed(self):  # PRESERVE
+        for command in ("git config --get user.name", "git config --get user.name; echo $?",
+                        "git config --list && echo ${HOME}", "echo $HOME; git config user.name"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_id="a1"))
 
     def test_t17_main_session_writes_stay_denied_for_agents(self):  # PRESERVE
         for command in ("git config user.name X", "git config --global user.email a@b"):

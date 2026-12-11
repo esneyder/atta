@@ -97,8 +97,14 @@ Shell commands: denied
     --regexp|--url`; set, unset, add, replace-all, rename-section, remove-section, edit/-e,
     `<key> <value>`, `--comment`, `--value`, `--get-color*`, `--help`, any unknown, grouped or
     ambiguous option (long options match by unique prefix, as in git: `--fil`, `--commen`) are
-    denied. The main (human) session may write config, but a write is denied when ANY positional
-    (every name of a rename-section included, bare section names too) starts with a protected key:
+    denied; so is any `git config` argument with `$`, a backtick, `{`, `*`, `?` or `[` (T18 A-1:
+    shell expansion or globbing, checked on the tokens and on the raw text after `config`, since
+    the tokenizer splits on `{` and backticks; reads included, a quoted literal looks the same).
+    In EVERY session `-e`/`--edit` (and unique prefixes) and the `edit` subcommand are denied (B11:
+    an editor that writes can add `include.path`). The main (human) session may write config, but
+    only KEY positions are checked (A-3): the key of `key value` (values like `user.name core` are
+    fine), both names of `--rename-section old new`, the name of `--remove-section`, the key of
+    `--unset`/`set`/`unset`; a key or section is denied when it starts with a protected key:
     `alias.*`, `remote.*`, `url.*`, `include.*`, `includeIf.*`, `core.hooksPath|sshCommand|
     fsmonitor|gitProxy|askPass`, `http.*`, `credential.*`, `filter.*`, `diff.external`, or is one
     of those bare sections (`include`, `core`, ...); reads stay allowed there,
@@ -243,6 +249,9 @@ Known limits (best effort, not detected)
     them) and interpreters can write `.git/config` directly (`python x.py`); `filter.*` and
     `diff.external` execute code from the config, but `git config` cannot write them (agents:
     read-only; main session: protected keys denied); a value already in the user's own git config stays out of reach;
+  - T18: a `git config` assembled with quoting tricks that hide the word `config` from the raw
+    text (`git "con"fig include.{path,x}`); expansions are only searched after a literal `config`
+    word and in the tokens;
   - heavily obfuscated shell code;
   - a heredoc stored in a variable and run later without a dynamic-execution word in the same
     command (`read X <<EOF` then, in a later call, `$X`); a heredoc read by a program not listed
@@ -571,6 +580,7 @@ def _evaluate(hook, root, explicit, environ) -> None:
     ctx = _Ctx(root, cfg, rules, base, environ,
                subagent=headless_atta or (isinstance(agent_id, str) and bool(agent_id.strip())))
     ctx.command = _shown_command(command)
+    ctx.raw = command
     if ctx.subagent and _names_wiring(command):
         raise Deny(WIRING_DENY)
     ctx.cwd_known = cwd is not None
@@ -814,6 +824,7 @@ class _Ctx:
         self.environ = environ
         self.subagent = subagent
         self.command = ""
+        self.raw = ""  # the full command text (`command` is cut for display)
         self.ask_ok = False
         self.mode_hint = ""
         # S9: False when the hook gave no usable `cwd`; then the folder the session stands in is
@@ -2115,7 +2126,7 @@ def _check_git(args: list[str], ctx: _Ctx) -> None:
     elif subcmd in ("send-pack", "http-push"):
         raise Deny(f"git {subcmd} no está permitido; usa git push origin atta/<id>.")
     elif subcmd == "config":
-        _check_git_config(rest, ctx.subagent)
+        _check_git_config(rest, ctx.subagent, ctx.raw)
     elif subcmd == "update-ref":
         _check_update_ref(rest, ctx)
 
@@ -2264,13 +2275,15 @@ _CONFIG_READ_FLAGS = {
     "--show-scope", "--show-names", "--name-only", "--null", "--includes", "--no-includes",
     "--global", "--system", "--local", "--worktree", "--file", "--blob", "--type", "--bool",
     "--int", "--bool-or-int", "--bool-or-str", "--path", "--expiry-date", "--no-type",
-    "--default", "--fixed-value", "--all", "--regexp", "--url"}
+    "--default", "--fixed-value", "--all", "--regexp", "--url", "--no-global", "--no-file",
+    "--no-default", "--no-comment", "--no-null"}
 _CONFIG_WRITE_FLAGS = {
     "--add", "--replace-all", "--unset", "--unset-all", "--remove-section", "--rename-section",
     "--edit", "--comment", "--value", "--append", "--get-color", "--get-colorbool", "--help",
     "--no-show-names", "--no-show-origin", "--no-show-scope"}
 _CONFIG_VALUED = {"--file", "--blob", "--type", "--default", "--url", "--comment", "--value"}
 _CONFIG_READ_ACTIONS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list"}
+_CONFIG_SHORT_FLAGS = {"l": "--list", "z": "--null", "e": "--edit", "h": "--help"}
 _CONFIG_SUBCOMMANDS = {"get", "list", "set", "unset", "edit", "rename-section", "remove-section",
                        "replace-all", "add"}
 # Main session: keys/sections that execute code or redirect a remote (the `git -c` list, plus
@@ -2312,7 +2325,7 @@ def _config_parse(rest: list[str]) -> tuple[set[str], str, list[str]]:
                 positional.append(a)
             i += 1
             continue
-        if a == "--":
+        if a in ("--", "--end-of-options"):
             stopped = True
             i += 1
             continue
@@ -2323,13 +2336,20 @@ def _config_parse(rest: list[str]) -> tuple[set[str], str, list[str]]:
                 raise Deny(f"git config {a} no está permitido: opción desconocida o ambigua.")
             flags.add(full)
             i += 1 if (eq or full not in _CONFIG_VALUED) else 2
-        elif a in ("-l", "-z", "-e"):
-            flags.add({"-l": "--list", "-z": "--null", "-e": "--edit"}[a])
-            i += 1
-        elif a[:2] in ("-f", "-t"):
-            i += 1 if len(a) > 2 else 2  # `-f.git/config` carries its value; `-f x` does not
         else:
-            raise Deny(f"git config {a} no está permitido: opción desconocida o agrupada.")
+            # Short options cluster the way git's parse-options does (`-lz`, `-zl`): a flag letter
+            # may be followed by more letters; `f`/`t` take a value, the rest of the word
+            # (`-f.git/config`, `-ff`, `-tpath`) or, when empty, the next token (`-f x`).
+            for pos, ch in enumerate(a[1:], 1):
+                if ch in _CONFIG_SHORT_FLAGS:
+                    flags.add(_CONFIG_SHORT_FLAGS[ch])
+                elif ch in "ft":
+                    i += 1 if pos + 1 < len(a) else 2
+                    break
+                else:
+                    raise Deny(f"git config {a} no está permitido: opción desconocida.")
+            else:
+                i += 1
     return flags, sub, positional
 
 
@@ -2349,11 +2369,46 @@ def _config_protected(token: str) -> bool:
     return low.startswith(_CONFIG_PROTECTED) or low in _CONFIG_PROTECTED_SECTIONS
 
 
-def _check_git_config(rest: list[str], subagent: bool = True) -> None:
-    """Agents (`subagent`): `git config` is read-only. Main session: reads and writes, except that
-    a protected key or section (see _CONFIG_PROTECTED) in ANY positional, both names of a rename
-    included, is denied."""
+# `$`, backtick, brace and glob characters: a word the shell rewrites before git sees it.
+_CONFIG_EXPANSION = re.compile(r"[$`{*?\[]")
+# From the word `config` to the end of that simple command (the next separator or redirection).
+_CONFIG_TAIL = re.compile(r"\bconfig\b([^;|&<>)\n]*)")
+
+
+def _config_expands(rest: list[str], raw: str) -> bool:
+    """True when a `git config` argument carries shell expansion or globbing. The tokenizer splits
+    on `{`, `}`, backticks and parentheses, so the raw text after the word `config` is searched
+    too; a quoted literal (`'^a.*'`) cannot be told from an expansion once quotes are gone and is
+    denied as well."""
+    return (any(_CONFIG_EXPANSION.search(a) for a in rest)
+            or any(_CONFIG_EXPANSION.search(m.group(1)) for m in _CONFIG_TAIL.finditer(raw)))
+
+
+def _config_targets(flags: set[str], sub: str, positional: list[str]) -> list[str]:
+    """The key or section positions of a write: both names of a rename, the one section of a
+    remove, the key of everything else; values are never looked at (`user.name core`). More
+    positionals than any form takes are a usage error in git; the extras are checked too."""
+    if "--rename-section" in flags or sub == "rename-section":
+        return positional
+    return positional[:1] + positional[3:]
+
+
+def _check_git_config(rest: list[str], subagent: bool = True, raw: str = "") -> None:
+    """Every session: `-e`/`--edit` and the `edit` subcommand are denied (an editor that writes
+    adds `include.path`). Agents (`subagent`): `git config` is read-only, and any argument with
+    shell expansion or globbing is denied (a command assembled at run time cannot be checked).
+    Main session: reads and writes, except that a protected key or section (see
+    _CONFIG_PROTECTED) in a KEY position is denied (A-3): the key of `key value`, both names of
+    `--rename-section old new`, the name of `--remove-section`, the key of `--unset`."""
     flags, sub, positional = _config_parse(rest)
+    if "--edit" in flags or sub == "edit":
+        raise Deny(f"git config {' '.join(rest)[:60]} no está permitido: -e/--edit/edit abre un "
+                   "editor que puede escribir cualquier clave (include.path, url.*, "
+                   "core.fsmonitor); usa git config <clave> <valor>.")
+    if subagent and _config_expands(rest, raw):
+        raise Deny(f"git config {' '.join(rest)[:60]} no está permitido para los agentes de Atta: "
+                   "un argumento con $, comillas invertidas, llaves o comodines (* ? [) lo arma el "
+                   "shell al ejecutar y el guard no puede revisarlo; escribe la clave completa.")
     if _config_is_read(flags, sub, positional):
         return
     if subagent:
@@ -2362,7 +2417,7 @@ def _check_git_config(rest: list[str], subagent: bool = True) -> None:
             "la configuración de git (--get, --get-all, --get-regexp, --get-urlmatch, --list/-l, "
             "get, list, o una clave sola); escribirla podría desviar un push, redirigir origin, "
             "crear alias o ejecutar código ajeno.")
-    for token in positional:
+    for token in _config_targets(flags, sub, positional):
         if _config_protected(token):
             raise Deny(f"git config {' '.join(rest)[:60]} no está permitido: «{token}» toca una "
                        "sección o clave protegida (url.*, remote.*, include*, alias.*, http.*, "
