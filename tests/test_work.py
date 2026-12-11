@@ -1078,6 +1078,101 @@ class ScriptedTests(WorkBase):
         # S4: the job back from awaiting-merge finds the slot taken and is deferred (4 nexts)
         self.assertEqual(len(script.of("next")), 4)
 
+    def test_job_back_from_awaiting_merge_is_not_asked_without_a_slot(self):  # T14, B5
+        self.write_config(concurrency=1)
+        self.make_job(stage="build")
+        self.make_job(13, "Otra tarea", stage="awaiting-merge")
+        merge = {"action": "run", "argv": ["atta", "merge", JID2]}
+        asked = []   # (job, stage at the time `next` was asked)
+        lock = threading.Lock()
+        seen = {}
+
+        def next_cmd(rest):
+            with lock:
+                asked.append((rest[1], self.store.load(rest[1])["stage"]))
+                seen[rest[1]] = seen.get(rest[1], 0) + 1
+                n = seen[rest[1]]
+            if rest[1] == JID:
+                return nxt(SPAWN if n == 1 else WAIT)
+            return nxt(merge if n == 1 else WAIT)
+
+        def do_merge(rest):   # the merge sends the job back to build (conflict)
+            job = self.store.load(JID2)
+            job["stage"] = "build"
+            self.store.save(job)
+            return work.Proc(0, "conflicto, vuelve a build\n", "")
+
+        def slow_agent(root, agent, model, prompt, timeout_s, job_id=None):
+            time.sleep(0.6)
+            return runner.Result(agent, "ok")
+
+        script = Script(next=[next_cmd], merge=[do_merge])
+        with mock.patch.object(work, "run_spine", script), \
+                mock.patch.object(runner, "run_agent", slow_agent), \
+                contextlib.redirect_stdout(io.StringIO()):
+            summary = work.Conductor(self.root, self.store).run_pass()
+        self.assertTrue(summary[JID2].startswith("diferido"), summary)
+        self.assertEqual([a for a in asked if a[0] == JID2], [(JID2, "awaiting-merge")])
+        job = self.store.load(JID2)
+        self.assertEqual(job["stage"], "build")
+        self.assertNotIn("pending_agent", job)
+
+    def test_waiting_stage_job_that_needs_a_slot_is_served(self):  # T14, B6
+        self.write_config(concurrency=1)
+        a = self.make_job(stage="build")
+        b = self.make_job(13, "Otra tarea", stage="review")
+        w = self.make_job(14, "Tercera", stage="needs-human")
+        advance = {"action": "run", "argv": ["atta", "advance", w, "gate", "--from", "needs-human"]}
+        state = {"advanced": 0, "round": {}}
+        lock = threading.Lock()
+
+        def next_cmd(rest):
+            jid = rest[1]
+            if jid == w:
+                time.sleep(0.08)
+                with lock:
+                    return nxt(advance if not state["advanced"] else WAIT)
+            with lock:   # A and B ask for one short agent per pass, then wait
+                n = state["round"][jid] = state["round"].get(jid, 0) + 1
+            return nxt(SPAWN if n % 2 else WAIT)
+
+        def do_advance(rest):
+            with lock:
+                state["advanced"] += 1
+            return work.Proc(0, "", "")
+
+        def short_agent(root, agent, model, prompt, timeout_s, job_id=None):
+            time.sleep(0.3)
+            return runner.Result(agent, "ok")
+
+        script = Script(next=[next_cmd], advance=[do_advance])
+        conductor = work.Conductor(self.root, self.store)
+        for _ in range(4):
+            with mock.patch.object(work, "run_spine", script), \
+                    mock.patch.object(runner, "run_agent", short_agent), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                conductor.run_pass()
+        self.assertEqual(len(script.of("advance")), 1, script.calls)
+        self.assertEqual(state["advanced"], 1)
+        self.assertIn(a, self.store.list_ids())
+        self.assertIn(b, self.store.list_ids())
+
+    def test_deferred_jobs_survive_a_conductor_restart(self):  # T14, A9
+        self.write_config(concurrency=1)
+        ids = [self.make_job(20 + n, f"Tarea {n}", stage="build") for n in range(3)]
+        served = []
+        for _ in range(3):   # a new conductor per pass, as `--once` does
+            with mock.patch.object(work, "run_spine",
+                                   Script(next=[self.per_job_spawn_then_wait()])), \
+                    mock.patch.object(runner, "run_agent",
+                                      lambda *a, **k: runner.Result(a[1], "ok")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                summary = work.Conductor(self.root, self.store).run_pass()
+            served += [j for j in ids if not summary[j].startswith("diferido")]
+        self.assertEqual(set(served), set(ids), served)
+        status = json.loads((self.jobs_dir / ".work" / "status.json").read_text(encoding="utf-8"))
+        self.assertIsInstance(status["deferred"], list)
+
     def test_worker_exception_stops_only_that_job(self):
         self.write_config(concurrency=1)
         self.make_job()
@@ -1737,13 +1832,14 @@ class OverlapConductorTests(WorkBase):
             return runner.Result(agent, "ok")
 
         script = Script(queue=[work.Proc(0, json.dumps(rows), "")], next=[next_cmd])
-        for _ in range(3):  # a new conductor per pass (`--once`): the holder always goes first
-            with mock.patch.object(runner, "run_agent", slow_agent):
-                self.once(script)
-            job = json.loads(self.job_bytes(late))
-            self.assertEqual(job["stage"], "build")
-            self.assertNotIn("pending_agent", job)
-            self.assertNotIn("build_missing_retry", job)
+        # One pass: since T14 the deferral is persisted, so a second `--once` serves `late` first
+        # (A9; covered by test_deferred_jobs_survive_a_conductor_restart).
+        with mock.patch.object(runner, "run_agent", slow_agent):
+            self.once(script)
+        job = json.loads(self.job_bytes(late))
+        self.assertEqual(job["stage"], "build")
+        self.assertNotIn("pending_agent", job)
+        self.assertNotIn("build_missing_retry", job)
         status = json.loads((self.jobs_dir / ".work" / "status.json").read_text(encoding="utf-8"))
         self.assertTrue(status["summary"][late].startswith("diferido"), status["summary"])
         self.assertEqual(set(ran), {holder})
@@ -1781,6 +1877,65 @@ class OverlapConductorTests(WorkBase):
         self.assertEqual(self.claude_calls(), [])
         self.assertNotIn("build_claimed_at", json.loads(after_first))
 
+
+    def test_the_higher_issue_waits_with_one_slot_across_passes(self):  # T14, A10
+        # concurrency=1: the lower issue holds the slot, the higher one is deferred (never asked,
+        # no worktree) and is served next pass, one line, `blocked_since` stable afterwards.
+        self.write_config(concurrency=1)
+        low = self.make_job(stage="build")
+        high = self.make_job(13, "Otra tarea", stage="build")
+        for jid in (low, high):
+            self.spec(jid, "calc.py, tests/test_calc.py")
+        rows = [{"action": "resume", "issue": n, "job": jid, "stage": "build", "reason": "x"}
+                for n, jid in ((12, low), (13, high))]
+        real = work.run_spine
+
+        def next_cmd(rest):
+            if rest[1] == low:
+                time.sleep(0.3)   # the slot stays taken while the main thread hands out the rest
+                return nxt(WAIT)
+            return real(self.root, self.jobs_dir, rest)
+
+        script = Script(queue=[work.Proc(0, json.dumps(rows), "")], next=[next_cmd])
+        line = f"{high} wait espera a #12: comparte calc.py, tests/test_calc.py."
+        first = self.once(script)   # low takes the slot; high is deferred without `next`
+        self.assertEqual(first.count(line), 0, first)
+        self.assertNotIn(b"blocked_since", self.job_bytes(high))
+        second = self.once(script)   # new conductor: the persisted deferral serves high first
+        self.assertEqual(second.count(line), 1, second)
+        self.assertIn(b"blocked_since", self.job_bytes(high))
+        self.assertEqual(script.of("worktree"), [])
+        self.assertFalse((self.root / ".worktrees").exists())
+        self.assertEqual(self.claude_calls(), [])
+        self.assertNotIn("build_claimed_at", json.loads(self.job_bytes(high)))
+
+    def test_worktrees_at_spec_do_not_start_the_higher_issue_with_one_slot(self):  # T14, A10
+        self.write_config(concurrency=1)
+        low = self.make_job(stage="build")
+        high = self.make_job(13, "Otra tarea", stage="build")
+        for jid in (low, high):
+            self.spec(jid, "calc.py, tests/test_calc.py")
+            (self.root / ".worktrees" / jid).mkdir(parents=True)
+            job = self.store.load(jid)
+            job["worktree"] = str(self.root / ".worktrees" / jid)
+            self.store.save(job)
+        rows = [{"action": "resume", "issue": n, "job": jid, "stage": "build", "reason": "x"}
+                for n, jid in ((12, low), (13, high))]
+        real = work.run_spine
+
+        def next_cmd(rest):
+            if rest[1] == low:
+                time.sleep(0.3)   # the slot stays taken while the main thread hands out the rest
+                return nxt(WAIT)
+            return real(self.root, self.jobs_dir, rest)
+
+        script = Script(queue=[work.Proc(0, json.dumps(rows), "")], next=[next_cmd])
+        line = f"{high} wait espera a #12: comparte calc.py, tests/test_calc.py."
+        self.once(script)
+        second = self.once(script)
+        self.assertEqual(second.count(line), 1, second)
+        self.assertEqual(self.claude_calls(), [])
+        self.assertNotIn("build_claimed_at", json.loads(self.job_bytes(high)))
 
     def test_worktrees_created_at_spec_do_not_start_the_higher_issue(self):  # T4 (L10)
         # The real flow: Atta creates both worktrees when spec ends, so both jobs reach build
