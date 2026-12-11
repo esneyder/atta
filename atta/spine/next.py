@@ -1058,9 +1058,10 @@ def _gate(c: _Ctx) -> dict:
         return _gate_run(c)
     if _first_line(checks) == "GATE: PASS":
         return _run("advance", c.jid, "review")
-    if gate.report_kind(checks) in (gate.KIND_CONFIG, gate.KIND_BASE):
+    if gate.report_kind(checks) in (gate.KIND_CONFIG, gate.KIND_BASE, gate.KIND_ENV):
         # T9: a configuration failure is for a person; it never spends a round. U8: neither
         # does a red base (every failing check also fails on the base the job started from).
+        # S2: nor does `env` (a check timed out or exited 127 again on its rerun).
         return _run("advance", c.jid, "needs-human")
     return _rework(c.job, c.cfg)
 
@@ -1085,9 +1086,9 @@ def _gate_config_retry(c: _Ctx) -> dict | None:
         return None
     if _last_transition(c.dir) != ("gate", "needs-human"):
         return None
-    problems = gate.config_problems(c.root, c.cfg)
+    problems = gate.config_problems(c.root, c.cfg, c.dir.parent)
     old = (c.job.get("gate_failure") or {}).get("config_hash")
-    changed = bool(old) and old != gate.config_hash(c.root)  # S3: checks.json/rules changed
+    changed = bool(old) and old != gate.config_hash(c.root, c.cfg.get("integration_branch") or "develop", c.dir.parent)  # S3: checks.json/rules changed
     if problems and not changed:
         return {"action": "wait", "reason": (
             "El Filtro está detenido por configuración y no gasta ronda; cuando lo corrijas, "
@@ -1438,10 +1439,22 @@ def _needs_human(c: _Ctx) -> dict:
     sha, _ = handoff_recovery(c.job, c.dir, c.worktree)
     if sha:
         return _run("handoff", c.jid)
+    if _pr_merged(c):  # S5: a person merged the PR while the job waited
+        return _run("merge", c.jid)
     retry = _gate_config_retry(c)
     if retry is not None:
         return retry
     return {"action": "wait", "reason": _WAIT["needs-human"]}
+
+
+def _pr_merged(c: _Ctx) -> bool:
+    """S5/B1: True when the job's PR was merged by a person: the same check `atta merge` makes
+    (`flow.merged_pr_state`: refs, PR identity, MERGED, readable head), so `next` never asks for a
+    merge that would be refused. One `gh pr view`; none without a PR."""
+    if not c.job.get("pr"):
+        return False
+    from . import flow  # lazy: flow imports this module
+    return flow.merged_pr_state(c.job, c.cfg) is not None
 
 
 def _merging(c: _Ctx) -> dict:

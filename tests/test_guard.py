@@ -530,9 +530,10 @@ class BypassTests(GuardBase):
                          "git config set --file x alias.p push", "git config include.path /tmp/x",
                          "git config includeIf.gitdir:/x/.path /tmp/x",
                          "git config core.hooksPath /tmp/h", "git config --global alias.p push"))
-        self.allowed_all(("git config user.name x", "git config --get remote.origin.url",
+        self.allowed_all(("git config --get remote.origin.url",
                           "git config -f .gitmodules submodule.x.url",
-                          "git config --file x user.email a@b"))
+                          "git config --file x --get user.email"))
+        self.allowed_all(("git config user.name x", "git config --file x user.email a@b"))  # L25
 
     def test_b8_powershell_parameter_spellings(self):
         import base64
@@ -2185,6 +2186,395 @@ class HeadlessAgentTests(GuardBase):
         for command in ("atta models", f"atta next {JID}"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, agent_type="atta-cortadora"))
+
+    REF_MOVERS = ("git fetch . +HEAD:refs/remotes/origin/develop",
+                  "git fetch origin x:refs/remotes/origin/develop",
+                  "git branch -f -r origin/develop HEAD",
+                  "git symbolic-ref refs/remotes/origin/develop refs/remotes/origin/otra",
+                  "git remote set-url origin /tmp/otro.git")
+
+    def test_headless_atta_agent_cannot_move_the_remote_tracking_ref(self):
+        """A8: the pin and the shared origin/<integration> ref are not the agent's to move."""
+        for command in self.REF_MOVERS:
+            with self.subTest(command=command):
+                got = self.decide(command, agent_type="atta-cortadora")
+                self.assertEqual(got[0], "deny")
+                self.assertTrue(got[1].strip())
+
+    def test_more_ways_to_move_the_remote_tracking_or_integration_ref_are_denied(self):
+        for command in ("git fetch . HEAD:refs/heads/develop",
+                        "git fetch origin +abc123:refs/remotes/origin/develop",
+                        "git fetch origin 'refs/heads/*:refs/remotes/origin/*'",
+                        "git -C . fetch . HEAD:remotes/origin/develop",
+                        "git fetch --depth 1 origin x:refs/remotes/origin/develop",
+                        "git branch --force --remotes origin/develop HEAD",
+                        "git branch -rf origin/develop HEAD",
+                        "git symbolic-ref -d refs/remotes/origin/HEAD",
+                        "git remote add evil /tmp/x.git", "git remote rename origin viejo",
+                        "git remote remove origin", "git remote rm origin",
+                        "git pull . +HEAD:refs/remotes/origin/develop"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command, agent_type="atta-cortadora")[0], "deny")
+
+    def test_a_plain_git_fetch_is_still_allowed(self):  # PRESERVE
+        for command in ("git fetch origin", "git fetch origin develop", "git fetch --prune origin",
+                        "git fetch origin develop:refs/heads/atta/tmp",
+                        "git branch -r", "git branch -f atta/other HEAD",
+                        "git symbolic-ref HEAD", "git symbolic-ref refs/remotes/origin/HEAD",
+                        "git remote -v", "git remote get-url origin", "git remote show origin"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_type="atta-cortadora"))
+
+    # ---- T13 (L16): G1-G7 and A-1..A-3 of the verifier's re-check of 5e7647c
+
+    L16_DENIED = (
+        "git symbolic-ref -m x refs/remotes/origin/develop refs/heads/atta/7-x",  # G2
+        "git symbolic-ref refs/heads/atta/alias refs/remotes/origin/develop",  # G3
+        "git symbolic-ref HEAD refs/remotes/origin/develop",  # G3
+        "git symbolic-ref HEAD refs/heads/develop",  # G3 (integration branch as target)
+        "git update-ref refs/remotes/origin/HEAD HEAD",  # G4
+        "git update-ref --stdi",  # G6
+        "echo '+HEAD:refs/remotes/origin/develop' | git fetch --stdin .",  # G5
+        "git pull --stdin .", "git fetch --std .",  # G5/G6
+        "git fetch --refm=+refs/heads/atta/x:refs/remotes/origin/develop . atta/x",  # G6
+        "git fetch . '+refs/heads/e/*:refs/*'",  # G7
+        "git fetch . '+refs/heads/evil*:refs/remote*'",  # G7
+        "git fetch /tmp/evil.git '+refs/*:refs/*'",  # G7
+        "git fetch . '+refs/heads/*:refs/heads/*'",  # G7: every branch, develop included
+        "git branch --remote -f origin/develop HEAD",  # G6
+        "git branch --remot --forc origin/develop HEAD",  # G6
+        "git branch -r --mov origin/develop origin/x",  # G6
+        "git branch -r --cop origin/develop origin/x",  # G6
+        "git config --rename-section e url./tmp/evil.git",  # G1
+        "git config rename-section e url./tmp/evil.git",  # G1
+        "git config --rename-section e remote.origin",  # G1
+        "git config --rename-section remote.origin e",  # G1: old name protected
+        "git config --remove-section remote.origin", "git config remove-section url.x",  # G1
+        "git config --add remote.origin.url /tmp/evil.git",
+        "git config --replace-all url./tmp/evil.git.insteadOf x",
+        "git config set remote.origin.url /tmp/evil.git", "git config unset remote.origin.url",
+        "git config core.sshCommand 'sh /tmp/x'", "git config http.proxy http://x",
+        "git config http.sslVerify false", "git config core.fsmonitor /tmp/x",  # A-2
+        "git --config-env remote.origin.url=EVIL fetch origin",  # A-3
+        "git --config-env=url.x.insteadOf=EVIL fetch origin",
+        "git -c core.sshCommand=x fetch origin",
+    )
+    L16_ALLOWED = ("git fetch -q origin", "git pull origin develop", "git fetch --all",
+                   "git symbolic-ref --short HEAD", "git branch -r -v",
+                   "git config --get remote.origin.url",
+                   "git symbolic-ref -m x HEAD refs/heads/atta/7-x",
+                   "git fetch origin 'refs/heads/atta/*:refs/heads/atta/*'",
+                   "git fetch origin '+refs/tags/*:refs/tags/*'",
+                   "git update-ref -m x refs/heads/atta/7-x HEAD",
+                   "git --attr-source HEAD status")
+
+    L19_DENIED = (
+        "git config --rename-section e include", "git config rename-section e include",
+        "git config --rename-section e core", "git config --rename-section e http",
+        "git config --rename-section e credential", "git config --rename-section e alias",
+        "git config --rename-section e remote", "git config --rename-section e URL",
+        "git config --fil .git/config url./tmp/evil.git.insteadOf https://x/y.git",
+        "git config --commen c url./tmp/evil.git.insteadOf https://x/y.git",
+        "git config --typ path include.path /tmp/evil.cfg",
+        "git config --defaul d url./tmp/evil.git.insteadOf https://x/y.git",
+        "git config set --value zzz url./tmp/evil.git.insteadOf https://x/y.git",
+        "git config set --value zzz include.path /tmp/evil.cfg",
+        "git config e.x y", "git config --rename-section e f", "git config user.name X",
+        # L20: the rest of the write family, in every spelling
+        "git config --type bool e.x true", "git config --add e.x y", "git config --unset e.x",
+        "git config --unset-all e.x", "git config --replace-all e.x y", "git config --edit",
+        "git config -e", "git config edit", "git config --global user.name X",
+        "git config --system user.name X", "git config --worktree e.x y",
+        "git config --local e.x y", "git config --file x e.x y", "git config -f x e.x y",
+        "git config --blob HEAD:x e.x y", "git config set e.x y", "git config unset e.x",
+        "git config remove-section e", "git config --remove-section e",
+        "git config --rename-sec e f", "git config --unset-a e.x", "git config --repl e.x y",
+        "git config --ed", "git config --list --edit", "git config --get e.x --add e.y z",
+        "git config --get set e.x y", "git config --frobnicate e.x", "git config --global",
+        "git config --in e.x", "git config -le", "git config --get-color e.x",
+    )
+    L19_ALLOWED = (
+        "git fetch origin", "git fetch origin develop", "git fetch --prune origin",
+        "git config --get remote.origin.url", "git config --list", "git config -l",
+        "git config get user.name", "git config --get-regexp ^remote",
+        "git config --type bool --get e.x", "git config --get-all remote.origin.fetch",
+        "git config --get-urlmatch http https://x", "git config list",
+        "git config --show-origin --list", "git config --show-scope --get user.name",
+        "git config --global --get user.name", "git config --system --list",
+        "git config --local --get user.name", "git config --worktree --get e.x",
+        "git config --file .gitmodules --get submodule.x.url",
+        "git config --fil .gitmodules --get submodule.x.url", "git config -f x --list",
+        "git config --blob HEAD:.gitmodules --list", "git config --get --default d e.x",
+        "git config --get-reg ^remote", "git config user.name", "git config --file=x --list",
+        "git config --global get user.name", "git config get --all remote.origin.fetch",
+    )
+
+    def test_l20_git_config_write_forms_are_denied_with_a_reason(self):
+        for command in self.L19_DENIED:
+            with self.subTest(command=command):
+                got = self.decide(command, agent_type="atta-cortadora")
+                self.assertIsNotNone(got)
+                self.assertEqual(got[0], "deny")
+                self.assertIn("git config", got[1])
+
+    def test_l20_git_config_reads_and_plain_fetch_stay_allowed(self):  # PRESERVE
+        for command in self.L19_ALLOWED:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_type="atta-cortadora"))
+
+    # ---- T17 (L23/L25): git stops option parsing at the first positional and at `--`
+
+    L23_DENIED = (
+        "git config include.path /tmp/evil.cfg --get",
+        "git config url./tmp/evil.git.insteadOf https://x/y.git --list",
+        "git config core.fsmonitor /tmp/evil.sh -l", "git config user.name X --get",
+        "git config e.x --get-all", "git config e.x y --list", "git config -- e.x --get",
+        "git config -- e.x --list", "git config -- include.path /tmp/evil.cfg --get",
+        "git config --global -- e.x --get", "git config --file f e.x y --get",
+        "git config -f.git/config e.x y", "git config --type=path e.x y",
+        "git config -t path e.x y", "git config --file=f e.x y",
+        "git config --default --get e.x y", "git config --file --get e.x y",
+        "git config --get e.x --add e.y z", "git config -- get x")
+    L23_ALLOWED = (
+        "git config --get e.x", "git config --get -- e.x", "git config -l -z",
+        "git config --file f e.x", "git config --get-urlmatch http https://x",
+        "git -C . config --get user.name", "git -c user.name=x commit -m x",
+        "git config --bool-or-str --get e.x", "git config --get e.x ^y")
+    L25_MAIN_ALLOWED = (
+        "git config user.name X", "git config --global user.email a@b",
+        "git config --get remote.origin.url", "git config remote.origin.url",
+        "git config --file f e.x y --get", "git config -- e.x --get",
+        "git config --global alias.p", "git config --list")
+    L25_MAIN_DENIED = (
+        "git config include.path /x", "git config --rename-section e include",
+        "git config --rename-section include e", "git config --rename-section e core",
+        "git config url./tmp/e.git.insteadOf https://x", "git config core.fsmonitor /tmp/x",
+        "git config set --value z url./e.insteadOf https://x",
+        "git config --fil .git/config url./e.insteadOf https://x",
+        "git config include.path /x --get", "git config -- include.path /x --get",
+        "git config includeIf.gitdir:/x.path /y", "git config remote.origin.url /tmp/e",
+        "git config core.sshCommand x", "git config core.gitProxy x", "git config core.askPass x",
+        "git config http.proxy x", "git config credential.helper x",
+        "git config filter.x.smudge x", "git config diff.external x", "git config alias.p x",
+        "git config --global url.x.insteadOf y", "git config -f.git/config url.x.insteadOf y",
+        "git config -t path include.path /x", "git config --add remote.origin.fetch x",
+        "git config e.x y --get remote.origin.url",  # four positionals: git rejects it
+        "git config --frobnicate e.x")
+
+    def test_t17_agents_read_only_after_first_positional_rule(self):
+        for who in ({"agent_type": "atta-cortadora"}, {"agent_id": "a1"}):
+            for command in self.L23_DENIED:
+                with self.subTest(command=command, who=who):
+                    got = self.decide(command, **who)
+                    self.assertIsNotNone(got)
+                    self.assertEqual(got[0], "deny")
+                    self.assertIn("git config", got[1])
+            for command in self.L23_ALLOWED:  # PRESERVE
+                with self.subTest(command=command, who=who):
+                    self.assertIsNone(self.decide(command, **who))
+
+    def test_t17_main_session_denies_only_protected_keys(self):
+        for command in self.L25_MAIN_ALLOWED:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+        for command in self.L25_MAIN_DENIED:
+            with self.subTest(command=command):
+                got = self.decide(command)
+                self.assertIsNotNone(got)
+                self.assertEqual(got[0], "deny")
+                self.assertIn("git config", got[1])
+
+    # ---- T18 (L26): B11 edit forms, A-1 expansions for agents, A-3 key positions only
+
+    SESSIONS = ({}, {"agent_type": "atta-cortadora"}, {"agent_id": "a1"})
+
+    def assertConfigDenied(self, command, **who):
+        got = self.decide(command, **who)
+        self.assertIsNotNone(got, (command, who))
+        self.assertEqual(got[0], "deny", (command, who))
+        self.assertIn("git config", got[1], (command, who))
+
+    def test_b11_config_edit_is_denied_in_every_session(self):
+        for command in ("git config -e", "git config --edit", "git config edit",
+                        "git config --global --edit", "GIT_EDITOR=true git config -e",
+                        "git config --ed", "git config -e -f f"):
+            for who in self.SESSIONS:
+                with self.subTest(command=command, who=who):
+                    self.assertConfigDenied(command, **who)
+
+    def test_t17_more_forms_denied_for_main_and_agents(self):
+        for command in (
+                "git config --rename e include", "git config rename-section e Include",
+                "git config --rename-section -- e url./tmp/evil.git",
+                "git config -f.git/config --rename-section e INCLUDE",
+                "git config URL./tmp/evil.git.insteadOf https://x/y.git",
+                "git config Include.path /tmp/evil.cfg", "git config CORE.FSMONITOR /tmp/x",
+                "git config 'url.\"/tmp/x\".insteadOf' https://x/y.git",
+                "git config -ff include.path /x", "git config -tpath include.path /x",
+                "git config --file=f include.path /x", "git config --type=path include.path /x",
+                "git config set --val=zzz include.path /x",
+                "git config set --comm c include.path /x",
+                "git config --unset remote.origin.url",
+                "git config --remove-section remote.origin",
+                "sh -c 'git config include.path /x'", "git -C . config include.path /x"):
+            for who in self.SESSIONS:
+                with self.subTest(command=command, who=who):
+                    self.assertConfigDenied(command, **who)
+
+    def test_t17_main_session_ordinary_writes_allowed(self):
+        for command in ("git config core.editor vim",
+                        "git config --global --add safe.directory /x",
+                        "git config --unset e.x", "git config --rename-section e zzz",
+                        "git -c x.y=z config user.name X"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+
+    def test_a3_main_session_checks_keys_not_values_or_read_markers(self):
+        for command in ("git config user.name core", "git config --global init.defaultBranch remote",
+                        "git config merge.tool diff", "git config user.name Alias",
+                        "git config core.editor url.sh", "git config -lz", "git config -zl",
+                        "git config -h", "git config --end-of-options --get user.name",
+                        "git config --no-global --get user.name",
+                        "git config --no-file --get user.name",
+                        "git config --no-default --get user.name",
+                        "git config --no-comment --get user.name",
+                        "git config --no-null -l", "git config --no-includes -l",
+                        "git config --no-type --get user.name",
+                        "git config set user.name core", "git config unset e.x"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+        for command in ("git config --remove-section core", "git config remove-section core",
+                        "git config --rename-section core e", "git config unset include.path"):
+            with self.subTest(command=command):
+                self.assertConfigDenied(command)
+
+    def test_a1_agents_config_with_expansions_is_denied(self):
+        for command in ("A='include.path /x'; git config $A",
+                        "git config $(echo include.path) /x",
+                        "git config ${X:-include.path} /x", "git config include.{path,x}",
+                        "git config e.y$IFS''z", "git config `echo include.path` /x",
+                        "git config --get user.n*", "git config --get user.nam?",
+                        "git config --get user.[n]ame"):
+            for who in self.SESSIONS[1:]:
+                with self.subTest(command=command, who=who):
+                    self.assertConfigDenied(command, **who)
+
+    def test_a1_plain_agent_reads_and_unrelated_expansions_stay_allowed(self):  # PRESERVE
+        for command in ("git config --get user.name", "git config --get user.name; echo $?",
+                        "git config --list && echo ${HOME}", "echo $HOME; git config user.name"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_id="a1"))
+
+    def test_t17_main_session_writes_stay_denied_for_agents(self):  # PRESERVE
+        for command in ("git config user.name X", "git config --global user.email a@b"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command, agent_id="a1")[0], "deny")
+
+    # ---- T20 (L28): B12 leading `--`, B13 expansions after redirections, B14 xargs
+
+    B12_DENIED = (
+        "git config -- --add include.path /tmp/evil.cfg",
+        "git config -- --rename-section e include",
+        "git config -- --rename-section include e",
+        "git config -- --unset include.path", "git config -- --unset-all include.path",
+        "git config -- --remove-section remote.origin",
+        "git config -- --replace-all url./tmp/e.insteadOf x",
+        "git config -- -e", "git config -- --edit", "git config -- --ed",
+        "git config -- -f x --edit", "git config -- --global --add remote.origin.url /tmp/e",
+        "git config -- --file f include.path /tmp/evil.cfg",
+        "git config -- --type path include.path /tmp/evil.cfg",
+        "git config -- --comment c include.path /x", "git config -- -le")
+
+    def test_b12_leading_double_dash_keeps_parsing_options_like_git(self):
+        for command in self.B12_DENIED:
+            for who in self.SESSIONS:
+                with self.subTest(command=command, who=who):
+                    self.assertConfigDenied(command, **who)
+        for command in ("git config -- --add user.name X", "git config -- -l",
+                        "git config -- --get user.name", "git config -- -- user.name"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))  # main session
+        for command in ("git config -- --get user.name", "git config -- -l"):  # PRESERVE
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_id="a1"))
+        for who in self.SESSIONS[1:]:  # agents: a write stays a write
+            with self.subTest(who=who):
+                self.assertConfigDenied("git config -- --add user.name X", **who)
+
+    B13_DENIED = (
+        "git config include.path 2>&1 {/tmp/evil.cfg,x}",
+        "git config include.path >/dev/null {/tmp/evil.cfg,x}",
+        "git config include.path </dev/null `echo /tmp/evil.cfg`",
+        "git config --get user.name 2>&1 $(echo x)",
+        "git config include.path \\\n{/tmp/evil.cfg,x}",
+        "git config include.path 2> /dev/null {/tmp/evil.cfg,x}",
+        "git config e.x &>/dev/null {a,b}")
+
+    def test_b13_agents_expansion_after_redirection_or_continuation_is_denied(self):
+        for command in self.B13_DENIED:
+            for who in self.SESSIONS[1:]:
+                with self.subTest(command=command, who=who):
+                    self.assertConfigDenied(command, **who)
+        for command in ("git config --get user.name 2>&1", "git config --get user.name >/dev/null",
+                        "git config --list 2>&1 | grep -c {x}; echo hi",
+                        "git config --get user.name; echo {a,b}",
+                        "git config --get user.name && echo $HOME",
+                        "git config --get user.name\necho {a,b}",
+                        "git config --get user.name & echo {a,b}",
+                        "echo $(git config --get user.name)"):  # PRESERVE
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_id="a1"))
+
+    B14_DENIED = (
+        "echo /tmp/evil.cfg | xargs git config include.path",
+        "echo x | xargs -n1 git config --get",
+        "printf 'a\\n' | xargs -I{} git config {} y",
+        "echo x | xargs env git config include.path",
+        "echo x | xargs -- git config e.x")
+
+    def test_b14_agents_git_config_fed_by_xargs_is_denied(self):
+        for command in self.B14_DENIED:
+            for who in self.SESSIONS[1:]:
+                with self.subTest(command=command, who=who):
+                    got = self.decide(command, **who)
+                    self.assertIsNotNone(got)
+                    self.assertEqual(got[0], "deny")
+        for command in ("echo a | xargs echo", "git config --get user.name | xargs echo"):  # PRESERVE
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_id="a1"))
+
+    def test_advisory_no_forms_accepted_in_main_like_git(self):
+        for flag in ("--no-local", "--no-name-only", "--no-system", "--no-worktree",
+                     "--no-blob", "--no-fixed-value"):
+            with self.subTest(flag=flag):
+                self.assertIsNone(self.decide(f"git config {flag} --get user.name"))
+
+    def test_l16_guard_forms_are_denied_with_a_reason(self):
+        for command in self.L16_DENIED:
+            with self.subTest(command=command):
+                got = self.decide(command, agent_type="atta-cortadora")
+                self.assertIsNotNone(got)
+                self.assertEqual(got[0], "deny")
+                self.assertTrue(got[1].strip())
+
+    def test_l16_nearby_normal_forms_stay_allowed(self):  # PRESERVE
+        for command in self.L16_ALLOWED:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_type="atta-cortadora"))
+
+    def test_l16_denials_apply_to_the_main_session_too(self):
+        for command in ("git config --rename-section e url./tmp/evil.git",
+                        "git update-ref refs/remotes/origin/HEAD HEAD"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command)[0], "deny")
+
+    def test_a12_fetching_into_all_remote_tracking_refs_is_denied(self):
+        """A-12: `git fetch origin '+refs/heads/*:refs/remotes/origin/*'` is the conductor's own
+        job (fresh.py/baseline.py run it outside the guard); an agent has no flow that needs it."""
+        for command in ("git fetch origin '+refs/heads/*:refs/remotes/origin/*'",
+                        "git pull origin '+refs/heads/*:refs/remotes/origin/*'"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command, agent_type="atta-cortadora")[0], "deny")
 
     def test_headless_atta_agent_on_a_powershell_payload(self):
         self.assertEqual(self.decide(self.COMMANDS[0], agent_type="atta-reina", tool="PowerShell"),

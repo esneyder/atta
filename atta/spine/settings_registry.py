@@ -111,6 +111,10 @@ SETTINGS = (
            "ronda; enforce devuelve una ronda a la Cortadora; off no lo comprueba. Un job sin "
            "tests se omite; en un bug con gate.bugfix_red en enforce manda esa regla.",
            default="warn", choices=config.RED_BASE_MODES),
+    _entry("gate.heavy_slots", "int",
+           "Cuántos checks marcados \"heavy\": true en checks.json corren a la vez en esta máquina "
+           "(los demás esperan un hueco, hasta 3 horas). Sin valor no hay límite.",
+           default=None),
     _entry("journal_comment", "bool",
            "Si, al llegar un job a needs-human o rejected, Atta publica su bitácora (título y "
            "resumen citado del issue, nunca logs) como un comentario marcado en el issue, una vez "

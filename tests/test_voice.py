@@ -37,6 +37,20 @@ class VoiceTests(unittest.TestCase):
                          "rama del job (`git merge origin/<rama base>` en su worktree) y "
                          "`atta gate`.")
 
+    def test_gate_env_stopped_and_retry(self):
+        text = voice.gate_env_stopped("tests: agotó el tiempo.")
+        self.assertEqual(text, "El Filtro se detuvo por el entorno, no por el código del job: un "
+                               "check agotó el tiempo o su comando no existe aun al reintentar. "
+                               "Revisa la máquina (red, herramientas, carga) y no gasta ronda. "
+                               "tests: agotó el tiempo.")
+        self.assertEqual(voice.for_transition({"gate_rounds": 1, "gate_failure": {"kind": "env"}},
+                                              "gate", "needs-human"),
+                         voice.gate_env_stopped())
+        self.assertEqual(voice.for_transition({"gate_failure": {"kind": "env"}},
+                                              "needs-human", "gate"), voice.gate_env_retry())
+        self.assertEqual(voice.gate_env_retry(),
+                         "El entorno ya está listo: el Filtro vuelve a correr en la misma ronda.")
+
     def test_gate_failed(self):
         self.assertEqual(voice.gate_failed(2), "El Filtro no pasó: 2 tests fallan.")
         self.assertEqual(voice.gate_failed(1), "El Filtro no pasó: 1 test falla.")

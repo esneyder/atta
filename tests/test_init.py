@@ -424,6 +424,13 @@ class SuggestedChecksTest(InitBase):
     def checks(self):
         return json.loads((self.root / "atta" / "checks.json").read_text(encoding="utf-8"))
 
+    def test_fresh_checks_json_mentions_the_optional_junit_and_heavy_fields(self):
+        code, out, err = self.run_init()
+        self.assertEqual(code, 0, err)
+        comment = self.checks()["_comment"]
+        for needle in ('"junit"', '"heavy": true', "gate.heavy_slots", "KIND: env"):
+            self.assertIn(needle, comment)
+
     def test_each_language_gets_its_lint_suggestion_and_no_active_check(self):
         cases = (("pyproject.toml", "Python", "ruff check ."),
                  ("setup.py", "Python", "ruff check ."),

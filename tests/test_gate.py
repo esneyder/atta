@@ -709,7 +709,9 @@ class FailureKindTests(GateFixture, unittest.TestCase):
         self.assertIsNone(result.kind)
         self.assertNotIn("KIND:", self.report())
 
-    def test_origin_integration_branch_alone_is_enough_to_check(self):
+    def test_origin_integration_branch_alone_lets_the_gate_read_from_it(self):
+        # S6: with origin/develop the configuration is read from that ref (git show), so the
+        # branch of the main checkout is not a config problem any more.
         origin = self.tmp / "origin.git"
         subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True,
                        capture_output=True)
@@ -719,8 +721,9 @@ class FailureKindTests(GateFixture, unittest.TestCase):
         git(self.main, "checkout", "-q", "-b", "main")
         git(self.main, "branch", "-q", "-D", "develop")
         result = self.run_gate()
-        self.assertEqual(result.kind, "config")
-        self.assertIn(BRANCH_MSG, self.report())
+        self.assertTrue(result.passed, result.summary)
+        self.assertIsNone(result.kind)
+        self.assertNotIn(BRANCH_MSG, self.report())
 
     def test_missing_shell_is_config_and_runs_nothing(self):
         self.set_checks([self.marker_check()])
@@ -1016,13 +1019,14 @@ class CommandPreflightTests(GateFixture, unittest.TestCase):
         result = self.run_gate()
         self.assertEqual((result.passed, result.kind), (False, "code"))
 
-    def test_existing_command_exiting_127_is_still_code(self):
+    def test_existing_command_exiting_127_is_env_after_the_rerun(self):
+        # S2: it used to be `code`; a command that exists and still exits 127 twice is the machine
         self.set_checks([check("tests", py("import sys; sys.exit(127)"))])
         result = self.run_gate()
         self.assertEqual((result.passed, result.kind, result.failed_check),
-                         (False, "code", "tests"))
+                         (False, "env", "tests"))
         self.assertEqual(result.summary, "El Filtro no pasó: falló `tests` (exit 127).")
-        self.assertEqual(self.report().splitlines()[2], "KIND: code")
+        self.assertEqual(self.report().splitlines()[2], "KIND: env")
 
     def test_missing_shell_is_reported_alone_as_before(self):
         self.set_checks([check("tests", f"{MISSING} -m unittest")])

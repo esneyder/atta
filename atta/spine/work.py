@@ -18,7 +18,10 @@ One pass (`run_pass`):
      logged as warnings. `wait`, `hold` and `skip` rows are untouched.
   2. active jobs = the job store minus `merged`/`rejected` (read only).
   3. one worker thread per active job; at most `concurrency` (config) of them hold a slot at
-     once (`awaiting-merge` jobs need no slot). The main thread only waits for the workers.
+     once (jobs in a waiting stage need no slot). S4: the main thread hands the slots out before
+     starting workers, without waiting: a job outside a waiting stage takes its slot before
+     `atta next` and, with none free, is `diferido` (never asked) to the next pass, where the
+     deferred jobs go first; so a lowered `concurrency` cannot stall the pass. The main thread only waits for the workers.
 
 Rules per job (`drive`), the same as the skill (S4):
   - `spawn` / `spawn-group` → `runner.run_agent` / `run_group` in the main checkout with the stage
@@ -82,7 +85,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import fresh, machine, project, runner, timeouts
+from . import fresh, machine, project, runner, stall, timeouts
 from . import lock
 from .lock import LOCK_NAME, LockTimeout, job_lock
 from .store import StoreError
@@ -303,6 +306,9 @@ class Conductor:
         self._cfg = self._cfg_loader()
         self.stop = threading.Event()
         self.signalled = False              # set by the signal handler (no locks there)
+        # deferred by the last pass: first in the next one. Persisted in status.json ("deferred")
+        # so a restart or `--once` does not forget who was waiting for a slot (A9).
+        self._deferred: list[str] = self._load_deferred()
         self._held: dict[str, dict] = {}    # job id → {"slots": Semaphore, "held": bool}
         self.stopped: dict[str, str] = {}   # job id → stage it was stopped in
         self.stop_notes: dict[str, dict] = {}   # job id → {text, at} (why it was stopped)
@@ -315,6 +321,12 @@ class Conductor:
         self._tampered: str | None = None   # sticky: set once the guard wiring changed
         self._wiring_lock = threading.Lock()
         self._retry_lock = threading.Lock()
+
+    def _load_deferred(self) -> list[str]:
+        saved = (_read_json(self.dir / STATUS_FILE) or {}).get("deferred")
+        if not isinstance(saved, list):
+            return []
+        return list(dict.fromkeys(j for j in saved if isinstance(j, str)))   # A-1: no repeats
 
     def _wiring_changed(self) -> str | None:
         """The stop message when the guard wiring differs from the start (and for ever after
@@ -421,16 +433,51 @@ class Conductor:
                 self.stop_notes.pop(jid, None)
                 self.log(jid, "reintento", f"la etapa cambió a {stage}")
             active.append(jid)
-        slots = threading.Semaphore(max(int(self._cfg.get("concurrency") or 1), 1))
+        cap = max(int(self._cfg.get("concurrency") or 1), 1)
+        slots = threading.Semaphore(cap)
+        # S4 (A1): slots are handed out here, in the main thread, in rotated order (the jobs
+        # deferred by the previous pass first; the rest keep the store order), never by whichever
+        # `atta next` answers first. A job that is not in a waiting stage takes its slot BEFORE
+        # `atta next` (as before the S4 change): `next` records a spawn (`pending_agent`,
+        # `build_missing_retry`, timeouts), so a job without a slot must not be asked at all (B1).
+        # Waiting stages (needs-info, needs-human, awaiting-merge) take theirs lazily, only if
+        # `next` returns something other than a merge, EXCEPT a waiting job that the previous
+        # pass deferred: it gets a pre-assigned slot while one is free (B6), else it starves
+        # behind jobs that always hold the slots (the worker releases the slot if unused).
+        # The deferred list keeps its order across passes (oldest deferral first, A9). A slot freed during the pass is left for
+        # the next pass on purpose (A2): handing it to a deferred job would chain the queue into
+        # one pass, and a pass must end when the running jobs end so `concurrency` is re-read.
+        before = [j for j in self._deferred if j in active]
+        old_before = list(before)
+        active = before + [j for j in active if j not in before]
+        self._deferred = []
         events = []
         for jid in active:
+            has_slot = False
+            stage = self._stage(jid)
+            # A terminal or unreadable job never takes a slot: `next` reports done or the error.
+            if (stage is not None and stage not in machine.TERMINAL
+                    and stage not in stall.WAITING):
+                if self.stop.is_set() or not slots.acquire(blocking=False):
+                    kind, text = self._no_slot()
+                    summary[jid] = f"{kind}: {text}"
+                    if kind == "diferido":
+                        self._deferred.append(jid)
+                        self.log(jid, "diferido", text)
+                    continue
+                has_slot = True
+            elif jid in old_before and not self.stop.is_set():
+                has_slot = slots.acquire(blocking=False)   # B6; none free: lazy, as any waiter
             done = threading.Event()
             events.append(done)
-            threading.Thread(target=self._worker, args=(jid, slots, summary, done),
+            threading.Thread(target=self._worker, args=(jid, slots, summary, done, has_slot),
                              daemon=True).start()
         try:
             self._wait_for(events)
         finally:
+            fresh_def = list(self._deferred)
+            self._deferred = ([j for j in old_before if j in fresh_def]
+                              + [j for j in fresh_def if j not in old_before])
             self._record(summary)
         return summary
 
@@ -470,6 +517,7 @@ class Conductor:
     def _record(self, summary) -> None:
         status = _read_json(self.dir / STATUS_FILE) or {}
         status.update(last_pass_at=to_iso(utcnow()), passes=self.passes, summary=summary,
+                      deferred=list(self._deferred),
                       pass_active=False,
                       stopped={j: dict(n) for j, n in self.stop_notes.items() if j in self.stopped},
                       guard={j: list(n) for j, n in self.guard_notes.items()},
@@ -515,13 +563,10 @@ class Conductor:
                          f"falló (exit {got.code}): {got.err.strip()}; el job queda como está")
 
     # -- one job
-    def _worker(self, jid, slots, summary, finished) -> None:
-        state = {"slots": slots, "held": False}
+    def _worker(self, jid, slots, summary, finished, has_slot=False) -> None:
+        state = {"slots": slots, "held": has_slot}
         self._held[jid] = state
         try:
-            if self._stage(jid) != "awaiting-merge" and not self._ensure_slot(jid):
-                summary[jid] = "interrumpido: el conductor se está deteniendo"
-                return
             try:
                 kind, text = self.drive(jid)
             except Exception as exc:  # noqa: BLE001 - one job never takes the conductor down
@@ -531,6 +576,9 @@ class Conductor:
                 self.stop_notes[jid] = {"text": text, "at": to_iso(utcnow())}
                 self.log(jid, "detenido", text)
             summary[jid] = f"{kind}: {text}" if text else kind
+            if kind == "diferido":
+                self._deferred.append(jid)
+                self.log(jid, "diferido", text)
         finally:
             if state["held"]:
                 state["held"] = False
@@ -557,17 +605,23 @@ class Conductor:
                 self.log(jid, "costo", f"no pude registrar el costo de {r.agent}: {exc}")
 
     def _ensure_slot(self, jid) -> bool:
-        """Hold one of the `concurrency` slots, blocking while none is free; False if the
-        conductor is stopping first. A job without a slot (it started in `awaiting-merge`) must
-        call this before any agent or non-merge command (S5, B2)."""
+        """Hold one of the `concurrency` slots; False when none is free right now (S4) or the
+        conductor is stopping. Never blocks: a job that finds no slot is deferred to the next
+        pass (`_no_slot`), so a lowered `concurrency` cannot make the pass wait. A job needs a
+        slot only before an agent or a non-merge command (S5, B2); `wait`, `done` and
+        `atta merge` never take one."""
         state = self._held.get(jid)
         if state is None or state["held"]:
             return True
-        while not state["slots"].acquire(timeout=0.1):
-            if self.stop.is_set():
-                return False
+        if self.stop.is_set() or not state["slots"].acquire(blocking=False):
+            return False
         state["held"] = True
         return True
+
+    def _no_slot(self) -> tuple[str, str]:
+        if self.stop.is_set():
+            return "interrumpido", "el conductor se está deteniendo"
+        return "diferido", "sin hueco libre (concurrency): sigue en la próxima vuelta"
 
     def drive(self, jid) -> tuple[str, str]:
         previous = None        # (agent, model, prompt) of the spawn that just finished
@@ -575,6 +629,16 @@ class Conductor:
         while True:
             if self.stop.is_set():
                 return "interrumpido", "el conductor se está deteniendo"
+            # B5: a job that holds no slot and is not in a waiting stage (e.g. it started the
+            # pass in awaiting-merge and `atta merge` sent it back to build) must not be asked:
+            # `next` records a spawn. Take a slot now or defer without calling it.
+            # B10: a terminal job (merged or rejected by hand) never needs a slot: `next` only
+            # reports `done`. An unreadable job (None) is not asked for one either: `next` fails
+            # on it and reports the real error; any agent or command still takes its slot below.
+            stage = self._stage(jid)
+            if (stage is not None and stage not in stall.WAITING
+                    and stage not in machine.TERMINAL and not self._ensure_slot(jid)):
+                return self._no_slot()
             got = self.spine(["next", jid])
             self._warnings(jid, got.err)
             if got.code != 0:
@@ -596,6 +660,9 @@ class Conductor:
                     key = tuple((s["agent"], s["model"], s["prompt"]) for s in spawns)
                 except (KeyError, TypeError):
                     return "stopped", "atta next devolvió un spawn incompleto"
+                # Slot first: a deferred job must not consume its one U24 re-spawn.
+                if not self._ensure_slot(jid):
+                    return self._no_slot()
                 retry = False
                 if key == previous and self._take_retry(jid, key):
                     # U24: one re-spawn with a format reminder before giving up.
@@ -605,8 +672,6 @@ class Conductor:
                     return "stopped", (f"atta next repite el mismo spawn ({names}, mismo modelo y "
                                        "mismo prompt) justo después de que terminó: no escribió "
                                        "su artefacto")
-                if not self._ensure_slot(jid):
-                    return "interrumpido", "el conductor se está deteniendo"
                 reason = self._spawn(jid, kind, key, retry)
                 if reason == "timeout":
                     previous = None
@@ -622,7 +687,7 @@ class Conductor:
                 except (KeyError, TypeError):
                     return "stopped", "atta next devolvió un run incompleto"
                 if commands[0][:2] != ["atta", "merge"] and not self._ensure_slot(jid):
-                    return "interrumpido", "el conductor se está deteniendo"
+                    return self._no_slot()
                 for n, argv in enumerate(commands):
                     if argv[:2] == ["atta", "merge"]:
                         if merge_asked:

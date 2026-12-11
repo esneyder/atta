@@ -2215,6 +2215,55 @@ def _github_conflict_files(job: dict, integration: str, jobs: JobStore) -> list[
     return list(dict.fromkeys(line for line in trial.stdout.splitlines()[1:] if line.strip()))
 
 
+def _finish_human_merge(args, cfg, jobs: JobStore, job: dict, state: dict) -> int:
+    """The PR is MERGED on GitHub (a person merged it): finish like a merge of Atta's own, at the
+    head GitHub merged. Shared by awaiting-merge and by needs-human (S5)."""
+    jid, number, integration = job["id"], job["pr"], cfg["integration_branch"]
+    head = state.get("headRefOid") or ""
+    if not (isinstance(head, str) and _SHA.fullmatch(head)):
+        return _escalate_review(jobs, job, f"El PR #{number} está mergeado en GitHub, pero "
+                                "no pude leer el commit que se integró; revísalo.",
+                                NEGATIVE, cfg)
+    print(f"El PR #{number} ya está mergeado en {integration}; la Reina cierra el ciclo de "
+          f"{jid}.")
+    wt = Path(job["worktree"]) if job.get("worktree") else None
+    return _finish_merge(args, cfg, jobs, job, wt, head,
+                         line=voice.human_merged(number, integration),
+                         closing=voice.human_merged_issue(number, integration, job["issue"]),
+                         extra_labels=(config.label(cfg, "needs_review"),))
+
+
+def merged_pr_state(job: dict, cfg: dict) -> dict | None:
+    """S5/B1: the job's PR as GitHub reports it when a person merged it into the integration
+    branch, else None. One `gh pr view`. Same checks as `_await_merge`/`_resume_merge`: the job's
+    refs, the PR identity (base, head branch, no fork), MERGED, and a readable head sha (the finish
+    cannot escalate from needs-human). An unreadable PR counts as not merged. Shared by
+    `atta next` and `atta merge` so both agree."""
+    if not job.get("pr"):
+        return None
+    try:
+        _check_refs(job, cfg)
+        state = github.merge_state(job["pr"])
+        _check_pr_identity(state, job["branch"], cfg)
+    except (_MergeFailure, FlowError, GhError):
+        return None
+    if str(state.get("state") or "").upper() != "MERGED":
+        return None
+    head = state.get("headRefOid")
+    if not (isinstance(head, str) and _SHA.fullmatch(head)):
+        return None
+    return state
+
+
+def _merged_while_stopped(args, cfg, jobs: JobStore, job: dict) -> int | None:
+    """S5: a needs-human job whose PR a person already merged finishes as merged; None (job
+    untouched) when `merged_pr_state` finds nothing."""
+    state = merged_pr_state(job, cfg)
+    if state is None:
+        return None
+    return _finish_human_merge(args, cfg, jobs, job, state)
+
+
 def _await_merge(args, cfg, jobs: JobStore, job: dict) -> int:
     """S13: the PR waits for a person. OPEN → keep waiting; MERGED into the integration branch →
     finish like a merge of Atta's own, at the head GitHub merged; anything else → needs-human. A
@@ -2245,18 +2294,7 @@ def _await_merge(args, cfg, jobs: JobStore, job: dict) -> int:
         print(voice.waiting_review(number))
         return OK
     if status == "MERGED":
-        head = state.get("headRefOid") or ""
-        if not (isinstance(head, str) and _SHA.fullmatch(head)):
-            return _escalate_review(jobs, job, f"El PR #{number} está mergeado en GitHub, pero "
-                                    "no pude leer el commit que se integró; revísalo.",
-                                    NEGATIVE, cfg)
-        print(f"El PR #{number} ya está mergeado en {integration}; la Reina cierra el ciclo de "
-              f"{jid}.")
-        wt = Path(job["worktree"]) if job.get("worktree") else None
-        return _finish_merge(args, cfg, jobs, job, wt, head,
-                             line=voice.human_merged(number, integration),
-                             closing=voice.human_merged_issue(number, integration, job["issue"]),
-                             extra_labels=(config.label(cfg, "needs_review"),))
+        return _finish_human_merge(args, cfg, jobs, job, state)
     reason = (f"El PR #{number} está cerrado en GitHub sin merge; la Reina no lo reabre."
               if status == "CLOSED" else
               f"El PR #{number} está en un estado inesperado en GitHub "
@@ -2414,6 +2452,19 @@ def cmd_merge(args, cfg, jobs: JobStore) -> int:
         return OK
     if job["stage"] == AWAITING_MERGE:
         return _await_merge(args, cfg, jobs, job)
+    if job["stage"] == "needs-human":
+        _post.deferred = []
+        _post.warnings = []
+        try:
+            code = _merged_while_stopped(args, cfg, jobs, job)
+            pending = _post.deferred
+        finally:
+            _post.deferred = None
+        if code is not None:
+            return pending[0]() if pending else code
+        raise FlowError(f"El job {jid} está en needs-human y su PR no está fusionado en "
+                        f"{cfg['integration_branch']} (o no se pudo comprobar en GitHub); `atta merge` "
+                        "solo cierra un PR que una persona ya fusionó. Deja tu feedback con /atta.")
     _post.deferred = []
     _post.warnings = []
     try:

@@ -9,16 +9,19 @@ cleaned the next time that sha runs, under the same lock).
 The result is cached by sha in `<jobs>/.baseline/<sha>.json` (atta/jobs is gitignored): a second
 call with the same sha runs nothing. Two processes asking for the same sha serialize on
 `<jobs>/.baseline/<sha>/.lock` (lock.job_lock) and the second one reads the first one's result.
-A red base is retried once (flaky tests): a pass on the retry is a pass with `attempts: 2`.
+A red base is retried once (flaky tests): a pass on the retry is a pass with `attempts: 2` and
+`flaky` (the checks that failed on an earlier attempt and passed on the last; also in the event).
 A configuration problem (no checks, missing command or shell, wrong branch) is not a red base:
 the result is `config`, it is never cached and the next call tries again.
 
 Result: {sha, result: pass|fail|config, failed_check, exit_code, timed_out, tail, duration_s,
 attempts, ts, checks, artifacts (S2: untracked files the checks left in the temporary worktree,
 a warning in `atta queue`/`start`/`doctor`, never a failure), problems (config only), cached (True when read from the cache)}.
-`checks` ({name: "pass"|"fail"}, U8) is the per-check outcome of the last attempt, in the fail-fast
-order of the run: the checks after the first failure are absent (unknown). A cache file written by
-an older Atta has no `checks`: `failing_checks` treats it as unknown.
+`checks` ({name: "pass"|"fail"}, U8) is the per-check outcome of the last attempt, in run order;
+S1: every check runs, a red one does not stop the next (a cache from an older Atta may lack some).
+`tests` ({check: [failing test ids]}, S1) comes from the `junit` file of the checks that declare it,
+the union over attempts. A cache file written by an older Atta has no `checks`:
+`failing_checks` treats it as unknown; `failing_tests` gives {} for it.
 Every run appends an event `{"ts", "event": "baseline", "sha", "result", "duration_s",
 "attempts"}` to `<jobs>/.baseline/events.jsonl`; `atta start` also copies it to the job's
 events.jsonl and keeps `baseline` ({sha, result, failed_check}) in job.json.
@@ -104,6 +107,20 @@ def failing_checks(root, cfg: dict, sha: str | None, *, jobs_dir=None) -> list[s
     return [name for name, state in outcome.items() if state == FAIL]
 
 
+def failing_tests(root, cfg: dict, sha: str | None, *, jobs_dir=None) -> dict | None:
+    """S1: {check: [ids of the tests that failed on the base]} for the checks with a `junit`
+    file, or None when the base is unknown (see `failing_checks`). A cache from an older Atta, or
+    checks without `junit`, give {}: only the check as a whole can be compared."""
+    if not sha or mode_of(cfg) == "off":
+        return None
+    cached = read_cache(base_dir(root, jobs_dir), sha)
+    if cached is None:
+        return None
+    tests = cached.get("tests")
+    return {k: list(v) for k, v in tests.items() if isinstance(v, list)} \
+        if isinstance(tests, dict) else {}
+
+
 def clear(root, sha: str, *, jobs_dir=None) -> bool:
     """Forget the cached result of `sha`; True when there was one."""
     try:
@@ -124,7 +141,9 @@ def _git_locked(root, jobs_dir=None):
 def fetch_origin(root, jobs_dir=None) -> str | None:
     """Best-effort `git fetch origin` (FETCH_TIMEOUT_S); None on success, else why it failed.
     Fetches: `atta baseline --refresh`, `atta queue` and the conductor pass (through
-    `fresh.refresh_main`); `atta start` and `atta next` use the local ref."""
+    `fresh.refresh_main`); `atta start` and `atta next` use the local ref. A8: the callers that fetch then pin `origin/<branch>` with
+    `pin_config_ref` (the commit the Filtro reads its configuration from, taken from
+    `git ls-remote origin`). A plain `git fetch origin` by hand does NOT refresh that pin."""
     try:
         with _git_locked(root, jobs_dir):
             proc = subprocess.run(["git", "-C", str(root), "fetch", "-q", "origin"],
@@ -144,6 +163,14 @@ def fetch_origin(root, jobs_dir=None) -> str | None:
         first = next((ln for ln in lines if ln.startswith(("fatal:", "error:"))), None)
         return first or (lines[0] if lines else "git fetch falló")
     return None
+
+
+def pin_config_ref(root, cfg: dict, jobs_dir=None) -> str | None:
+    """A8: after a successful `fetch_origin`, remember the sha `git ls-remote origin` reports for
+    `<integration>` (its object fetched when missing); the Filtro reads `checks.json` and the
+    rules from that sha, not from the shared local ref by name. None when it could not be fixed."""
+    return gate.record_config_pin(jobs_dir if jobs_dir is not None else project.jobs_dir(root),
+                                  Path(root), cfg["integration_branch"])
 
 
 def resolve_sha(root, cfg: dict) -> str | None:
@@ -224,17 +251,28 @@ def _tail(text: str) -> str:
     return tail[-TAIL_CHARS:]
 
 
-def _attempt(spec: dict, worktree: Path) -> tuple[dict | None, dict]:
-    """Run every check in order on `worktree`: (None or the failure, {name: pass|fail} of the
-    checks that ran)."""
+def _attempt(spec: dict, worktree: Path, cfg: dict | None = None, jobs_dir=None, *,
+             fail_fast: bool = False) -> tuple[dict | None, dict, dict]:
+    """Run EVERY check in order on `worktree` (S1: a red check does not hide the ones after it;
+    `fail_fast` stops at the first red one, for callers that only ask «does everything pass?»):
+    (None or the first failure, {name: pass|fail}, {name: failing test ids} of the red checks
+    that wrote a readable JUnit file)."""
     outcome: dict = {}
+    tests: dict = {}
+    failure = None
     for chk in spec["checks"]:
-        run = gate._run_check(chk, worktree)
+        run = gate.run_check_limited(chk, worktree, slots=gate.heavy_slots(cfg),
+                                     jobs_root=jobs_dir)
         outcome[run.name] = PASS if run.ok else FAIL
         if not run.ok:
-            return ({"failed_check": run.name, "exit_code": run.exit_code,
-                     "timed_out": run.timed_out, "tail": _tail(run.output)}, outcome)
-    return None, outcome
+            if run.failed_tests is not None:
+                tests[run.name] = run.failed_tests
+            if failure is None:
+                failure = {"failed_check": run.name, "exit_code": run.exit_code,
+                           "timed_out": run.timed_out, "tail": _tail(run.output)}
+            if fail_fast:
+                break
+    return failure, outcome, tests
 
 
 # ---------------------------------------------------------------- bugfix starts red (S4)
@@ -271,14 +309,19 @@ def _overlay(wt: Path, job_worktree: Path, files: list[str]) -> None:
 
 
 def passes_on_base(root: Path, spec: dict, base_sha: str, job_worktree: Path,
-                   files: list[str], jobs_dir=None) -> bool:
+                   files: list[str], jobs_dir=None, cfg: dict | None = None) -> bool:
     """True when every check of `spec` passes on a temporary detached worktree of `base_sha`
-    with `files` (taken from `job_worktree`) laid over it. The worktree is always removed."""
+    with `files` (taken from `job_worktree`) laid over it. The worktree is always removed.
+    A6: with `cfg` (`gate.heavy_slots`) the heavy checks queue for a slot like in the Filtro. No
+    lock is held while one waits: `_clean_worktree` takes the git lock only to create the
+    worktree, and the slot is a leaf held around one check."""
     scratch = Path(tempfile.mkdtemp(prefix="atta-bugfix-red-"))
     try:
         with _clean_worktree(Path(root), scratch, base_sha, jobs_dir) as wt:
             _overlay(wt, job_worktree, files)
-            failure, _ = _attempt(spec, wt)
+            failure, _, _ = _attempt(
+                spec, wt, cfg, jobs_dir if jobs_dir is not None else project.jobs_dir(root),
+                fail_fast=True)
             return failure is None
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -381,7 +424,8 @@ def red_on_base(root, cfg: dict, spec: dict, base_sha: str, job_worktree: Path,
 
 def _event(sha: str, result: dict) -> dict:
     return {"ts": result["ts"], "event": EVENT, "sha": sha, "result": result["result"],
-            "duration_s": result["duration_s"], "attempts": result["attempts"]}
+            "duration_s": result["duration_s"], "attempts": result["attempts"],
+            **({"flaky": result["flaky"]} if result.get("flaky") else {})}
 
 
 def _config_result(base: Path, sha: str, problems: list[str]) -> dict:
@@ -409,7 +453,7 @@ def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) ->
     cached = read_cache(base, sha)
     if cached is not None:
         return {**cached, "cached": True}
-    problems = gate.config_problems(root, cfg)
+    problems = gate.config_problems(root, cfg, base.parent)
     if problems:
         return _config_result(base, sha, problems)
     sweep_orphans(root, base)
@@ -419,12 +463,18 @@ def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) ->
         if cached is not None:
             return {**cached, "cached": True}
         try:
-            spec = gate.load_checks(root)
+            spec = gate.load_checks(root, (cfg or {}).get("integration_branch") or "develop",
+                                   base.parent)
             start = time.monotonic()
             failure, attempts, outcome = None, 0, {}
+            red_before: set = set()  # checks red on any attempt
+            tests: dict = {}  # failing ids over all attempts: a flaky base test is not the job's
             with _clean_worktree(root, base, sha, base.parent) as worktree:
                 for attempts in range(1, ATTEMPTS + 1):
-                    failure, outcome = _attempt(spec, worktree)
+                    failure, outcome, found = _attempt(spec, worktree, cfg, base.parent)
+                    red_before |= {n for n, state in outcome.items() if state == FAIL}
+                    for name, ids in found.items():
+                        tests[name] = sorted(set(tests.get(name, ())) | set(ids))
                     if failure is None:
                         break
                 artifacts = gate.untracked_paths(worktree)  # S2: what the checks left behind
@@ -437,7 +487,10 @@ def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) ->
                   "tail": failure["tail"] if failure else "",
                   "duration_s": round(time.monotonic() - start, 3), "attempts": attempts,
                   "ts": to_iso(utcnow()), "checks": outcome,
-                  "artifacts": artifacts}
+                  # S1: checks red on an earlier attempt and green on the last one (a flaky
+                  # base is never silently green) and the failing test ids of `junit` checks
+                  "flaky": [n for n in outcome if n in red_before and outcome[n] == PASS],
+                  "tests": tests, "artifacts": artifacts}
         _write_cache(base, sha, result)
         append_event(base, _event(sha, result))
         return result
@@ -540,7 +593,7 @@ def ensure(root, cfg: dict, *, jobs_dir=None, refresh: bool = False) -> tuple[st
         cached = read_cache(base, sha)
         if cached is not None:
             return sha, {**cached, "cached": True}
-        problems = gate.config_problems(Path(root), cfg)
+        problems = gate.config_problems(Path(root), cfg, jobs_dir)
         if problems:  # cheap: nothing runs, so say it now
             return sha, _config_result(base, sha, problems)
         if not _running(base, sha):
@@ -725,6 +778,10 @@ def cmd_baseline(args, cfg, jobs) -> int:
     jobs_dir = jobs.root
     if args.refresh:
         problem = fetch_origin(args.root, jobs_dir=jobs_dir)
+        if not problem and pin_config_ref(args.root, cfg, jobs_dir) is None:
+            print("Aviso: traje origin pero no pude fijar la configuración del Filtro "
+                  f"(git ls-remote origin refs/heads/{cfg['integration_branch']}); si el pin "
+                  "anterior sigue ahí, el Filtro lo usa.", file=sys.stderr)
         if problem:
             print(f"Aviso: no pude hacer fetch de origin ({problem}); uso la referencia "
                   f"origin/{cfg['integration_branch']} que ya tenía.", file=sys.stderr)
