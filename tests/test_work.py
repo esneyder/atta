@@ -250,6 +250,15 @@ class IntegrityTests(WorkBase):
             restarted.run_pass()
         self.assertEqual(len(self.claude_calls()), 1)
 
+    def test_editing_only_concurrency_trips_the_guard_until_restart(self):  # S4 finding
+        self.make_job()
+        conductor = work.Conductor(self.root, self.store)
+        self.write_config(concurrency=1)
+        with mock.patch.object(work, "run_spine", Script(next=[nxt(SPAWN), nxt(WAIT)])):
+            summary = conductor.run_pass()
+        self.assertEqual(self.claude_calls(), [])
+        self.assertTripped(summary[JID], "atta/config.json")
+
     def test_missing_files_count_consistently(self):
         self.settings.unlink()
         self.agent.unlink()
@@ -1022,21 +1031,19 @@ class ScriptedTests(WorkBase):
                     self.make_job(20 + n, f"Tarea {n}", stage="build")
                 state = {"now": 0, "max": 0}
                 guard = threading.Lock()
-                real = work.Conductor.drive
 
-                def counting(this, jid):
+                def counting(root, agent, model, prompt, timeout_s, job_id=None):
                     with guard:
                         state["now"] += 1
                         state["max"] = max(state["max"], state["now"])
                     time.sleep(0.3)
-                    try:
-                        return real(this, jid)
-                    finally:
-                        with guard:
-                            state["now"] -= 1
+                    with guard:
+                        state["now"] -= 1
+                    return runner.Result(agent, "ok")
 
-                with mock.patch.object(work.Conductor, "drive", counting):
-                    self.once(Script(next=[nxt(WAIT)]))
+                # S4: the slot is taken when an agent starts, so count agents, not drives
+                with mock.patch.object(runner, "run_agent", counting):
+                    self.once(Script(next=[self.per_job_spawn_then_wait()]))
                 self.assertEqual(state["max"], expected)
 
     def test_awaiting_merge_back_to_build_respects_concurrency(self):  # S5, B2
@@ -1068,7 +1075,8 @@ class ScriptedTests(WorkBase):
         with mock.patch.object(runner, "run_agent", fake_agent):
             self.once(script)
         self.assertEqual(state["max"], 1)
-        self.assertEqual(len(script.of("next")), 5)  # both jobs ran to their wait
+        # S4: the job back from awaiting-merge finds the slot taken and is deferred (4 nexts)
+        self.assertEqual(len(script.of("next")), 4)
 
     def test_worker_exception_stops_only_that_job(self):
         self.write_config(concurrency=1)
@@ -1091,6 +1099,112 @@ class ScriptedTests(WorkBase):
         self.assertEqual(summary[JID2], "wait: espera a una persona")
         self.assertEqual(list(conductor.stopped), [JID])
         self.assertEqual(script.of("next"), [["next", JID2]])
+
+    # S4: a lowered concurrency never makes the pass wait for a slot
+    def per_job_spawn_then_wait(self):
+        """`atta next` script where every job asks for one agent, then waits."""
+        seen = {}
+        lock = threading.Lock()
+
+        def next_cmd(rest):
+            with lock:
+                seen[rest[1]] = seen.get(rest[1], 0) + 1
+                return nxt(SPAWN if seen[rest[1]] == 1 else WAIT)
+        return next_cmd
+
+    def test_pass_defers_jobs_beyond_the_free_slots_without_blocking(self):
+        self.write_config(concurrency=1)
+        ids = [self.make_job(20 + n, f"Tarea {n}", stage="build") for n in range(3)]
+        release = threading.Event()
+        started = []
+
+        def fake_agent(root, agent, model, prompt, timeout_s, job_id=None):
+            started.append(job_id)
+            self.assertTrue(release.wait(10))
+            return runner.Result(agent, "ok")
+
+        script = Script(next=[self.per_job_spawn_then_wait()])
+        result = {}
+
+        def go():
+            with mock.patch.object(work, "run_spine", script), \
+                    mock.patch.object(runner, "run_agent", fake_agent), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                result["summary"] = work.Conductor(self.root, self.store).run_pass()
+
+        thread = threading.Thread(target=go)
+        thread.start()
+        deadline = time.time() + 10
+        while len(script.of("next")) < 3 and time.time() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.3)   # the two jobs without a slot had time to block, if they were going to
+        deferred_while_held = thread.is_alive()
+        release.set()
+        thread.join(15)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(deferred_while_held)         # the slot holder is still running
+        self.assertEqual(len(started), 1)            # one agent: the slot holder
+        self.assertEqual(sorted(result["summary"][j][:8] for j in ids),
+                         ["diferido", "diferido", "wait: es"])
+
+    def test_deferred_jobs_rotate_so_none_starves(self):
+        self.write_config(concurrency=1)
+        ids = [self.make_job(20 + n, f"Tarea {n}", stage="build") for n in range(3)]
+        conductor = work.Conductor(self.root, self.store)
+        served = []
+        for _ in range(3):
+            with mock.patch.object(work, "run_spine",
+                                   Script(next=[self.per_job_spawn_then_wait()])), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                summary = conductor.run_pass()
+            served += [j for j in ids if not summary[j].startswith("diferido")]
+        self.assertEqual(set(served), set(ids))
+
+    def test_lowered_concurrency_applies_at_the_next_pass(self):
+        ids = [self.make_job(20 + n, f"Tarea {n}", stage="build") for n in range(3)]
+        # the value is re-read each pass; a file edit would trip the guard (see IntegrityTests)
+        caps = {"now": 3}
+        conductor = work.Conductor(self.root, self.store,
+                                   cfg_loader=lambda: {"concurrency": caps["now"]})
+        passes = []
+
+        def slow_agent(root, agent, model, prompt, timeout_s, job_id=None):
+            # hold the agent until every job has asked `atta next` (no timing guess)
+            deadline = time.time() + 10
+            while (len(script.of("next")) < 3 or len(denied) < 3 - cap) \
+                    and time.time() < deadline:
+                time.sleep(0.01)
+            return runner.Result(agent, "ok")
+
+        real_no_slot = work.Conductor._no_slot
+
+        def counting_no_slot(this):
+            denied.append(1)
+            return real_no_slot(this)
+
+        for cap in (3, 1):
+            caps["now"] = cap
+            denied = []
+            script = Script(next=[self.per_job_spawn_then_wait()])
+            with mock.patch.object(work, "run_spine", script), \
+                    mock.patch.object(work.Conductor, "_no_slot", counting_no_slot), \
+                    mock.patch.object(runner, "run_agent", slow_agent), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                passes.append(conductor.run_pass())
+        first, second = passes
+        self.assertFalse(any(first[j].startswith("diferido") for j in ids))
+        self.assertEqual(sum(second[j].startswith("diferido") for j in ids), 2)
+
+    def test_jobs_within_the_slots_all_run(self):  # normal path unchanged
+        self.write_config(concurrency=3)
+        ids = [self.make_job(20 + n, f"Tarea {n}", stage="build") for n in range(3)]
+        script = Script(next=[nxt(WAIT)])
+        with mock.patch.object(work, "run_spine", script), \
+                contextlib.redirect_stdout(io.StringIO()):
+            summary = work.Conductor(self.root, self.store).run_pass()
+        self.assertEqual({j: summary[j] for j in ids},
+                         {j: "wait: espera a una persona" for j in ids})
+        self.assertEqual(len(script.of("next")), 3)
 
     # ------------------------------------------------------------ stopping
     def test_stop_lets_the_run_finish_its_then_and_starts_no_new_next(self):  # B1

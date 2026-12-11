@@ -672,6 +672,13 @@ Reglas que aplica la espina:
 **Concurrencia.** `concurrency` (3 por defecto) es el máximo de jobs corriendo a la vez. Los jobs en
 `needs-info`, `needs-human` o `awaiting-merge` no ocupan cupo. `atta queue` y `atta start` lo respetan, y también las dependencias «Depende de #n» del issue (§7.2); los jobs son
 independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
+Una vuelta del conductor nunca espera un cupo libre: un job que quiere lanzar un agente o un
+comando cuando todos los cupos están ocupados queda `diferido` y sigue en la vuelta siguiente
+(el orden rota para que ninguno se quede siempre atrás), mientras los jobs que solo esperan o
+consultan una fusión se revisan en cada vuelta. Así, bajar `concurrency` se aplica en la vuelta
+siguiente sin congelar la fábrica. Editar `atta/config.json` con `atta work` corriendo sigue
+disparando el control de integridad del guard, que detiene los agentes: reinicia el conductor
+después de cambiarlo.
 
 **Jobs que comparten archivos (C3).** Un job que va a empezar a construir compara el `FILES:` de su
 `spec.md` con el de los jobs que ya tienen trabajo abierto (`build`, `gate`, `review`, `approve`,
