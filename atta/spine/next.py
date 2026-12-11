@@ -631,7 +631,18 @@ class _Ctx:
         self.injected: dict[str, dict] = {}  # agent → what its «Contexto previo» held (J4)
 
     def head(self) -> str:
-        return f"Job: {self.jid}. Job folder: {self.dir}."
+        return f"Job: {self.jid}. Job folder: {self.dir}.{self.time_limit()}"
+
+    def time_limit(self) -> str:
+        """The stage's time limit, so the agent can pace its work (unhobbling S2). No clock in
+        the text: work.py and /atta run spot a repeated spawn by its identical prompt."""
+        seconds = timeouts.limits(self.cfg).get(self.job.get("stage"))
+        if not seconds:
+            return ""
+        amount, unit = (seconds // 60, "minute") if seconds % 60 == 0 else (seconds, "second")
+        return (f" Time limit for this stage: {amount} {unit}{'' if amount == 1 else 's'}. Past "
+                "it the run is stopped and relaunched from scratch, so finish your output "
+                "before then; until then the time is yours, do not cut the work short.")
 
     def fresh(self, path: Path) -> bool:
         return _fresh(path, self.job)

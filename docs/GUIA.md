@@ -1561,10 +1561,13 @@ solo por el título: detecta repetidos). **Sin relleno**: solo entra lo que coin
 coincide, la línea «sin contexto relacionado» (la Cortadora y los reviewers, que solo reciben
 lecciones, no llevan bloque si no hay ninguna). La Vigía y el Refutador no lo reciben. `atta next`
 anota un evento `context_injected` por rol y entrada a la etapa (sección 11).
-Ejemplo recién creado el job:
+Cada prompt dice además el límite de tiempo de su etapa («Time limit for this stage: 10 minutes.»,
+`stage_timeouts_s`, sección 10) y que al pasarlo la corrida se relanza desde cero: el agente no puede
+repartir su trabajo contra un límite que no ve. El texto no lleva hora, así que el mismo spawn sigue
+siendo el mismo prompt. Ejemplo recién creado el job:
 
 ```json
-{"action": "spawn", "agent": "atta-exploradora", "model": "haiku", "prompt": "Job: 7-agregar-la-funcion-de. Job folder: …"}
+{"action": "spawn", "agent": "atta-exploradora", "model": "haiku", "prompt": "Job: 7-agregar-la-funcion-de. Job folder: …. Time limit for this stage: 10 minutes. …"}
 ```
 
 #### `work [--once] [--interval <segundos>] [--pause | --resume | --stop | --status]`
@@ -2667,7 +2670,7 @@ corre los tests que el job agrega o cambia sobre la base y exige que **al menos 
 | `prices_usd_per_mtok` | `{}` | Precio por millón de tokens por modelo. Sin precio, el costo queda `null` con un aviso (nunca corta) |
 | `routing` | tabla de la sección 2.6 | Reviewers, lentes y tier por riesgo y por superficie |
 | `routing_matrix` | sin clave (opcional) | `true` o `false`: la matriz etapa×riesgo de los modelos (sección 5.4). Sin la clave vale `true` y `atta doctor` avisa del cambio de routing; `false` conserva el routing de antes. Solo una persona la edita |
-| `stage_timeouts_s` | sin clave (opcional) | Segundos que puede tardar un agente en cada etapa antes de que `atta next` lo reintente (y a la segunda lo deje a una persona): `{etapa: segundos}` con `intake`, `spec`, `spec-review`, `build`, `review`, `approve` (enteros > 0). Sin la clave, o sin una etapa: 600, 900, 600, 3600, 1200 y 900 s. Solo una persona la edita (el guard bloquea a los agentes) |
+| `stage_timeouts_s` | sin clave (opcional) | Segundos que puede tardar un agente en cada etapa antes de que `atta next` lo reintente (y a la segunda lo deje a una persona): `{etapa: segundos}` con `intake`, `spec`, `spec-review`, `build`, `review`, `approve` (enteros > 0). Sin la clave, o sin una etapa: 600, 900, 600, 3600, 1200 y 900 s. El prompt de cada agente lleva el límite de su etapa. Solo una persona la edita (el guard bloquea a los agentes) |
 | `models` | sin clave (opcional) | Modelos por tier y por rol del proyecto, por runtime. Se cambia con `atta models` (sección 5.4) |
 | `merge_method` | `"merge"` (opcional) | Método de `gh pr merge`: `merge`, `squash` o `rebase` |
 | `guard.deny_commands` | lista interna (opcional) | Comandos de despliegue que el guard bloquea. **Reemplaza** la lista por defecto (sección 14.2) |
