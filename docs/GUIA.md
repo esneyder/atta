@@ -967,13 +967,22 @@ intake, spec y spec-review, en lugar de gastar agentes leyendo código viejo; bu
 siguen igual (leen el worktree). `atta next` no usa la red: compara con la ref local
 `origin/develop`, así que un job llevado a mano también espera si el checkout está atrás.
 
+**Checkout principal fuera de `develop`.** …» with:
+
 **Checkout principal fuera de `develop`.** Con otra rama en el checkout principal (p. ej. `ci/x`) el
-Filtro lee `checks.json` y las reglas de `origin/develop`, pero esa pasada **no hace fetch** (el
-`fetch` de arriba solo corre en `develop`): `origin/develop` puede quedar viejo hasta que vuelvas a
-`develop` o corras `git fetch origin` / `atta baseline --refresh`. Además, el Filtro no lee la ref
-por nombre sino el **commit que la espina anotó tras su último fetch** (`atta/jobs/.baseline/
-config-ref-<rama>.sha`): un job no puede cambiar con `git update-ref refs/remotes/origin/develop`
-los checks con los que se lo juzga. Si nunca hubo un fetch de la espina, lee la ref local.
+Filtro lee `checks.json` y las reglas de `origin/develop`, no del árbol de trabajo. La pasada del
+conductor sigue haciendo `git fetch origin` (no toca el árbol) y vuelve a fijar el pin, pero no hace el
+`merge --ff-only` y avisa que el checkout no está en `develop`. Un `git fetch origin` a mano **no**
+refresca el pin: usa `atta baseline --refresh` o espera la vuelta del conductor. El Filtro no lee la ref
+por nombre sino el **commit que la espina fijó** (`atta/jobs/.baseline/config-ref-<rama>.sha`), tomado de
+`git ls-remote origin refs/heads/<rama>` (trayendo el objeto si falta), no de la ref local compartida con
+los worktrees. Un job no puede cambiar los checks con los que se lo juzga: el guard niega a los agentes
+`git update-ref` y `git fetch … <origen>:refs/remotes/…` o `:refs/heads/develop`, `git branch -f -r`,
+`git symbolic-ref` sobre `refs/remotes` y `git remote set-url|add|rename|remove`. Si el pin existe pero
+no es válido (texto roto, vacío, sha corto, mayúsculas o un commit que el repositorio no tiene), el Filtro
+se detiene con un problema de configuración en vez de usar la ref local; `atta baseline --refresh` lo
+repara. Sin pin y fuera de `develop`, lo fija en el momento con `ls-remote`; si origin no responde,
+también es un problema de configuración.
 
 **Un conductor por checkout.** El conductor toma un lock en `atta/jobs/.work/.lock` mientras vive.
 Un segundo `atta work` sale `2`: «Ya hay un conductor trabajando en este checkout (pid …, host …,
@@ -1482,9 +1491,10 @@ de trabajar» en la sección 9.
   «… en rojo: falla `tests` (exit 1) (2 intentos).» con el final de la salida del check; si aún no se
   chequeó, lo dice y propone `--refresh`.
 - `--refresh` hace `git fetch origin` (con 30 s de tiempo límite; si falla avisa por stderr y usa la
-  referencia local que ya tenía), olvida el resultado y corre los checks en un worktree temporal
-  (un reintento si fallan). Si el chequeo ya está corriendo en otro proceso, no lo duplica: avisa y
-  sale `2`.
+  referencia local que ya tenía) y vuelve a fijar el pin de la configuración del Filtro con
+  `git ls-remote origin` (si no puede, avisa por stderr y conserva el pin anterior); olvida el resultado y
+  corre los checks en un worktree temporal (un reintento si fallan). Si el chequeo ya está corriendo en
+  otro proceso, no lo duplica: avisa y sale `2`.
 - `--clear` olvida el resultado de la base actual: el próximo job la vuelve a chequear.
 - Con `gate.baseline` en `off` solo avisa que no chequea nada.
 
