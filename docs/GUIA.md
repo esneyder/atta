@@ -987,11 +987,7 @@ o `:refs/heads/develop` (también con `--refmap`, `--stdin` o un destino con `*`
 `refs/heads/atta/` y `refs/tags/`: `refs/*`, `refs/remote*`), `git branch -r` con `-f/-m/-c`,
 `git symbolic-ref` que escriba sobre `refs/remotes` o apunte a un ref remoto o a `develop`, y
 `git remote set-url|add|rename|remove|set-head|set-branches`; las opciones largas se reconocen por
-prefijo único como hace git (`--refm=`, `--remote`, `--forc`). `git config` es de solo lectura para los
-agentes (`--get`, `--get-all`, `--get-regexp`, `--list`/`-l`, `get`, `list`, o una clave sola): toda escritura
-(`set`, `unset`, `--add`, `--replace-all`, `--rename-section`, `--remove-section`, `--edit`, `clave valor`)
-y toda opción desconocida o abreviada que no resuelva a una de lectura se niegan, así que no se puede redirigir
-origin ni tocar `url.*`, `include.*`, `core.*`, `filter.*`, `diff.*`, `http.*` ni `credential.*`. Si el pin existe pero
+prefijo único como hace git (`--refm=`, `--remote`, `--forc`). `git config` se analiza como lo hace git: las opciones terminan en la primera posicional y en `--`, y todo lo que sigue es posicional. Los agentes lo tienen de solo lectura (`--get*`, `--list`/`-l`, `get`, `list`, o una clave sola); toda escritura y toda opción desconocida o abreviada que no resuelva a una de lectura se niegan, así que un agente no puede redirigir origin ni tocar `url.*`, `include.*`, `core.*`, `filter.*`, `diff.*`, `http.*` ni `credential.*`. En tu sesión puedes escribir config, pero se niegan las escrituras que toquen claves o secciones protegidas (`url.*`, `remote.*`, `include`/`includeIf`, `alias.*`, `http.*`, `credential.*`, `filter.*`, `diff.external`, `core.sshCommand`, `core.fsmonitor`, `core.gitProxy`, `core.askPass`, `core.hooksPath`), revisando todas las posicionales y los dos nombres de un `--rename-section`, así que tampoco se puede redirigir origin desde ahí. Si el pin existe pero
 no es válido (texto roto, vacío, sha corto, mayúsculas o un commit que el repositorio no tiene), el Filtro
 se detiene con un problema de configuración en vez de usar la ref local; `atta baseline --refresh` lo
 repara. Sin pin y fuera de `develop`, lo fija en el momento con `ls-remote`; si origin no responde,
@@ -3215,8 +3211,7 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
 - definir variables `GIT_CONFIG*` o `GIT_ALIAS*`;
 - `git push` salvo con remoto y refspecs explícitos cuyo destino sea `atta/<id>`; `--force*`,
   `--mirror`, `--all`, `--tags`, `--delete`, `+refspec` y similares; `git -c alias.*|remote.*|url.*…`,
-  `git config` salvo en formas de lectura (`--get*`, `--list`/`-l`, `get`, `list`; también bajo prefijos
-  únicos como `--fil`), `git send-pack`,
+  `git config` escrito por un agente (los agentes solo leen: `--get*`, `--list`/`-l`, `get`, `list` o una clave sola, antes de cualquier posicional; también bajo prefijos únicos como `--fil`); en la sesión principal, `git config` que escriba `url.*`, `remote.*`, `include*`, `alias.*`, `http.*`, `credential.*`, `filter.*`, `diff.external` o `core.sshCommand|fsmonitor|gitProxy|askPass|hooksPath` (todas las posicionales, y las secciones desnudas como `include` o `core` en un renombre), `git send-pack`,
   `git update-ref -d` y `git update-ref` sobre `refs/remotes/**`, borrar ramas; mover los refs
   remotos que lee el Filtro (`fetch`/`pull` con destino `refs/remotes/**`, `--refmap`, `--stdin` o un
   `*` fuera de `refs/heads/atta/` y `refs/tags/`; `git branch -r -f|-m|-c`; `git symbolic-ref` hacia
@@ -3302,8 +3297,7 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
   integración; **A-5 (abierto):** el pin se puede apuntar a un commit local escribiendo
   `atta/jobs/.baseline/config-ref-<rama>.sha` con un intérprete (`python x.py`, cuyo contenido no se
   lee). Ambos dependen de los controles del conductor, no del guard;
-- `filter.*` y `diff.external` ejecutan código desde la configuración de git, pero ya no se pueden
-  escribir con `git config` (escritura negada entera); `git fast-import` puede escribir refs
+- `filter.*` y `diff.external` ejecutan código desde la configuración de git, pero `git config` no los escribe (agentes: solo lectura; sesión principal: claves protegidas negadas); `git fast-import` puede escribir refs
   (`refs/remotes/**`; el pin no depende de eso) y un intérprete puede escribir `.git/config` directo:
   siguen siendo límites documentados;
 - el guard no es un sandbox: acceso a la red, instalar paquetes y programas arbitrarios quedan
