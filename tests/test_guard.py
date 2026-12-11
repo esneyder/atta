@@ -533,7 +533,7 @@ class BypassTests(GuardBase):
         self.allowed_all(("git config --get remote.origin.url",
                           "git config -f .gitmodules submodule.x.url",
                           "git config --file x --get user.email"))
-        self.denied_all(("git config user.name x", "git config --file x user.email a@b"))  # L20
+        self.allowed_all(("git config user.name x", "git config --file x user.email a@b"))  # L25
 
     def test_b8_powershell_parameter_spellings(self):
         import base64
@@ -2321,6 +2321,73 @@ class HeadlessAgentTests(GuardBase):
         for command in self.L19_ALLOWED:
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, agent_type="atta-cortadora"))
+
+    # ---- T17 (L23/L25): git stops option parsing at the first positional and at `--`
+
+    L23_DENIED = (
+        "git config include.path /tmp/evil.cfg --get",
+        "git config url./tmp/evil.git.insteadOf https://x/y.git --list",
+        "git config core.fsmonitor /tmp/evil.sh -l", "git config user.name X --get",
+        "git config e.x --get-all", "git config e.x y --list", "git config -- e.x --get",
+        "git config -- e.x --list", "git config -- include.path /tmp/evil.cfg --get",
+        "git config --global -- e.x --get", "git config --file f e.x y --get",
+        "git config -f.git/config e.x y", "git config --type=path e.x y",
+        "git config -t path e.x y", "git config --file=f e.x y",
+        "git config --default --get e.x y", "git config --file --get e.x y",
+        "git config --get e.x --add e.y z", "git config -- get x")
+    L23_ALLOWED = (
+        "git config --get e.x", "git config --get -- e.x", "git config -l -z",
+        "git config --file f e.x", "git config --get-urlmatch http https://x",
+        "git -C . config --get user.name", "git -c user.name=x commit -m x",
+        "git config --bool-or-str --get e.x", "git config --get e.x ^y")
+    L25_MAIN_ALLOWED = (
+        "git config user.name X", "git config --global user.email a@b",
+        "git config --get remote.origin.url", "git config remote.origin.url",
+        "git config --file f e.x y --get", "git config -- e.x --get",
+        "git config --global alias.p", "git config --list")
+    L25_MAIN_DENIED = (
+        "git config include.path /x", "git config --rename-section e include",
+        "git config --rename-section include e", "git config --rename-section e core",
+        "git config url./tmp/e.git.insteadOf https://x", "git config core.fsmonitor /tmp/x",
+        "git config set --value z url./e.insteadOf https://x",
+        "git config --fil .git/config url./e.insteadOf https://x",
+        "git config include.path /x --get", "git config -- include.path /x --get",
+        "git config includeIf.gitdir:/x.path /y", "git config remote.origin.url /tmp/e",
+        "git config core.sshCommand x", "git config core.gitProxy x", "git config core.askPass x",
+        "git config http.proxy x", "git config credential.helper x",
+        "git config filter.x.smudge x", "git config diff.external x", "git config alias.p x",
+        "git config --global url.x.insteadOf y", "git config -f.git/config url.x.insteadOf y",
+        "git config -t path include.path /x", "git config --add remote.origin.fetch x",
+        "git config e.x y --get remote.origin.url", "git config --file f e.x include.path --get",
+        "git config --frobnicate e.x")
+
+    def test_t17_agents_read_only_after_first_positional_rule(self):
+        for who in ({"agent_type": "atta-cortadora"}, {"agent_id": "a1"}):
+            for command in self.L23_DENIED:
+                with self.subTest(command=command, who=who):
+                    got = self.decide(command, **who)
+                    self.assertIsNotNone(got)
+                    self.assertEqual(got[0], "deny")
+                    self.assertIn("git config", got[1])
+            for command in self.L23_ALLOWED:  # PRESERVE
+                with self.subTest(command=command, who=who):
+                    self.assertIsNone(self.decide(command, **who))
+
+    def test_t17_main_session_denies_only_protected_keys(self):
+        for command in self.L25_MAIN_ALLOWED:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+        for command in self.L25_MAIN_DENIED:
+            with self.subTest(command=command):
+                got = self.decide(command)
+                self.assertIsNotNone(got)
+                self.assertEqual(got[0], "deny")
+                self.assertIn("git config", got[1])
+
+    def test_t17_main_session_writes_stay_denied_for_agents(self):  # PRESERVE
+        for command in ("git config user.name X", "git config --global user.email a@b"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command, agent_id="a1")[0], "deny")
 
     def test_l16_guard_forms_are_denied_with_a_reason(self):
         for command in self.L16_DENIED:
