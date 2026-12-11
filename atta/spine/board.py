@@ -761,7 +761,7 @@ def _env_reports(root_md: dict[str, Path]) -> list[str]:
     """One warning per `env-*.md`: an agent's report of a broken environment (unhobbling S3),
     with its first non-blank line cut to ENV_REPORT_CHARS."""
     out = []
-    for name in sorted(n for n in root_md if n.startswith("env-")):
+    for name in sorted(n for n in root_md if n.lower().startswith("env-")):
         line = next((ln.strip() for ln in (_read_text(root_md[name]) or "").splitlines()
                      if ln.strip()), "(vacío)")
         if len(line) > ENV_REPORT_CHARS:

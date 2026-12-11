@@ -655,6 +655,21 @@ class EnvReportBoardTests(TempDirMixin, unittest.TestCase):
         j = self.build({"env-reina-approve-1.md": "  \n"})
         self.assertEqual(j["warnings"], ["Reporte del entorno (env-reina-approve-1.md): (vacío)"])
 
+    def test_prefix_is_matched_in_any_case(self):
+        j = self.build({"ENV-Cortadora-build-1.md": "Falta pytest.\n"})
+        self.assertEqual(j["warnings"],
+                         ["Reporte del entorno (ENV-Cortadora-build-1.md): Falta pytest."])
+
+    def test_a_root_env_file_is_never_a_review(self):
+        j = self.build({"env-review-code.md": "VERDICT: CHANGES\nBLOCKER: x\n"})
+        self.assertEqual(j["rounds"], [])
+        self.assertEqual(j["warnings"],
+                         ["Reporte del entorno (env-review-code.md): VERDICT: CHANGES"])
+
+    def test_a_long_first_line_is_cut_to_199_chars_and_an_ellipsis(self):
+        j = self.build({"env-a.md": "x" * 500 + "\n"})
+        self.assertEqual(j["warnings"], ["Reporte del entorno (env-a.md): " + "x" * 199 + "…"])
+
     def test_other_files_add_no_warning(self):
         self.assertEqual(self.build({"spec.md": "STATUS: READY\n", "notes.md": "x\n"})["warnings"], [])
 
