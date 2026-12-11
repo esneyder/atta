@@ -1214,6 +1214,75 @@ class ScriptedTests(WorkBase):
         status = json.loads((self.jobs_dir / ".work" / "status.json").read_text(encoding="utf-8"))
         self.assertNotIn(hand, status["deferred"])
 
+    def _hand_out_with_busy_slot(self, late_stage, next_proc):
+        """A holder keeps the only slot while `hand` reads as `late_stage` at hand-out (it was
+        listed as `build`); returns (summary, conductor, status, script)."""
+        self.write_config(concurrency=1)
+        holder = self.make_job(stage="build")
+        hand = self.make_job(13, "Otra tarea", stage="build")
+        reads = {}
+        real_stage = work.Conductor._stage
+
+        def stage(this, jid):   # the listing sees `build`; every later read sees `late_stage`
+            n = reads[jid] = reads.get(jid, 0) + 1
+            return real_stage(this, jid) if jid != hand or n == 1 else late_stage
+
+        def slow_agent(root, agent, model, prompt, timeout_s, job_id=None):
+            time.sleep(0.6)   # the only slot stays busy while `hand` is handed out
+            return runner.Result(agent, "ok")
+
+        holder_next = self.per_job_spawn_then_wait()
+        script = Script(next=[lambda rest: holder_next(rest) if rest[1] == holder
+                              else next_proc])
+        with mock.patch.object(work, "run_spine", script), \
+                mock.patch.object(work.Conductor, "_stage", stage), \
+                mock.patch.object(runner, "run_agent", slow_agent), \
+                contextlib.redirect_stdout(io.StringIO()):
+            conductor = work.Conductor(self.root, self.store)
+            summary = conductor.run_pass()
+        status = json.loads((self.jobs_dir / ".work" / "status.json").read_text(encoding="utf-8"))
+        return summary, conductor, status, hand
+
+    def test_job_rejected_by_hand_is_done_without_a_free_slot(self):  # T19, A-1 of L27
+        summary, conductor, status, hand = self._hand_out_with_busy_slot(
+            "rejected", nxt({"action": "done", "stage": "rejected"}))
+        self.assertEqual(summary[hand], "done: rejected")
+        self.assertNotIn(hand, conductor._deferred)
+        self.assertNotIn(hand, status["deferred"])
+
+    def test_unreadable_job_with_busy_slots_reports_the_error_of_next(self):  # T19, A-1 of L27
+        summary, conductor, status, hand = self._hand_out_with_busy_slot(
+            None, work.Proc(1, "", "job.json ilegible"))
+        self.assertEqual(summary[hand], "stopped: atta next salió 1: job.json ilegible")
+        self.assertNotIn(hand, conductor._deferred)
+        self.assertNotIn(hand, status["deferred"])
+
+    def test_garbage_in_persisted_deferred_never_breaks_a_pass(self):  # T19, L27
+        self.write_config(concurrency=2)
+        a = self.make_job(stage="build")
+        b = self.make_job(13, "Otra tarea", stage="build")
+        merged = self.make_job(14, "Ya fusionada", stage="merged")
+        variants = [b"", b"no json", b"[]", {"deferred": None}, {"deferred": 5},
+                    {"deferred": a}, {"deferred": {a: 1}},
+                    {"deferred": [None, 1, True, [a], {"id": a}, "", "..", "../x", "99-no-existe",
+                                  merged, b, a, b, a]}]
+        status_file = self.jobs_dir / ".work" / "status.json"
+        status_file.parent.mkdir(parents=True, exist_ok=True)
+        for variant in variants:
+            with self.subTest(variant=variant):
+                raw = variant if isinstance(variant, bytes) else json.dumps(variant).encode()
+                status_file.write_bytes(raw)
+                script = Script(next=[self.per_job_spawn_then_wait()])
+                with mock.patch.object(work, "run_spine", script), \
+                        mock.patch.object(runner, "run_agent",
+                                          lambda *x, **k: runner.Result(x[1], "ok")), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    summary = work.Conductor(self.root, self.store).run_pass()
+                self.assertEqual(sorted(summary), sorted([a, b]), summary)
+                self.assertFalse(any(v.startswith("diferido") for v in summary.values()), summary)
+                self.assertEqual(sorted(c[1] for c in script.of("next")), sorted([a, a, b, b]))
+                self.assertEqual(json.loads(status_file.read_text(encoding="utf-8"))["deferred"], [])
+
     def test_duplicate_ids_in_persisted_deferred_start_one_worker(self):  # T16, A-1 of L24
         self.write_config(concurrency=2)
         self.make_job(stage="build")

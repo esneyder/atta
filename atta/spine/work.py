@@ -454,7 +454,10 @@ class Conductor:
         events = []
         for jid in active:
             has_slot = False
-            if self._stage(jid) not in stall.WAITING:
+            stage = self._stage(jid)
+            # A terminal or unreadable job never takes a slot: `next` reports done or the error.
+            if (stage is not None and stage not in machine.TERMINAL
+                    and stage not in stall.WAITING):
                 if self.stop.is_set() or not slots.acquire(blocking=False):
                     kind, text = self._no_slot()
                     summary[jid] = f"{kind}: {text}"

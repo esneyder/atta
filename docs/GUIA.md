@@ -674,23 +674,25 @@ Reglas que aplica la espina:
 quedó diferido la vuelta anterior y usa su cupo preasignado durante su turno. `atta queue` y `atta
 start` lo respetan, y también las dependencias «Depende de #n» del issue (§7.2); los jobs son
 independientes y `/atta` avanza uno mientras los agentes de otro trabajan. Una vuelta del conductor
-no espera cupos: reparte los `concurrency` cupos en el hilo principal antes de arrancar a los
-workers, primero a los trabajos diferidos de la vuelta anterior (el más antiguo primero) y luego en
-el orden del almacén. Un trabajo que no está en una etapa de espera (needs-info, needs-human,
+no espera cupos: los reparte en el hilo principal, en el mismo bucle que arranca a los workers,
+primero a los trabajos diferidos de la vuelta anterior (el más antiguo primero) y luego en el orden
+del almacén. Un trabajo que no está en una etapa de espera (needs-info, needs-human,
 awaiting-merge) y no consigue cupo queda `diferido` sin que se llame a `atta next`; tampoco se llama
-a `next` si un trabajo que empezó la vuelta en `awaiting-merge` vuelve a `build` y no hay cupo. Los
-trabajos en etapa de espera piden su cupo solo si `next` devuelve algo distinto de `atta merge`; si
-estuvieron diferidos en la vuelta anterior reciben el cupo por adelantado mientras haya uno libre.
-Un cupo que se libera durante la vuelta no se reasigna a los trabajos que ya quedaron diferidos
-(encadenaría la cola en una sola vuelta larga): lo recibe un diferido en la vuelta siguiente. La
-única excepción es un trabajo en etapa de espera que pide su cupo de forma perezosa: puede usar uno
-que se liberó antes en esa misma vuelta. Bajar `concurrency` se aplica en la vuelta siguiente, sin
-congelar la fábrica: la vuelta no espera cupos y termina cuando terminan los agentes en curso. Un
-trabajo que se fusiona o se rechaza a mano nunca pide cupo: sale `done` aunque no haya ninguno
-libre. La lista de diferidos se guarda en `status.json` (`deferred`), así que reiniciar el conductor
-o usar `--once` no hace que un trabajo se quede sin turno. Un trabajo diferido puede esperar varias
-vueltas; si el control de integridad del guard salta (por ejemplo al editar `atta/config.json`), los
-agentes se detienen hasta reiniciar el conductor.
+a `next` si un trabajo que empezó la vuelta en `awaiting-merge` vuelve a `build` y no hay cupo. Un
+trabajo en etapa de espera puede tomar un cupo de forma perezosa, solo cuando va a lanzar un agente
+(`spawn`) o un `run` que no sea `atta merge`; `wait` y `done` nunca lo toman. Si estuvo diferido en
+la vuelta anterior, recibe el cupo por adelantado mientras haya uno libre. Un cupo que se libera
+durante la vuelta no se reasigna a los trabajos que ya quedaron diferidos (encadenaría la cola en
+una sola vuelta larga): lo recibe un diferido en la vuelta siguiente. La única excepción es el
+trabajo en etapa de espera que pide su cupo de forma perezosa: puede usar uno que se liberó antes en
+esa misma vuelta. Bajar `concurrency` se aplica en la vuelta siguiente, sin congelar la fábrica: la
+vuelta no espera cupos y termina cuando terminan los agentes en curso. Ojo: editar
+`atta/config.json` mientras `atta work` corre salta el control de integridad del guard y detiene a
+los agentes hasta reiniciar el conductor. Un trabajo que se fusiona o se rechaza a mano, o cuyo
+`job.json` no se puede leer, nunca pide cupo: sale `done` (o `stopped` con el error real de `atta
+next`) aunque no haya ninguno libre. La lista de diferidos se guarda en `status.json` (`deferred`),
+así que reiniciar el conductor o usar `--once` no hace que un trabajo se quede sin turno. Un
+trabajo diferido puede esperar varias vueltas.
 
 **Jobs que comparten archivos (C3).** Un job que va a empezar a construir compara el `FILES:` de su
 `spec.md` con el de los jobs que ya tienen trabajo abierto (`build`, `gate`, `review`, `approve`,
