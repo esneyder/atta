@@ -613,3 +613,30 @@ class NeedsHumanMergedTests(HandoffBase):
         self.merge()
         self.assertEqual(self.job()["stage"], "needs-human")
         self.assertEqual(self.events(), events)
+
+    def test_open_pr_is_refused_cleanly_not_through_the_approve_check(self):
+        """B1: `atta merge` on needs-human without a valid merged PR says so and touches nothing."""
+        job_json = (self.store.job_dir(JID) / "job.json").read_bytes()
+        code, out, err = self.merge()
+        self.assertEqual(code, 2, (out, err))
+        self.assertIn("needs-human", err)
+        self.assertIn("no está fusionado", err)
+        self.assertNotIn("APPROVE", err)
+        self.assertNotIn("Transición ilegal", err)
+        self.assertEqual((self.store.job_dir(JID) / "job.json").read_bytes(), job_json)
+
+    def test_pr_merged_into_another_base_is_refused_cleanly(self):
+        self.set_pr(state="MERGED", baseRefName="main", headRefOid=self.sha)
+        job_json = (self.store.job_dir(JID) / "job.json").read_bytes()
+        code, out, err = self.merge()
+        self.assertEqual(code, 2, (out, err))
+        self.assertIn("no está fusionado", err)
+        self.assertEqual((self.store.job_dir(JID) / "job.json").read_bytes(), job_json)
+        self.assertEqual(self.job()["stage"], "needs-human")
+
+    def test_merged_pr_with_an_unreadable_head_sha_is_not_an_illegal_transition(self):
+        self.set_pr(state="MERGED", headRefOid="nope")
+        code, out, err = self.merge()
+        self.assertEqual(code, 2, (out, err))
+        self.assertNotIn("Transición ilegal", err)
+        self.assertEqual(self.job()["stage"], "needs-human")

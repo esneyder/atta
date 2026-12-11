@@ -79,6 +79,40 @@ class JunitGateTests(GateFixture, unittest.TestCase):
         self.cache({"tests": "fail"}, {"tests": ["a.T.one"]})
         self.assertEqual(self.gate_job().kind, "code")
 
+    def test_a_base_test_that_was_only_flaky_there_gets_the_rerun_before_base(self):
+        """A1: the base's final outcome for the check was pass (its failing test is only a flaky
+        one of an earlier attempt): the job's failure is rerun once; pass → flaky, not base."""
+        counter, plan = self.tmp / "count.txt", self.tmp / "plan.txt"
+        plan.write_text("1 0")
+        wrapper = self.tmp / "wrap.py"
+        write(wrapper, (
+            "import os, subprocess, sys\n"
+            f"open({str(counter)!r}, 'a').write('x')\n"
+            f"codes = open({str(plan)!r}).read().split()\n"
+            f"open({str(plan)!r}, 'w').write(' '.join(codes[1:]))\n"
+            f"sys.exit(0 if codes[0] == '0' else subprocess.call([sys.executable, "
+            f"{str(self.script)!r}, 'report.xml', 'a.T.one']))\n"))
+        self.set_checks([{"name": "tests", "shell": SHELL, "junit": "report.xml",
+                          "run": f'{PY} "{wrapper}"'}])
+        self.cache({"tests": "pass"}, {"tests": ["a.T.one"]})
+        result = self.gate_job()
+        self.assertEqual(len(counter.read_text()), 2)
+        self.assertEqual((result.passed, result.flaky), (True, ["tests"]))
+
+    def test_a_base_test_flaky_there_that_fails_again_is_still_base_after_the_rerun(self):
+        counter = self.tmp / "count.txt"
+        wrapper = self.tmp / "wrap.py"
+        write(wrapper, (
+            "import subprocess, sys\n"
+            f"open({str(counter)!r}, 'a').write('x')\n"
+            f"sys.exit(subprocess.call([sys.executable, {str(self.script)!r}, 'report.xml', "
+            "'a.T.one']))\n"))
+        self.set_checks([{"name": "tests", "shell": SHELL, "junit": "report.xml",
+                          "run": f'{PY} "{wrapper}"'}])
+        self.cache({"tests": "pass"}, {"tests": ["a.T.one"]})
+        result = self.gate_job()
+        self.assertEqual((result.kind, len(counter.read_text())), ("base", 2))
+
     def test_without_junit_the_comparison_stays_per_check(self):
         self.set_checks([self.junit_check("a.T.one", junit=False)])
         self.cache({"tests": "fail"}, {"tests": ["zzz"]})

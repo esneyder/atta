@@ -559,7 +559,10 @@ class MergeTests(MergeBase):
         calls = len(self.gh_calls())
         code, out, err = self.merge()
         self.assertEqual((code, out), (2, ""))
-        self.assertEqual(err, f"El job {JID} está en needs-human; merge exige la etapa approve.\n")
+        # B1: `atta merge` in needs-human only closes a PR a person merged; it says so cleanly
+        self.assertEqual(err, f"El job {JID} está en needs-human y su PR no está fusionado en "
+                              "develop (o no se pudo comprobar en GitHub); `atta merge` solo cierra "
+                              "un PR que una persona ya fusionó. Deja tu feedback con /atta.\n")
         self.assertEqual((self.store.job_dir(JID) / "job.json").read_bytes(), before)
         # S5: a needs-human job with a PR is asked about once (read-only); nothing else.
         self.assertEqual([c[:2] for c in self.gh_calls()[calls:]], [["pr", "view"]])

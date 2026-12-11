@@ -117,7 +117,9 @@ class NeedsHumanMergedTest(NextBase):
 
     def pr_state(self, state="OPEN", **job):
         self.set(stage="needs-human", **job)
-        return mock.patch.object(github, "merge_state", return_value={"state": state})
+        return mock.patch.object(github, "merge_state", return_value={
+            "state": state, "baseRefName": "develop", "headRefName": self.job["branch"],
+            "headRefOid": "a" * 40})
 
     def test_merged_pr_runs_merge(self):
         with self.pr_state("MERGED", pr=41) as view:
@@ -140,6 +142,36 @@ class NeedsHumanMergedTest(NextBase):
     def test_unreadable_pr_keeps_waiting(self):
         self.set(stage="needs-human", pr=41)
         with mock.patch.object(github, "merge_state", side_effect=github.GhError("sin red")):
+            self.assertEqual(self.decide()["action"], "wait")
+
+    def test_pr_merged_into_another_base_or_branch_keeps_waiting(self):
+        """B1: the same identity check as `atta merge` (base, head branch, fork); else `merge`
+        would be asked every pass and refused every time."""
+        wait = {"action": "wait", "reason": nxt._WAIT["needs-human"]}
+        branch = self.job["branch"]
+        for fields in ({"baseRefName": "main", "headRefName": "otra"},
+                       {"baseRefName": "develop", "headRefName": "otra"},
+                       {"baseRefName": "main", "headRefName": branch},
+                       {"baseRefName": "develop", "headRefName": branch,
+                        "isCrossRepository": True}):
+            self.set(stage="needs-human", pr=41)
+            state = {"state": "MERGED", "headRefOid": "a" * 40, **fields}
+            with mock.patch.object(github, "merge_state", return_value=state):
+                self.assertEqual(self.decide(), wait, fields)
+
+    def test_merged_pr_with_the_right_identity_runs_merge(self):
+        self.set(stage="needs-human", pr=41)
+        state = {"state": "MERGED", "baseRefName": "develop", "headRefName": self.job["branch"],
+                 "headRefOid": "a" * 40}
+        with mock.patch.object(github, "merge_state", return_value=state):
+            self.assertEqual(self.decide(), self.run_action("merge", JID))
+
+    def test_merged_pr_without_a_readable_head_sha_keeps_waiting(self):
+        """B1: a non-SHA headRefOid would make the finish escalate needs-human → needs-human."""
+        self.set(stage="needs-human", pr=41)
+        state = {"state": "MERGED", "baseRefName": "develop", "headRefName": self.job["branch"],
+                 "headRefOid": "nope"}
+        with mock.patch.object(github, "merge_state", return_value=state):
             self.assertEqual(self.decide()["action"], "wait")
 
 

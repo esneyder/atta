@@ -113,6 +113,22 @@ class RefreshTests(FreshBase):
         got = self.refresh()
         self.assertEqual((got["ok"], got["kind"]), (True, "ahead"))
 
+    def test_a_successful_fetch_pins_the_origin_sha_the_gate_reads_config_from(self):  # A8
+        from atta.spine import gate, project
+        self.push_to_develop("src/nuevo.py", "x = 1\n")
+        self.refresh()
+        pin = gate._read_pin(project.jobs_dir(self.root), "develop")
+        self.assertEqual(pin, self.origin_sha("develop"))
+
+    def test_a_failed_fetch_does_not_move_the_pin(self):  # A8
+        from atta.spine import gate, project
+        self.refresh()
+        old = gate._read_pin(project.jobs_dir(self.root), "develop")
+        self.push_to_develop("src/nuevo.py", "x = 1\n")
+        with mock.patch.object(baseline, "fetch_origin", return_value="sin red"):
+            self.refresh()
+        self.assertEqual(gate._read_pin(project.jobs_dir(self.root), "develop"), old)
+
     def test_fetch_failure_is_not_ok(self):  # S3
         before = self.head()
         with mock.patch.object(baseline, "fetch_origin", return_value="sin red"):

@@ -141,7 +141,8 @@ def _git_locked(root, jobs_dir=None):
 def fetch_origin(root, jobs_dir=None) -> str | None:
     """Best-effort `git fetch origin` (FETCH_TIMEOUT_S); None on success, else why it failed.
     Fetches: `atta baseline --refresh`, `atta queue` and the conductor pass (through
-    `fresh.refresh_main`); `atta start` and `atta next` use the local ref."""
+    `fresh.refresh_main`); `atta start` and `atta next` use the local ref. A8: the callers that fetch then pin `origin/<branch>` with
+    `pin_config_ref` (the commit the Filtro reads its configuration from)."""
     try:
         with _git_locked(root, jobs_dir):
             proc = subprocess.run(["git", "-C", str(root), "fetch", "-q", "origin"],
@@ -161,6 +162,13 @@ def fetch_origin(root, jobs_dir=None) -> str | None:
         first = next((ln for ln in lines if ln.startswith(("fatal:", "error:"))), None)
         return first or (lines[0] if lines else "git fetch falló")
     return None
+
+
+def pin_config_ref(root, cfg: dict, jobs_dir=None) -> str | None:
+    """A8: after a successful `fetch_origin`, remember the sha of `origin/<integration>`; the Filtro
+    reads `checks.json` and the rules from that sha, not from the shared local ref by name."""
+    return gate.record_config_pin(jobs_dir if jobs_dir is not None else project.jobs_dir(root),
+                                  Path(root), cfg["integration_branch"])
 
 
 def resolve_sha(root, cfg: dict) -> str | None:
@@ -299,14 +307,19 @@ def _overlay(wt: Path, job_worktree: Path, files: list[str]) -> None:
 
 
 def passes_on_base(root: Path, spec: dict, base_sha: str, job_worktree: Path,
-                   files: list[str], jobs_dir=None) -> bool:
+                   files: list[str], jobs_dir=None, cfg: dict | None = None) -> bool:
     """True when every check of `spec` passes on a temporary detached worktree of `base_sha`
-    with `files` (taken from `job_worktree`) laid over it. The worktree is always removed."""
+    with `files` (taken from `job_worktree`) laid over it. The worktree is always removed.
+    A6: with `cfg` (`gate.heavy_slots`) the heavy checks queue for a slot like in the Filtro. No
+    lock is held while one waits: `_clean_worktree` takes the git lock only to create the
+    worktree, and the slot is a leaf held around one check."""
     scratch = Path(tempfile.mkdtemp(prefix="atta-bugfix-red-"))
     try:
         with _clean_worktree(Path(root), scratch, base_sha, jobs_dir) as wt:
             _overlay(wt, job_worktree, files)
-            failure, _, _ = _attempt(spec, wt, fail_fast=True)
+            failure, _, _ = _attempt(
+                spec, wt, cfg, jobs_dir if jobs_dir is not None else project.jobs_dir(root),
+                fail_fast=True)
             return failure is None
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -438,7 +451,7 @@ def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) ->
     cached = read_cache(base, sha)
     if cached is not None:
         return {**cached, "cached": True}
-    problems = gate.config_problems(root, cfg)
+    problems = gate.config_problems(root, cfg, base.parent)
     if problems:
         return _config_result(base, sha, problems)
     sweep_orphans(root, base)
@@ -448,7 +461,8 @@ def check(root, cfg: dict, sha: str, *, jobs_dir=None, refresh: bool = False) ->
         if cached is not None:
             return {**cached, "cached": True}
         try:
-            spec = gate.load_checks(root, (cfg or {}).get("integration_branch") or "develop")
+            spec = gate.load_checks(root, (cfg or {}).get("integration_branch") or "develop",
+                                   base.parent)
             start = time.monotonic()
             failure, attempts, outcome = None, 0, {}
             red_before: set = set()  # checks red on any attempt
@@ -577,7 +591,7 @@ def ensure(root, cfg: dict, *, jobs_dir=None, refresh: bool = False) -> tuple[st
         cached = read_cache(base, sha)
         if cached is not None:
             return sha, {**cached, "cached": True}
-        problems = gate.config_problems(Path(root), cfg)
+        problems = gate.config_problems(Path(root), cfg, jobs_dir)
         if problems:  # cheap: nothing runs, so say it now
             return sha, _config_result(base, sha, problems)
         if not _running(base, sha):
@@ -762,6 +776,8 @@ def cmd_baseline(args, cfg, jobs) -> int:
     jobs_dir = jobs.root
     if args.refresh:
         problem = fetch_origin(args.root, jobs_dir=jobs_dir)
+        if not problem:
+            pin_config_ref(args.root, cfg, jobs_dir)
         if problem:
             print(f"Aviso: no pude hacer fetch de origin ({problem}); uso la referencia "
                   f"origin/{cfg['integration_branch']} que ya tenía.", file=sys.stderr)

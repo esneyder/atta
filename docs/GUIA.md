@@ -752,8 +752,11 @@ socio de ese otro, esté empezado o no: el que es esperado avanza y el otro sigu
   labels y la rama. Si lo cierras sin merge, el job pasa a `needs-human`.
   Lo mismo vale si mergeaste un PR cuyo job ya estaba en `needs-human`: en cada pasada `atta next`
   pregunta una vez a GitHub por el PR de ese job (solo si tiene PR) y, si está `MERGED`, `atta merge`
-  lo cierra igual (`needs-human → merged`, sin `atta advance`). Un PR abierto o cerrado sin merge
-  deja el job como estaba.
+  lo cierra igual (`needs-human → merged`, sin `atta advance`). Cuenta solo un PR **fusionado en la
+  rama de integración, desde la rama del job, del mismo repositorio y con el commit legible**: la misma
+  comprobación en `atta next` y en `atta merge`. Si no, `atta next` sigue en `wait`, y `atta merge`
+  sobre un job en `needs-human` sin PR fusionado así lo dice y sale con 2, sin tocar el job. Un PR
+  abierto o cerrado sin merge deja el job como estaba.
 
 ### 5.4 Modelos por tier
 
@@ -956,6 +959,14 @@ por cambios locales que chocan, o `git fetch` falla), `atta next` responde `wait
 intake, spec y spec-review, en lugar de gastar agentes leyendo código viejo; build, review y approve
 siguen igual (leen el worktree). `atta next` no usa la red: compara con la ref local
 `origin/develop`, así que un job llevado a mano también espera si el checkout está atrás.
+
+**Checkout principal fuera de `develop`.** Con otra rama en el checkout principal (p. ej. `ci/x`) el
+Filtro lee `checks.json` y las reglas de `origin/develop`, pero esa pasada **no hace fetch** (el
+`fetch` de arriba solo corre en `develop`): `origin/develop` puede quedar viejo hasta que vuelvas a
+`develop` o corras `git fetch origin` / `atta baseline --refresh`. Además, el Filtro no lee la ref
+por nombre sino el **commit que la espina anotó tras su último fetch** (`atta/jobs/.baseline/
+config-ref-<rama>.sha`): un job no puede cambiar con `git update-ref refs/remotes/origin/develop`
+los checks con los que se lo juzga. Si nunca hubo un fetch de la espina, lee la ref local.
 
 **Un conductor por checkout.** El conductor toma un lock en `atta/jobs/.work/.lock` mientras vive.
 Un segundo `atta work` sale `2`: «Ya hay un conductor trabajando en este checkout (pid …, host …,
@@ -2442,14 +2453,23 @@ paso 7), salvo un script con ruta que el diff borró del worktree: eso sigue sie
    distinto de 0 sin hallazgos de error, también falla: el Filtro no confía solo en el exit code.
 7. **Checks**: corre los de `atta/checks.json` **del checkout principal** (nunca la copia del
    worktree, para que una rama no cambie los checks con los que se la juzga; con `origin/develop`
-   y el checkout en otra rama, los de esa referencia), en orden y cortando en
+   y el checkout en otra rama, los de esa referencia: **nada** viene del árbol de trabajo de la otra
+   rama, así que si `origin/develop` no tiene `atta/checks.json` (o git no puede leerlo) es una
+   falla `config` con ese motivo, nunca los checks de la rama del checkout), en orden y cortando en
    el primero que falla. Cada check tiene tiempo límite; al vencer se mata todo su árbol de procesos.
    Un check que falla se **reintenta una vez** (salvo que ya fallara en la base): pasar al reintento
-   es un pase con `## Flaky`; tiempo agotado o `127` también al reintentar es `KIND: env`. Cada
+   es un pase con `## Flaky`; tiempo agotado o `127` también al reintentar es `KIND: env` (si una
+   persona reintentó el Filtro y el mismo check falla igual, con el mismo commit, ya no es el
+   entorno: es `KIND: code`, gasta ronda y la Cortadora recibe el reporte). «Salvo que ya fallara en
+   la base» cuenta solo si el check seguía rojo en la base al final; si allí solo fue inestable, se
+   reintenta igual. Cada
    check recibe `ATTA_CHANGED_FILES` (las rutas que el job cambió respecto de la base, una por línea,
    sin los archivos borrados; vacío si no cambió ninguna) y `ATTA_CHANGED_FILES_LIST` (un archivo
    UTF-8 fuera del worktree con las mismas rutas, una por línea; se borra al terminar), para correr
-   solo los tests relacionados. El baseline no las define: sin variable, el check corre todo. Un
+   solo los tests relacionados. Si la lista pasa de unos 32 KB, `ATTA_CHANGED_FILES` **no se define**
+   y se define `ATTA_CHANGED_FILES_TRUNCATED=1` (un valor tan grande haría fallar el lanzamiento con
+   «Argument list too long»); `ATTA_CHANGED_FILES_LIST` siempre está completa: léela de ahí. El
+   baseline no las define: sin variable, el check corre todo. Un
    check con `"heavy": true` espera un hueco si `gate.heavy_slots` está definido.
    Con riesgo efectivo bajo se saltean los checks con `"when": "risk>=medium"` (si eso no dejara
    ninguno, corren todos); `merge-checks` corre siempre todos.
@@ -2508,7 +2528,10 @@ Ignora los objetos de `git replace` y las variables `GIT_DIR`/`GIT_INDEX_FILE` d
 `gate.heavy_slots` (en `atta/config.json`, opcional, entero mayor que 0; ausente = sin límite): cuántos
 checks `heavy` corren a la vez en la máquina, sumando todos los jobs, el Filtro y el baseline. Si
 todos los huecos siguen ocupados tras 3 h, el comando sale con `3` (como los locks de base/git: se
-puede repetir).
+puede repetir); sin artefactos de checks en el worktree ni ronda gastada. `merge-checks` corre bajo
+el lock de la base y espera un hueco como máximo 120 s (después sale con `3` y se repite), para no
+frenar los demás merges. El chequeo «el test del bug ya pasa en la base» (`gate.bugfix_red`) también
+respeta los huecos.
 
 El archivo viene **vacío a propósito**: sin checks reales el Filtro **falla**, nunca pasa en
 silencio. Ordena los checks de rápido a lento (formato → lint → tipos → tests → build).

@@ -4,9 +4,10 @@ the ref it reads the working tree as before (and still insists on the integratio
 
 import subprocess
 import unittest
+from unittest import mock
 
 import support  # noqa: F401
-from test_gate import (GateFixture, AstGrepFixture, FAIL, OK, check, checks_json, git, write,
+from test_gate import (GateFixture, AstGrepFixture, FAIL, OK, check, checks_json, git, py, write,
                        BRANCH_MSG, RULE)
 
 from atta.spine import baseline, gate
@@ -88,6 +89,76 @@ class ChecksFromOriginTests(OriginFixture, GateFixture, unittest.TestCase):
         self.publish("atta/checks.json", checks_json([check("nuevo", OK)]))
         self.assertNotEqual(gate.config_hash(self.main, "develop"), h1)
 
+    def drop_checks_from_origin(self):
+        git(self.main, "rm", "-q", "atta/checks.json")
+        git(self.main, "commit", "-q", "-m", "sin checks")
+        git(self.main, "push", "-q", "origin", "develop")
+        git(self.main, "fetch", "-q", "origin")
+
+    def test_origin_without_checks_json_is_a_config_problem_not_the_working_tree(self):
+        """B2: with the ref in use nothing is copied from the working tree of another branch."""
+        self.add_origin()
+        self.drop_checks_from_origin()
+        marker = "import pathlib; pathlib.Path('permisivo-corrio.txt').write_text('x')"
+        self.off_develop([check("permisivo", py(marker))])
+        result = self.run_gate()
+        self.assertEqual((result.passed, result.kind), (False, "config"))
+        self.assertFalse((self.wt / "permisivo-corrio.txt").exists())
+        text = self.section("Configuración")
+        self.assertIn("atta/checks.json", text)
+        self.assertIn("origin/develop", text)
+        self.assertNotIn("permisivo", self.report())
+
+    def test_a_git_error_reading_the_ref_is_a_config_problem_not_a_fallback(self):
+        """B2: «absent in the ref» and «git failed or timed out» are different, and neither reads
+        the working tree."""
+        self.add_origin()
+        self.publish("atta/checks.json", checks_json([check("desde-origin", OK)]))
+        self.off_develop([check("desde-el-arbol", OK)])
+        real = gate._git_quick
+
+        def flaky(cwd, *args):
+            return None if args and args[0] in ("ls-tree", "show") else real(cwd, *args)
+
+        with mock.patch.object(gate, "_git_quick", flaky):
+            result = self.run_gate()
+        self.assertEqual((result.passed, result.kind), (False, "config"))
+        self.assertIn("origin/develop", self.section("Configuración"))
+        self.assertNotIn("desde-el-arbol", self.report())
+
+    def test_the_branch_hint_stays_with_the_ref_problem(self):
+        self.add_origin()
+        self.drop_checks_from_origin()
+        self.off_develop([check("local", OK)])
+        self.run_gate()
+        self.assertIn("El checkout principal está en «ci/x»", self.section("Configuración"))
+
+    def test_a_job_worktree_cannot_move_the_config_ref_the_gate_reads(self):
+        """A8: `git update-ref refs/remotes/origin/develop <lax commit>` from the job worktree
+        shares the ref; the gate reads the sha the conductor pinned after its fetch."""
+        self.add_origin()
+        self.publish("atta/checks.json", checks_json([check("estricto", FAIL)]))
+        self.off_develop([check("laxo", OK)])
+        jobs_dir = self.round.parent.parent
+        self.assertIsNotNone(gate.record_config_pin(jobs_dir, self.main, "develop"))
+        lax = git(self.main, "rev-parse", "HEAD")
+        git(self.wt, "update-ref", "refs/remotes/origin/develop", lax)
+        result = self.run_gate()
+        self.assertEqual((result.passed, result.kind, result.failed_check),
+                         (False, "code", "estricto"))
+        self.assertNotIn("`laxo`", self.report())
+
+    def test_the_pin_follows_the_conductors_next_fetch(self):
+        self.add_origin()
+        self.publish("atta/checks.json", checks_json([check("uno", FAIL)]))
+        self.off_develop([check("local", OK)])
+        jobs_dir = self.round.parent.parent
+        gate.record_config_pin(jobs_dir, self.main, "develop")
+        self.publish("atta/checks.json", checks_json([check("dos", OK)]))
+        self.assertEqual(self.run_gate().failed_check, "uno")  # not fetched by the conductor yet
+        gate.record_config_pin(jobs_dir, self.main, "develop")
+        self.assertTrue(self.run_gate().passed)
+
     def test_without_origin_the_old_behaviour_stays(self):
         git(self.main, "checkout", "-q", "-b", "main")
         result = self.run_gate()
@@ -122,6 +193,17 @@ class RulesFromOriginTests(OriginFixture, AstGrepFixture, unittest.TestCase):
         result = self.run_gate()
         self.assertTrue(result.passed, result.summary)
         self.assertTrue(self.sg_calls())
+
+    def test_rules_of_the_working_tree_of_another_branch_are_never_copied(self):
+        """B2: origin has no sgconfig.yml; the ci/x checkout does. Nothing runs from the tree."""
+        self.add_origin()
+        git(self.main, "checkout", "-q", "-b", "ci/x")
+        self.add_rules()
+        git(self.main, "add", "-A")
+        git(self.main, "commit", "-q", "-m", "reglas locales")
+        result = self.run_gate()
+        self.assertTrue(result.passed, result.summary)
+        self.assertEqual(self.sg_calls(), [])
 
     def test_config_problems_judge_the_rules_of_origin(self):
         from unittest import mock

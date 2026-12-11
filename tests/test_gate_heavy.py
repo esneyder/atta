@@ -1,6 +1,7 @@
 """S3: `ATTA_CHANGED_FILES` in every gate check and the optional heavy-check limit
 (`checks[].heavy` + config `gate.heavy_slots`)."""
 
+import contextlib
 import threading
 import time
 import unittest
@@ -63,6 +64,40 @@ class ChangedFilesTests(GateFixture, unittest.TestCase):
         self.assertEqual(eval(self.out.read_text()), None)
 
 
+class ChangedFilesCapTests(GateFixture, unittest.TestCase):
+    """A4: 80,000 changed paths must not make the check fail to launch (E2BIG)."""
+
+    def paths(self, n=80000):
+        return [f"src/paquete_largo/subpaquete/modulo_{i:06d}.py" for i in range(n)]
+
+    def test_a_huge_list_leaves_the_variable_out_and_keeps_the_list_file(self):
+        env = gate._changed_env(self.paths(), "/tmp/changed-files.txt")
+        self.assertNotIn(gate.CHANGED_ENV, env)
+        self.assertEqual(env[gate.CHANGED_LIST_ENV], "/tmp/changed-files.txt")
+        self.assertEqual(env[gate.CHANGED_TRUNCATED_ENV], "1")
+
+    def test_a_check_with_80000_paths_still_launches(self):
+        env = gate._changed_env(self.paths(), str(self.tmp / "l.txt"))
+        out = self.tmp / "out.txt"
+        script = self.tmp / "probe.py"
+        write(script, ("import os\n"
+                       f"open({str(out)!r}, 'w').write(repr((os.environ.get('ATTA_CHANGED_FILES'),"
+                       " os.environ.get('ATTA_CHANGED_FILES_TRUNCATED'))))\n"))
+        self.set_checks([check("probe", f'{PY} "{script}"')])
+        run = gate._run_check(gate.load_checks(self.main)["checks"][0], self.wt, env)
+        self.assertTrue(run.ok, run.output)
+        self.assertEqual(eval(out.read_text()), (None, "1"))
+
+    def test_a_small_list_keeps_the_variable_and_sets_no_flag(self):
+        env = gate._changed_env(["a.py", "b/c.py"], "/tmp/l.txt")
+        self.assertEqual(env, {gate.CHANGED_ENV: "a.py\nb/c.py",
+                               gate.CHANGED_LIST_ENV: "/tmp/l.txt"})
+
+    def test_the_cap_is_on_bytes_not_characters(self):
+        wide = ["é" * 100 + f"{i}.py" for i in range(200)]  # ~40 KB in UTF-8, ~21k characters
+        self.assertNotIn(gate.CHANGED_ENV, gate._changed_env(wide, "/tmp/l.txt"))
+
+
 class HeavyFieldTests(GateFixture, unittest.TestCase):
     def test_heavy_is_an_optional_boolean(self):
         self.set_checks([check("a", OK), {**check("b", OK), "heavy": True},
@@ -121,6 +156,38 @@ class HeavyGateTests(GateFixture, unittest.TestCase):
         with lock.heavy_slot(self.jobs_dir, 1, timeout=0.2):
             pass
 
+    def test_a_busy_heavy_slot_is_not_a_verdict_and_spends_no_round(self):
+        """A5: LockBusy leaves run_gate cleaned and with no report, like the git lock does."""
+        from unittest import mock
+        marker = self.tmp / "artefacto.txt"
+        marker_script = self.tmp / "artifact.py"
+        write(marker_script, "open('artefacto-del-check.txt', 'w').write('x')\n")
+        self.set_checks([check("liviano", f'{PY} "{marker_script}"'),
+                         {**check("pesado", f'{PY} "{self.script}"'), "heavy": True}])
+        busy = lock.LockBusy("Los 1 huecos de checks pesados siguen ocupados")
+        with mock.patch.object(lock, "heavy_slot", side_effect=busy):
+            with self.assertRaises(lock.LockBusy):
+                self.run_gate(config=self.heavy_cfg(1))
+        self.assertFalse(self.mark.exists())
+        self.assertFalse((self.wt / "artefacto-del-check.txt").exists())  # cleaned up
+        self.assertFalse((self.round / "checks.md").exists())
+        self.assertFalse((self.round / "checks.log").exists())
+
+    def test_merge_checks_wait_a_bounded_time_for_a_heavy_slot(self):
+        """A6: merge-checks run under the base lock; a long wait there would starve every merge."""
+        from unittest import mock
+        self.set_checks([{**check("pesado", f'{PY} "{self.script}"'), "heavy": True}])
+        seen = []
+
+        def spy(root, slots, timeout=lock.HEAVY_WAIT_S, poll=0.2):
+            seen.append(timeout)
+            return contextlib.nullcontext()
+
+        with mock.patch.object(lock, "heavy_slot", spy):
+            self.run_gate(config=self.heavy_cfg(1), kind="merge-checks")
+            self.run_gate(config=self.heavy_cfg(1))
+        self.assertEqual(seen, [gate.MERGE_HEAVY_WAIT_S, lock.HEAVY_WAIT_S])
+
     def test_the_baseline_honours_the_limit_too(self):
         cfg = self.heavy_cfg(1)
         self.set_checks([{**check("pesado", f'{PY} "{self.script}"'), "heavy": True}])
@@ -135,6 +202,42 @@ class HeavyGateTests(GateFixture, unittest.TestCase):
         t.join(30)
         self.assertIsNone(box["r"][0])
         self.assertTrue(self.mark.exists())
+
+
+class BugfixRedHeavyTests(GateFixture, unittest.TestCase):
+    """A6: `passes_on_base` (bugfix_red) passes cfg and the jobs folder so heavy checks queue."""
+
+    def test_passes_on_base_waits_for_a_heavy_slot(self):
+        jobs_dir = self.tmp / "jobs"
+        mark = self.tmp / "started.txt"
+        script = self.tmp / "mark.py"
+        write(script, f"open({str(mark)!r}, 'w').write('x')\n")
+        self.set_checks([{**check("pesado", f'{PY} "{script}"'), "heavy": True}])
+        spec = gate.load_checks(self.main)
+        cfg = config.with_defaults({"gate": {"heavy_slots": 1}})
+        box = {}
+        with lock.heavy_slot(jobs_dir, 1):
+            t = threading.Thread(target=lambda: box.update(r=baseline.passes_on_base(
+                self.main, spec, self.base, self.wt, [], jobs_dir=jobs_dir, cfg=cfg)))
+            t.start()
+            time.sleep(0.8)
+            self.assertFalse(mark.exists())
+        t.join(30)
+        self.assertTrue(box["r"])
+        self.assertTrue(mark.exists())
+
+    def test_without_cfg_nothing_is_limited_as_before(self):
+        jobs_dir = self.tmp / "jobs"
+        spec = gate.load_checks(self.main)
+        self.set_checks([{**check("pesado", OK), "heavy": True}])
+        spec = gate.load_checks(self.main)
+        box = {}
+        with lock.heavy_slot(jobs_dir, 1):
+            t = threading.Thread(target=lambda: box.update(r=baseline.passes_on_base(
+                self.main, spec, self.base, self.wt, [], jobs_dir=jobs_dir)))
+            t.start()
+            t.join(30)  # a slot is taken, no cfg: the check does not wait for it
+        self.assertTrue(box["r"])
 
 
 if __name__ == "__main__":

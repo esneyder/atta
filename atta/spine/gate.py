@@ -149,6 +149,9 @@ KINDS = ("checks", "merge-checks")
 BASE_RED_SECTION = "## Base en rojo"
 BASE_SECTION = "## Ya fallaban en la base"
 CHANGED_ENV, CHANGED_LIST_ENV = "ATTA_CHANGED_FILES", "ATTA_CHANGED_FILES_LIST"
+CHANGED_TRUNCATED_ENV = "ATTA_CHANGED_FILES_TRUNCATED"
+CHANGED_ENV_MAX = 32 * 1024  # A4: bytes of ATTA_CHANGED_FILES; more would risk E2BIG at launch
+MERGE_HEAVY_WAIT_S = 120.0  # A6: merge-checks hold the base lock: a short wait for a heavy slot
 ENV_SECTION = "## Entorno"
 FLAKY_SECTION = "## Flaky"
 BUGFIX_RED_SECTION = "## Bugfix en rojo"
@@ -365,16 +368,60 @@ def _popen_args(shell: str, argv: list[str]):
 
 # ---------------------------------------------------------------- checks.json
 
-def config_ref(main_checkout: Path, branch: str | None) -> str | None:
-    """S6: `refs/remotes/origin/<branch>` when the main checkout is NOT on `<branch>` and that
-    ref exists, else None (on the branch, no remote, not a git repo: callers read the working
-    tree as before)."""
-    if not branch:
-        return None
-    ref = f"refs/remotes/origin/{branch}"
-    proc = _git_quick(Path(main_checkout), "rev-parse", "--verify", "-q", f"{ref}^{{commit}}")
+PIN_DIR = ".baseline"  # under the jobs folder, next to the baseline cache (conductor-owned)
+
+
+def _pin_file(jobs_dir, branch: str) -> Path:
+    return Path(jobs_dir) / PIN_DIR / ("config-ref-" + re.sub(r"[^A-Za-z0-9._-]", "_", branch)
+                                       + ".sha")
+
+
+def record_config_pin(jobs_dir, main_checkout: Path, branch: str) -> str | None:
+    """A8: remember the commit `origin/<branch>` has right now (the conductor calls this after its
+    own fetch). The gate reads the configuration from this sha, never from the ref by name: the
+    local ref is shared with every job worktree, so `git update-ref refs/remotes/origin/<branch>`
+    from one of them would otherwise choose the checks that judge that job. None when there is
+    no such ref (nothing is written)."""
+    proc = _git_quick(Path(main_checkout), "rev-parse", "--verify", "-q",
+                      f"refs/remotes/origin/{branch}^{{commit}}")
     if proc is None or proc.returncode != 0:
         return None
+    sha = _sha(proc.stdout)
+    path = _pin_file(jobs_dir, branch)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+        tmp.write_text(sha + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        return None
+    return sha
+
+
+def _read_pin(jobs_dir, branch: str) -> str | None:
+    if jobs_dir is None:
+        return None
+    try:
+        value = _pin_file(jobs_dir, branch).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) else None
+
+
+def config_ref(main_checkout: Path, branch: str | None, jobs_dir=None) -> str | None:
+    """S6: what to read the configuration from when the main checkout is NOT on `<branch>`: the
+    sha the conductor pinned for `origin/<branch>` (A8; `jobs_dir` given and the pin recorded),
+    else `refs/remotes/origin/<branch>` when it exists. None (callers read the working tree as
+    before) when on the branch, without remote, or outside a git repo."""
+    if not branch:
+        return None
+    pin = _read_pin(jobs_dir, branch)
+    ref = pin or f"refs/remotes/origin/{branch}"
+    if pin is None:
+        proc = _git_quick(Path(main_checkout), "rev-parse", "--verify", "-q",
+                          f"{ref}^{{commit}}")
+        if proc is None or proc.returncode != 0:
+            return None
     # On the integration branch itself the working tree IS the configuration a person edits and
     # retries (config_hash, `atta next`); only another branch (or a detached HEAD) reads the ref.
     here = _git_quick(Path(main_checkout), "symbolic-ref", "--short", "-q", "HEAD")
@@ -384,17 +431,40 @@ def config_ref(main_checkout: Path, branch: str | None) -> str | None:
     return ref
 
 
-def _ref_file(main_checkout: Path, ref: str, relpath: str) -> bytes | None:
+def _ref_failure(label: str, relpath: str, proc) -> GateError:
+    why = ("git no respondió a tiempo" if proc is None else
+           (proc.stderr.decode("utf-8", "replace").strip().splitlines() or ["git falló"])[-1])
+    return GateError(f"No pude leer {relpath} de {label} ({why}); el Filtro no usa el checkout "
+                     "principal cuando lee de ese ref. Revisa el repositorio y corre "
+                     "`git fetch origin`.")
+
+
+def _ref_file(main_checkout: Path, ref: str, relpath: str, label: str) -> bytes | None:
+    """The bytes of `relpath` in `ref`, None when the ref does not have it; GateError when git
+    failed or timed out (absent and unreadable are different problems)."""
+    listing = _git_quick(Path(main_checkout), "ls-tree", "--name-only", ref, "--", relpath)
+    if listing is None or listing.returncode != 0:
+        raise _ref_failure(label, relpath, listing)
+    if not listing.stdout.strip():
+        return None
     proc = _git_quick(Path(main_checkout), "show", f"{ref}:{relpath}")
-    return proc.stdout if proc is not None and proc.returncode == 0 else None
+    if proc is None or proc.returncode != 0:
+        raise _ref_failure(label, relpath, proc)
+    return proc.stdout
 
 
-def _ref_tree(main_checkout: Path, ref: str, relpath: str, dest: Path) -> bool:
-    """Extract the directory `relpath` of `ref` into `dest` (regular files only)."""
+def _ref_tree(main_checkout: Path, ref: str, relpath: str, dest: Path, label: str = "") -> bool:
+    """Extract the directory `relpath` of `ref` into `dest` (regular files only). False when the
+    ref has no such directory (or the path is unsafe); GateError when git failed."""
     import io
     import tarfile
     relpath = relpath.strip().strip("/")
     if not relpath or ".." in relpath.replace("\\", "/").split("/") or Path(relpath).is_absolute():
+        return False
+    listing = _git_quick(Path(main_checkout), "ls-tree", "--name-only", ref, "--", relpath)
+    if listing is None or listing.returncode != 0:
+        raise _ref_failure(label or ref, relpath, listing)
+    if not listing.stdout.strip():
         return False
     try:
         proc = subprocess.run(["git", "--no-replace-objects", "-C", str(main_checkout), "archive",
@@ -402,9 +472,9 @@ def _ref_tree(main_checkout: Path, ref: str, relpath: str, dest: Path) -> bool:
                               stdin=subprocess.DEVNULL, env=_git_env(),
                               timeout=FRESHNESS_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError):
-        return False
-    if proc.returncode != 0:
-        return False
+        proc = None
+    if proc is None or proc.returncode != 0:
+        raise _ref_failure(label or ref, relpath, proc)
     with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as tar:
         for member in tar.getmembers():
             target = (dest / member.name).resolve()
@@ -430,60 +500,45 @@ def _rule_paths(text: str) -> list[str]:
 
 
 @contextmanager
-def config_view(main_checkout: Path, branch: str | None):
-    """S6: `(root, ref)`: a folder to read the Filtro's configuration from. With
-    `origin/<branch>` present it is a temporary copy of `atta/checks.json`, the sgconfig.yml and
-    its rule folders as that ref has them (git show/archive), so the branch checked out in the
-    main checkout is irrelevant; a file the ref lacks comes from the working tree. Without the
-    ref it is the main checkout itself and `ref` is None."""
+def config_view(main_checkout: Path, branch: str | None, jobs_dir=None):
+    """S6: `(root, ref)`: a folder to read the Filtro's configuration from. With the ref in use
+    (`config_ref`) it is a temporary copy of `atta/checks.json`, the sgconfig.yml and its rule
+    folders exactly as that ref has them (git show/archive); NOTHING comes from the working tree
+    of the branch checked out in the main checkout, so a file the ref lacks stays absent (B2).
+    GateError when git cannot read the ref. Without the ref it is the main checkout itself and
+    `ref` is None."""
     main_checkout = Path(main_checkout)
-    ref = config_ref(main_checkout, branch)
+    ref = config_ref(main_checkout, branch, jobs_dir)
     if ref is None:
         yield main_checkout, None
         return
+    label = f"origin/{branch}"
     with tempfile.TemporaryDirectory(prefix="atta-config-") as tmp:
         view = Path(tmp)
-
-        def from_tree(rel: str) -> None:
-            src = main_checkout / rel
-            if src.is_file():
-                (view / rel).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src, view / rel)
-            elif src.is_dir():
-                shutil.copytree(src, view / rel, dirs_exist_ok=True)
-
         rel = CHECKS_RELPATH.as_posix()
-        data = _ref_file(main_checkout, ref, rel)
-        if data is None:
-            from_tree(rel)
-        else:
+        data = _ref_file(main_checkout, ref, rel, label)
+        if data is not None:
             (view / rel).parent.mkdir(parents=True, exist_ok=True)
             (view / rel).write_bytes(data)
         for name in SGCONFIG_NAMES:
-            data = _ref_file(main_checkout, ref, name)
+            data = _ref_file(main_checkout, ref, name, label)
             if data is not None:
                 (view / name).write_bytes(data)
                 for d in _rule_paths(data.decode("utf-8", "replace")):
-                    _ref_tree(main_checkout, ref, d, view)
+                    _ref_tree(main_checkout, ref, d, view, label)
                 break
-        else:
-            for name in SGCONFIG_NAMES:
-                if (main_checkout / name).is_file():
-                    from_tree(name)
-                    try:
-                        text = (main_checkout / name).read_text(encoding="utf-8")
-                    except (OSError, UnicodeDecodeError):
-                        break
-                    for d in _rule_paths(text):
-                        from_tree(d)
-                    break
         yield view, ref
 
 
-def load_checks(main_checkout: Path, branch: str | None = None) -> dict:
+def load_checks(main_checkout: Path, branch: str | None = None, jobs_dir=None) -> dict:
     """The validated checks.json of the main checkout; S6: with `branch`, the one in
-    `origin/<branch>` when that ref has it."""
-    with config_view(main_checkout, branch) as (view, _ref):
+    `origin/<branch>` when that ref is in use (B2: a ref without it is a GateError, never the
+    working tree's file)."""
+    with config_view(main_checkout, branch, jobs_dir) as (view, ref):
+        if ref is not None and not (view / CHECKS_RELPATH).is_file():
+            raise GateError(f"atta/checks.json no existe en origin/{branch}; el Filtro lee la "
+                            "configuración de ese ref y no del checkout principal. Súbelo a "
+                            f"{branch} y corre `git fetch origin`.")
         return _load_checks(view)
 
 
@@ -943,12 +998,16 @@ def _remove_untracked(worktree: Path, rels: list[str],
     return left
 
 
-def config_hash(main_checkout: Path, branch: str | None = None) -> str:
+def config_hash(main_checkout: Path, branch: str | None = None, jobs_dir=None) -> str:
     """Hash of what the Filtro reads as configuration in the main checkout: atta/checks.json,
     sgconfig.yml and the ast-grep rule files (S3). Missing files count as empty. S6: with
     `branch`, what `origin/<branch>` has when that ref exists."""
-    with config_view(main_checkout, branch) as (view, _ref):
-        return _config_hash(view)
+    try:
+        with config_view(main_checkout, branch, jobs_dir) as (view, _ref):
+            return _config_hash(view)
+    except GateError as exc:  # B2: an unreadable ref hashes as that error, not as «empty»
+        import hashlib
+        return hashlib.sha256(f"error:{exc}".encode("utf-8")).hexdigest()
 
 
 def _config_hash(main_checkout: Path) -> str:
@@ -1053,13 +1112,30 @@ def heavy_slots(config) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
 
 
+def _changed_env(changed: list[str], listing) -> dict:
+    """S3/A4: the variables with the files the job changed. `ATTA_CHANGED_FILES` (newline
+    separated) only when it fits CHANGED_ENV_MAX bytes: a bigger value would make the launch fail
+    with «Argument list too long». Then it is left out, `ATTA_CHANGED_FILES_TRUNCATED=1` is set and
+    `ATTA_CHANGED_FILES_LIST` (the file with every path) is always there."""
+    joined = "\n".join(changed)
+    env = {CHANGED_LIST_ENV: str(listing)}
+    if len(joined.encode("utf-8")) <= CHANGED_ENV_MAX:
+        env[CHANGED_ENV] = joined
+    else:
+        env[CHANGED_TRUNCATED_ENV] = "1"
+    return env
+
+
 def run_check_limited(check: dict, worktree: Path, env: dict | None = None, *,
-                      slots: int | None = None, jobs_root=None) -> _CheckRun:
+                      slots: int | None = None, jobs_root=None,
+                      heavy_wait: float | None = None) -> _CheckRun:
     """`_run_check`, holding a heavy slot first when the check is `heavy` and `slots` is set
-    (S3). A LockBusy (every slot taken for the whole wait) propagates: nothing was run."""
+    (S3). A LockBusy (every slot taken for the whole wait, `heavy_wait` seconds or the default)
+    propagates: nothing was run."""
     if check.get("heavy") and slots and jobs_root is not None:
-        from .lock import heavy_slot
-        with heavy_slot(jobs_root, slots):
+        from . import lock
+        extra = {} if heavy_wait is None else {"timeout": heavy_wait}
+        with lock.heavy_slot(jobs_root, slots, **extra):
             return _run_check(check, worktree, env)
     return _run_check(check, worktree, env)
 
@@ -1183,10 +1259,10 @@ def _plural_error(n: int) -> str:
 
 
 def run_ast_grep(main_checkout: Path, worktree: Path, files: list[str], timeout: float,
-                 branch: str | None = None) -> dict:
+                 branch: str | None = None, jobs_dir=None) -> dict:
     """The ast-grep step with the rules of `origin/<branch>` when it exists (S6), else of the
     main checkout; see `_run_ast_grep`."""
-    with config_view(main_checkout, branch) as (view, _ref):
+    with config_view(main_checkout, branch, jobs_dir) as (view, _ref):
         return _run_ast_grep(view, worktree, files, timeout)
 
 
@@ -1466,8 +1542,8 @@ def _red_unit(check: dict) -> list[dict]:
     return [{"name": f"{check['name']} (red)", "run": red["run"], "shell": red["shell"]}] if red else []
 
 
-def _preflight(main_checkout: Path, config: dict,
-               worktree: Path | None = None) -> tuple[list[str], dict | None]:
+def _preflight(main_checkout: Path, config: dict, worktree: Path | None = None,
+               jobs_dir=None) -> tuple[list[str], dict | None]:
     """(config problems found before running anything, loaded checks.json or None).
 
     Order: main checkout branch (a wrong branch explains every other problem), checks.json
@@ -1479,14 +1555,16 @@ def _preflight(main_checkout: Path, config: dict,
     branch = config.get("integration_branch") or "develop"
     # S6: with origin/<branch> the configuration is read from it, whatever the main checkout has
     # checked out; the branch only matters (a config problem) when there is no such ref to read.
-    wrong = None if config_ref(main_checkout, branch) else main_branch_problem(main_checkout,
-                                                                              branch)
+    in_use = config_ref(main_checkout, branch, jobs_dir) is not None
+    wrong = None if in_use else main_branch_problem(main_checkout, branch)
     if wrong:
         problems.append(wrong)
     try:
-        spec = load_checks(main_checkout, branch)
+        spec = load_checks(main_checkout, branch, jobs_dir)
     except GateError as exc:
         problems.append(str(exc))
+        if in_use and (hint := main_branch_problem(main_checkout, branch)):
+            problems.append(hint)  # B2: the ref lacks the file; the checkout is also off-branch
         return problems, None
     if not spec["checks"]:
         problems.append(f"atta/checks.json no tiene checks. {PLACEHOLDER_HINT}")
@@ -1510,17 +1588,17 @@ def _preflight(main_checkout: Path, config: dict,
     return problems, spec
 
 
-def config_problems(main_checkout: Path, config: dict) -> list[str]:
+def config_problems(main_checkout: Path, config: dict, jobs_dir=None) -> list[str]:
     """What would make the gate FAIL with kind `config` right now (cheap, read-only, no diff):
     the preflight plus ast-grep rules without the binary. Empty when the config is ready.
 
     Without a worktree a check's script is looked up in the main checkout only; the gate never
     reports a missing script this would not (it needs it missing from the main checkout too)."""
     main_checkout = Path(main_checkout)
-    problems, _spec = _preflight(main_checkout, config)
+    problems, _spec = _preflight(main_checkout, config, jobs_dir=jobs_dir)
     try:
-        with config_view(main_checkout, config.get("integration_branch") or "develop") as (view,
-                                                                                            _ref):
+        with config_view(main_checkout, config.get("integration_branch") or "develop",
+                         jobs_dir) as (view, _ref):
             rules = ast_grep_rules(view)
     except GateError as exc:
         return problems + [str(exc)]
@@ -1614,7 +1692,7 @@ def _bugfix_red_failure(main_checkout: Path, worktree: Path, job, round_dir: Pat
         return BUGFIX_NO_TESTS
     base_sha = _job_base_sha(job, round_dir) or base
     if baseline.passes_on_base(main_checkout, spec, base_sha, worktree, files,
-                               jobs_dir=round_dir.parent.parent):
+                               jobs_dir=round_dir.parent.parent, cfg=config):
         return BUGFIX_GREEN_ON_BASE.format(sha7=base_sha[:7])
     return None
 
@@ -1645,9 +1723,10 @@ def _after_colon(text: str) -> str:
 
 
 def _record_failure(job_dir: Path, jid: str, kind: str | None, reason: str | None,
-                    cfg_hash: str | None = None) -> None:
-    """job.json `gate_failure` = {kind: config, reason} of a config FAIL; any other outcome
-    removes it (job.json is only written when it changes)."""
+                    cfg_hash: str | None = None, extra: dict | None = None) -> None:
+    """job.json `gate_failure` = {kind, reason} of a config, base or env FAIL (`config_hash` for
+    config; A3: `check` and `commit` for env, `extra`); any other outcome removes it (job.json
+    is only written when it changes)."""
     from .lock import job_lock
     from .store import JobStore, StoreError
     if not (job_dir / "job.json").is_file():
@@ -1659,6 +1738,8 @@ def _record_failure(job_dir: Path, jid: str, kind: str | None, reason: str | Non
             value = {"kind": kind, "reason": reason} if kind else None
             if value is not None and kind == KIND_CONFIG and cfg_hash:
                 value["config_hash"] = cfg_hash
+            if value is not None and extra:
+                value.update(extra)
             if job.get("gate_failure") == value:
                 return
             if value is None:
@@ -1671,6 +1752,18 @@ def _record_failure(job_dir: Path, jid: str, kind: str | None, reason: str | Non
 
 
 # ---------------------------------------------------------------- the gate
+
+def _prior_env_stop(job_dir: Path, check: str, commit: str) -> bool:
+    """A3: job.json already records an `env` stop on this check at this commit, i.e. a person
+    retried the gate and the check hangs or is missing again."""
+    try:
+        data = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    prior = data.get("gate_failure") if isinstance(data, dict) else None
+    return (isinstance(prior, dict) and prior.get("kind") == KIND_ENV
+            and prior.get("check") == check and prior.get("commit") == commit)
+
 
 def _script_lost(check: dict, run: _CheckRun, worktree: Path) -> bool:
     """True when `run` exited 127 because the check's own relative script is missing from the
@@ -1685,6 +1778,14 @@ def _script_lost(check: dict, run: _CheckRun, worktree: Path) -> bool:
 
 def _shell_quote(path) -> str:
     return f'"{path}"'
+
+
+def _needs_rerun(run: _CheckRun, base_red, base_tests) -> bool:
+    """S2/A1: the failing `run` gets its one rerun unless the base is red on that very check in
+    its final outcome. A check that failed on the base only in an earlier attempt (flaky there:
+    its test ids are in `base_tests` but the check is not in `base_red`) is rerun before it is
+    called the base's."""
+    return not (run.name in (base_red or ()) and _base_failure(run, base_red, base_tests))
 
 
 def _base_failure(run: _CheckRun, base_red, base_tests) -> bool:
@@ -1716,7 +1817,8 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
     commit = _sha(_git(worktree, "rev-parse", "--verify", "HEAD^{commit}"))
     base = resolve_base(worktree, base_ref, commit)
     # T9: configuration first; a config FAIL is for a person and runs nothing else.
-    problems, spec = _preflight(main_checkout, config, worktree)
+    jobs_root = round_dir.parent.parent  # the conductor's jobs folder (A8 pin, S3 slots)
+    problems, spec = _preflight(main_checkout, config, worktree, jobs_root)
     spec = spec or {"checks": [], "timeout_s": DEFAULT_TIMEOUT_S}
     exempt = spine_exempt_paths(worktree, base, commit, _job_spine_commits(job, round_dir))
     violations = protected_violations(worktree, base, globs, commit, exempt=exempt)
@@ -1750,6 +1852,7 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
     start = time.monotonic()
     runs: list[_CheckRun] = []
     failed: _CheckRun | None = None
+    busy = None  # a LockBusy of the heavy slots or the git lock (A5, C7): raised before any report
     sg = None
     base_sha = base_red = base_tests = None
     if build and not blocked:
@@ -1765,30 +1868,37 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
     scope_fail = scope["fail"] if scope is not None else None
     if not blocked and not scope_fail:
         sg = run_ast_grep(main_checkout, worktree, _scan_files(entries), spec["timeout_s"],
-                          config.get("integration_branch") or "develop")
+                          config.get("integration_branch") or "develop", jobs_root)
         if sg["status"] != "fail":
             changed = [paths[-1] for letter, paths in entries if letter[:1] != "D"]
-            slots, jobs_root = heavy_slots(config), round_dir.parent.parent
+            slots = heavy_slots(config)
             with tempfile.TemporaryDirectory(prefix="atta-changed-") as tmp:
                 # S3: the files the job changed, for checks that only run the related tests
                 listing = Path(tmp) / "changed-files.txt"
                 listing.write_text("".join(f"{p}\n" for p in changed), encoding="utf-8",
                                    newline="\n")
-                env = {CHANGED_ENV: "\n".join(changed), CHANGED_LIST_ENV: str(listing)}
-                for check in to_run:
-                    run = run_check_limited(check, worktree, env, slots=slots,
-                                            jobs_root=jobs_root)
-                    if not run.ok and not _base_failure(run, base_red, base_tests):
-                        # S2: one rerun before classifying; a pass is flaky, not a failure
-                        again = run_check_limited(check, worktree, env, slots=slots,
-                                                  jobs_root=jobs_root)
-                        again.first = run
-                        run = again
-                    runs.append(run)
-                    if not run.ok:
-                        failures.append(run)
-                        if not _base_failure(run, base_red, base_tests):
-                            break  # a new failure (or an unknown base): fail-fast as always
+                env = _changed_env(changed, listing)
+                # A6: merge-checks run under the base lock: never wait long for a heavy slot there
+                wait = MERGE_HEAVY_WAIT_S if kind == "merge-checks" else None
+                try:
+                    for check in to_run:
+                        run = run_check_limited(check, worktree, env, slots=slots,
+                                                jobs_root=jobs_root, heavy_wait=wait)
+                        if not run.ok and _needs_rerun(run, base_red, base_tests):
+                            # S2: one rerun before classifying; a pass is flaky, not a failure
+                            again = run_check_limited(check, worktree, env, slots=slots,
+                                                      jobs_root=jobs_root, heavy_wait=wait)
+                            again.first = run
+                            run = again
+                        runs.append(run)
+                        if not run.ok:
+                            failures.append(run)
+                            if not _base_failure(run, base_red, base_tests):
+                                break  # a new failure (or an unknown base): fail-fast as always
+                except LockBusy as exc:
+                    # A5: every heavy slot stayed taken. Not a verdict: clean what the checks
+                    # left and raise below before any report, like a busy git lock.
+                    busy = exc
     new_failures = [r for r in failures if not _base_failure(r, base_red, base_tests)]
     failed = new_failures[0] if new_failures else (failures[0] if failures else None)
     base_failed = [r.name for r in failures if _base_failure(r, base_red, base_tests)]
@@ -1824,13 +1934,12 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
         summary += "."
     passed = not blocked and not scope_fail and not sg_fail and failed is None
     bugfix_msg = None
-    busy = None
     red_base = red_msg = None
     gate_cfg = config.get("gate") if isinstance(config.get("gate"), dict) else {}
     bugfix_rule = (gate_cfg.get("bugfix_red") == "enforce"
                    and config_label(config, "bug") in _job_labels(job, round_dir))
     red_mode = gate_cfg.get("red_base", RED_BASE_DEFAULT)
-    if passed and build and (bugfix_rule or red_mode in ("warn", "enforce")):
+    if passed and build and busy is None and (bugfix_rule or red_mode in ("warn", "enforce")):
         try:
             if bugfix_rule:  # the older rule for bug jobs; it covers what red_base would check
                 bugfix_msg = _bugfix_red_failure(main_checkout, worktree, job, round_dir, config,
@@ -1851,8 +1960,8 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
             passed = False
             summary = f"El Filtro no pasó: {_after_colon(red_msg)}"
     artifacts, left_over, modified = [], [], []
-    if runs or bugfix_msg is not None or red_base is not None or (build and not blocked
-                                                                  and passed):
+    if runs or busy is not None or bugfix_msg is not None or red_base is not None or (
+            build and not blocked and passed):
         after = dirty_entries(worktree)
         new_files = [p for p in _untracked_files(worktree) if p not in untracked_before]
         artifacts = _collapse(new_files, _tracked_dirs(worktree), dirs_before)
@@ -1879,7 +1988,13 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
                 and failed.name == new_failures[0].name
                 and not _script_lost(next(c for c in checks if c["name"] == failed.name),
                                      failed, worktree)):
-            failure_kind = KIND_ENV
+            if _prior_env_stop(round_dir.parent, failed.name, commit):
+                # A3: the same env stop again after a person's retry: the job's own hang or
+                # missing command. It spends a round and the Cortadora gets the report.
+                summary += (" Ya había fallado igual en este commit y se reintentó el Filtro: "
+                            "no es el entorno; arregla el check o el cuelgue.")
+            else:
+                failure_kind = KIND_ENV
         if failed is not None and not new_failures:
             failure_kind = KIND_BASE
             names = ", ".join(f"`{n}`" for n in base_failed)
@@ -2035,8 +2150,11 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
             if failure_kind == KIND_ENV:
                 reason += " Parece el entorno, no el código: no gasta ronda."
         _record_failure(round_dir.parent, job_id, failure_kind if reason else None, reason,
-                        config_hash(main_checkout, config.get("integration_branch") or "develop")
-                        if failure_kind == KIND_CONFIG else None)
+                        config_hash(main_checkout, config.get("integration_branch") or "develop",
+                                    jobs_root)
+                        if failure_kind == KIND_CONFIG else None,
+                        {"check": failed.name, "commit": commit}
+                        if failure_kind == KIND_ENV else None)
 
     return GateResult(passed, commit, failed_name, duration, summary,
                       round_dir / f"{kind}.md", log_path,

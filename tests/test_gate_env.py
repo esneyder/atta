@@ -149,6 +149,53 @@ class EnvKindTests(RerunBase, unittest.TestCase):
         self.assertNotIn("gate_failure", jobs.load("12-job"))
 
 
+class RepeatedEnvTests(RerunBase, unittest.TestCase):
+    """A3: an env stop that a person retried and that repeats on the same check and commit is the
+    job's own hang or missing command: `code`, a round, feedback for the Cortadora."""
+
+    def setUp(self):
+        super().setUp()
+        self.store = store.JobStore(self.jobs_dir)
+        job = store.new_job(12, "Job", None, self.cfg, support.T0)
+        job["id"], job["base_sha"] = "12-job", self.base
+        self.round.parent.mkdir(parents=True, exist_ok=True)
+        self.store.save(job)
+
+    def failure(self):
+        return self.store.load("12-job").get("gate_failure")
+
+    def test_first_time_env_is_still_env_and_records_check_and_commit(self):
+        self.planned(127, 127)
+        result = self.gate_job()
+        self.assertEqual((result.kind, self.runs()), ("env", 2))
+        failure = self.failure()
+        self.assertEqual((failure["kind"], failure["check"], failure["commit"]),
+                         ("env", "tests", result.commit))
+
+    def test_second_env_on_the_same_check_and_commit_is_code(self):
+        self.planned(127, 127, 127, 127)
+        self.assertEqual(self.gate_job().kind, "env")
+        result = self.gate_job()  # the person retried: `atta advance gate` + `atta gate`
+        self.assertEqual((result.passed, result.kind, result.failed_check), (False, "code", "tests"))
+        self.assertEqual(self.report().splitlines()[2], "KIND: code")
+        self.assertIn("`tests`", result.summary)
+        self.assertIn("reintent", result.summary)
+        self.assertIsNone(self.failure())  # a code failure leaves no env stop behind
+
+    def test_the_same_check_on_a_new_commit_is_env_again(self):
+        self.planned(127, 127, 127, 127)
+        self.assertEqual(self.gate_job().kind, "env")
+        write(self.wt / "src" / "otro.py", "y = 1\n")
+        self.commit_wt("otro")
+        self.assertEqual(self.gate_job().kind, "env")
+
+    def test_another_check_on_the_same_commit_is_env(self):
+        self.planned(127, 127, name="uno")
+        self.assertEqual(self.gate_job().kind, "env")
+        self.planned(127, 127, name="dos")
+        self.assertEqual(self.gate_job().kind, "env")
+
+
 class EnvMachineTests(unittest.TestCase):
     def test_a_person_may_retry_the_gate_after_an_env_stop_but_next_does_not(self):
         job = {"gate_failure": {"kind": "env", "reason": "x"}}

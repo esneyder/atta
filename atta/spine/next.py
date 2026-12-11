@@ -1086,9 +1086,9 @@ def _gate_config_retry(c: _Ctx) -> dict | None:
         return None
     if _last_transition(c.dir) != ("gate", "needs-human"):
         return None
-    problems = gate.config_problems(c.root, c.cfg)
+    problems = gate.config_problems(c.root, c.cfg, c.dir.parent)
     old = (c.job.get("gate_failure") or {}).get("config_hash")
-    changed = bool(old) and old != gate.config_hash(c.root, c.cfg.get("integration_branch") or "develop")  # S3: checks.json/rules changed
+    changed = bool(old) and old != gate.config_hash(c.root, c.cfg.get("integration_branch") or "develop", c.dir.parent)  # S3: checks.json/rules changed
     if problems and not changed:
         return {"action": "wait", "reason": (
             "El Filtro está detenido por configuración y no gasta ronda; cuando lo corrijas, "
@@ -1448,16 +1448,13 @@ def _needs_human(c: _Ctx) -> dict:
 
 
 def _pr_merged(c: _Ctx) -> bool:
-    """S5: True when the job's PR is MERGED on GitHub (one `gh pr view`; none without a PR). An
-    unreadable PR counts as not merged: the job keeps waiting."""
-    number = c.job.get("pr")
-    if not number:
+    """S5/B1: True when the job's PR was merged by a person: the same check `atta merge` makes
+    (`flow.merged_pr_state`: refs, PR identity, MERGED, readable head), so `next` never asks for a
+    merge that would be refused. One `gh pr view`; none without a PR."""
+    if not c.job.get("pr"):
         return False
-    from . import github  # lazy: only needs-human jobs with a PR reach GitHub
-    try:
-        return str(github.merge_state(number).get("state") or "").upper() == "MERGED"
-    except github.GhError:
-        return False
+    from . import flow  # lazy: flow imports this module
+    return flow.merged_pr_state(c.job, c.cfg) is not None
 
 
 def _merging(c: _Ctx) -> dict:

@@ -172,6 +172,7 @@ def _refresh(root, cfg, jobs_dir=None) -> dict:
         return _result(False, "fetch", (
             f"No pude traer origin ({why}); no sé si el checkout principal ({branch}) está al "
             f"día. Revisa la red y corre atta queue, o corre a mano: {_fix_hint(branch)}"))
+    baseline.pin_config_ref(root, cfg, jobs_dir)  # A8: the sha the Filtro reads its config from
     target = baseline.resolve_sha(root, cfg)
     head = _head(root)
     if not target or not head:
