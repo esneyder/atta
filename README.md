@@ -319,4 +319,14 @@ python -m tests.run_parallel        # toda la suite en paralelo (los tests de na
 | [`docs/PLAN.md`](docs/PLAN.md) | Fases, backlog y estado |
 | [`brand/README.md`](brand/README.md) | Identidad de marca |
 
+## Referencias
+
+- [*Unhobbling agent harnesses*](https://claude.dev/blog/unhobbling-agent-harnesses/) (Anthropic):
+  qué estructura del harness sobra con modelos más capaces. Atta ya aplica parte: cada prompt dice el
+  límite de tiempo de su etapa, cualquier agente puede reportar un entorno roto en `env-*.md` sin
+  tocar su veredicto, y las plantillas no piden rituales de autorrevisión. Lo estructural (menos
+  revisores por ronda, roles fijos) queda para medirlo en el benchmark: [`docs/PLAN.md`](docs/PLAN.md) §6.7.
+- [*Learn Harness Engineering*](https://walkinglabs.github.io/learn-harness-engineering/en/): de ahí
+  salen las ideas H1-H8 del plan (§6.6).
+
 Licencia: [MIT](LICENSE).

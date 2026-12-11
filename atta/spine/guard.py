@@ -26,7 +26,8 @@ File writes (Write, Edit, MultiEdit, NotebookEdit)
   - exactly one of the job artifacts inside `<root>/atta/jobs/<id>/` of an active job:
     `intake.md`, `spec.md`, `spec-review.md`, `decision.md`, `feedback-<x>.md`,
     `round-<N>/build.md`, `round-<N>/review-<x>.md`, `round-<N>/refute.md`,
-    `round-<N>/refute-retry.md`;
+    `round-<N>/refute-retry.md`, `env-<x>.md` (an agent's report of a broken environment,
+    next._Ctx.report_note);
   - C5: an agent the conductor launched for one job carries `ATTA_JOB_ID=<id>` in its
     environment (inherited by this hook); it may write only that job's worktree and artifacts.
     An invalid value denies every job write; without the variable (interactive `/atta run`)
@@ -270,6 +271,7 @@ DEFAULT_DENY_COMMANDS = (
 _ARTIFACT = re.compile(
     r"(?:intake|spec|spec-review|decision)\.md"
     r"|feedback-[0-9a-z][0-9a-z-]*\.md"
+    r"|env-[0-9a-z][0-9a-z-]*\.md"
     r"|round-[1-9][0-9]{0,3}/(?:build|refute(?:-retry)?|review-[0-9a-z][0-9a-z-]*)\.md"
 )
 _ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")

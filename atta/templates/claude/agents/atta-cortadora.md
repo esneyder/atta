@@ -62,9 +62,7 @@ or `atta/memory/` folders.
 3. Write the minimum code to pass. Run the focused tests, then the project's test command if it
    is quick.
 4. Commit in small steps with clear messages (`git add <paths>` then `git commit -m "..."`).
-5. Self-review: read your full diff (`git diff <base>...HEAD`) top-down, then bottom-up. Look for
-   unhandled errors, missing sad-path tests, unpinned guard bounds, leftover debug code.
-6. Leave the worktree clean: everything committed, `git status --porcelain` empty. The Filtro
+5. Leave the worktree clean: everything committed, `git status --porcelain` empty. The Filtro
    fails on uncommitted changes.
 
 ## The artifact

@@ -358,6 +358,25 @@ Queda **documentado para revisar**.
 Prioridad sugerida: ~~H3~~ (hecho) + P1 (pendiente, hasta tener datos) → H1 → H2 y H4 → H5 en F6 → H6, H7, H8. Para F5, leer la sección *Harness
 Design Breakdowns* del curso sobre Pi antes de escribir `PiRunner`.
 
+### 6.7 *Unhobbling agent harnesses* (backlog UH1-UH5, a medir en F6)
+
+Sale de [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/)
+(Anthropic): con modelos más capaces, parte de la estructura de un harness solo suma costo. **Ya
+aplicado** (`odd/tasks/harness-unhobbling.md`): cada prompt lleva el límite de tiempo de su etapa
+(el agente no podía repartir su trabajo contra un límite invisible), los agentes que escriben archivos
+pueden dejar un reporte de entorno `env-*.md` aparte de su veredicto, y se quitaron la autorrevisión
+de la Cortadora y el orden de lectura «top-down, then bottom-up» de los checklists. Lo que sigue
+cambia la forma de la colonia y **no se toca sin datos**: cada punto se mide en el benchmark (costo ×
+tasa de merge × rondas), uno a la vez, como H5.
+
+| # | Antipatrón del artículo | En Atta hoy | Experimento |
+|---|---|---|---|
+| UH1 | Revisión de etapas intermedias | Todos los revisores corren en cada ronda; la Vigía revisa el spec antes del build | Rondas intermedias solo con el Filtro y la verificación de los hallazgos anteriores; revisión completa en la ronda final. Riesgo medio sin Vigía |
+| UH2 | Delegación obligatoria a especialistas | Riesgo alto lanza siempre 4 revisores, el Refutador y la Reina | Un revisor de código que puede pedir al Soldado o al Rastreador cuando lo justifica, en vez de los 4 fijos |
+| UH3 | Roles fijos que parten el contexto | Exploradora, Guía y Cortadora vuelven a leer el mismo código | Un solo agente para intake y spec; medir si la calidad del spec se mantiene |
+| UH4 | Esfuerzo por refuerzos o por modelo | La única palanca es subir de tier (Opus desde la ronda 2) | Probar el parámetro de esfuerzo del runtime antes de subir de modelo |
+| UH5 | Reglas sin su porqué | 87 líneas con «never» en las plantillas; muchas son límites reales del guard | Pasar `prompt-audit` sobre `atta/templates/claude/agents/` y dejar en cada regla cuándo aplica y por qué |
+
 ### 6.7 Jobs abandonados y conductor autónomo (backlog A1-A3, A1 y A3 hechas)
 
 Sale de la corrida de F4.x y H3 en el sandbox (dic-2026): los jobs #41 y #43 quedaron en `build` más de
