@@ -85,7 +85,7 @@ class RastreadorRuleTests(TempDirMixin, unittest.TestCase):
                               out)
 
     def test_rastreador_checklist_has_at_most_twelve_items(self):
-        out = self.check("\n\n## Verdict rules", "\n13. One more item.\n\n## Verdict rules")
+        out = self.check("\n\n## Verdict rules", "\n12. One more item.\n13. And another.\n\n## Verdict rules")
         self.assertIn("agents/atta-rastreador.md: «## Core checklist» debe tener entre 1 y "
                       "12 puntos; tiene 13.", out)
 
@@ -288,7 +288,7 @@ class StructuredContractTests(TempDirMixin, unittest.TestCase):
 
     def test_reviewer_checklist_has_at_most_twelve_items(self):
         out = self.check("atta-jardinera-code", "\n\n## Verdict rules",
-                         "\n13. One more item.\n\n## Verdict rules")
+                         "\n12. One more item.\n13. And another.\n\n## Verdict rules")
         self.assertIn("agents/atta-jardinera-code.md: «## Core checklist» debe tener entre 1 y "
                       "12 puntos; tiene 13.", out)
 

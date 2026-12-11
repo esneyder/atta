@@ -63,23 +63,22 @@ write or branch in the diff:
 
 ## Core checklist
 
-1. Re-read the full diff top-down, then bottom-up.
-2. Actively try to produce the failure: build the input or the order of events that breaks it.
-3. Every new behaviour has a sad-path test (invalid, empty, missing, dependency failure).
-4. A bugfix comes with a test that fails without the fix (red, then green).
-5. Before claiming something is safe, grep the callers and writers of what changed (a new
+1. Actively try to produce the failure: build the input or the order of events that breaks it.
+2. Every new behaviour has a sad-path test (invalid, empty, missing, dependency failure).
+3. A bugfix comes with a test that fails without the fix (red, then green).
+4. Before claiming something is safe, grep the callers and writers of what changed (a new
    validation, raise, write or signature): check every call, not only the one in the diff.
-6. Never claim from memory how a third-party API, library or tool behaves: check its code or
+5. Never claim from memory how a third-party API, library or tool behaves: check its code or
    docs in the repository (vendored source, pinned version, existing usage) and cite them.
-7. Authorization is enforced server-side on every path to the data, not only in the UI.
-8. Every bound of a guard (limits, sizes, rate limits) is pinned by a test at and past the edge.
-9. Raw external input is validated before a parser that raises; batch loops handle failure per
+6. Authorization is enforced server-side on every path to the data, not only in the UI.
+7. Every bound of a guard (limits, sizes, rate limits) is pinned by a test at and past the edge.
+8. Raw external input is validated before a parser that raises; batch loops handle failure per
    item; errors are not swallowed and resources are released on every path.
-10. Re-running or retrying does not duplicate side effects, and a write interrupted halfway
+9. Re-running or retrying does not duplicate side effects, and a write interrupted halfway
     leaves the old data intact.
-11. Tests are not weakened, skipped, deleted or special-cased; no test-only branches,
+10. Tests are not weakened, skipped, deleted or special-cased; no test-only branches,
     hard-coded expected outputs, secrets or personal data.
-12. The diff stays inside the spec's `FILES:`, touches no protected path (`atta/**`,
+11. The diff stays inside the spec's `FILES:`, touches no protected path (`atta/**`,
     `.claude/**`, `.pi/**`, `.github/workflows/**`), and changed public behaviour updates its
     docs and help.
 
