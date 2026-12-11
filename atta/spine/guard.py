@@ -2067,12 +2067,98 @@ def _check_git(args: list[str], ctx: _Ctx) -> None:
             if a == "--delete" or (a.startswith("-") and not a.startswith("--")
                                    and set(a[1:]) & {"d", "D"}):
                 raise Deny("Los agentes de Atta no borran ramas (git branch -d/-D).")
+        _check_branch_remote_edit(rest)
+    elif subcmd in ("fetch", "pull"):
+        _check_fetch(subcmd, rest, ctx)
+    elif subcmd == "symbolic-ref":
+        _check_symbolic_ref(rest, ctx)
+    elif subcmd == "remote":
+        _check_remote(rest)
     elif subcmd in ("send-pack", "http-push"):
         raise Deny(f"git {subcmd} no está permitido; usa git push origin atta/<id>.")
     elif subcmd == "config":
         _check_git_config(rest)
     elif subcmd == "update-ref":
         _check_update_ref(rest, ctx)
+
+
+_FETCH_VALUED = {"--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs",
+                 "--upload-pack", "--filter", "--negotiation-tip", "-o", "--server-option",
+                 "--recurse-submodules-default", "--submodule-prefix", "--origin", "-s",
+                 "--strategy", "-X", "--strategy-option", "--cleanup"}
+
+
+def _moves_protected_ref(dst: str, ctx: _Ctx) -> bool:
+    """True when a refspec destination is under refs/remotes/ (any remote: the Filtro's pin and
+    the shared `origin/<integration>` live there) or is the integration/forbidden branch."""
+    norm = dst.strip().lstrip("+").casefold()
+    if norm.startswith("refs/"):
+        norm = norm[len("refs/"):]
+    if norm.startswith(("remotes/", "remotes*")) or norm == "remotes":
+        return True
+    if "*" in norm and norm.startswith(("heads/", "heads*")):
+        return True  # a pattern over every branch includes the integration branch
+    integration = config._canonical_branch(ctx.cfg["integration_branch"])
+    return config.is_forbidden_branch(dst, ctx.cfg) or integration in config.branch_aliases(dst)
+
+
+def _check_fetch(subcmd: str, rest: list[str], ctx: _Ctx) -> None:
+    """A8: `git fetch`/`git pull` may not write refs/remotes/** or the integration branch through
+    an explicit refspec destination (`git fetch . +HEAD:refs/remotes/origin/develop`). Plain
+    `git fetch origin [<branch>]` (no destination) stays allowed."""
+    positional: list[str] = []
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--":
+            positional += rest[i + 1:]
+            break
+        name = a.partition("=")[0]
+        if name == "--refmap":
+            raise Deny(f"git {subcmd} --refmap no está permitido: puede escribir refs/remotes/**, "
+                       "que el Filtro usa para leer su configuración.")
+        if a.startswith("-") and len(a) > 1:
+            i += 2 if (name in _FETCH_VALUED and "=" not in a) else 1
+            continue
+        positional.append(a)
+        i += 1
+    for spec in positional[1:]:  # [0] is the repository
+        if ":" not in spec:
+            continue
+        dst = spec.split(":", 1)[1]
+        if dst and _moves_protected_ref(dst, ctx):
+            raise Deny(f"git {subcmd} … {spec} no está permitido: su destino «{dst}» es un ref "
+                       "remoto (refs/remotes/**) o la rama de integración, que Atta usa para "
+                       "decidir qué checks corren. Usa git fetch origin.")
+
+
+def _check_branch_remote_edit(rest: list[str]) -> None:
+    short = {c for a in rest if a.startswith("-") and not a.startswith("--") for c in a[1:]}
+    longs = {a.partition("=")[0] for a in rest if a.startswith("--")}
+    remote = "r" in short or "--remotes" in longs
+    edits = bool(short & {"f", "m", "M", "c", "C"}) or bool(
+        longs & {"--force", "--move", "--copy"})
+    if remote and edits:
+        raise Deny("git branch con -r y -f/-m/-c no está permitido: reescribiría refs remotos "
+                   "(refs/remotes/**) que el Filtro usa para leer su configuración.")
+
+
+def _check_symbolic_ref(rest: list[str], ctx: _Ctx) -> None:
+    positional = [a for a in rest if not a.startswith("-")]
+    deleting = any(a in ("-d", "--delete") for a in rest)
+    if not positional or not (deleting or len(positional) >= 2):
+        return  # reading a symbolic ref is fine
+    ref = positional[0]
+    if _moves_protected_ref(ref, ctx) and ref.casefold() != "head":
+        raise Deny(f"git symbolic-ref sobre {ref} no está permitido: es un ref remoto "
+                   "(refs/remotes/**) o la rama de integración.")
+
+
+def _check_remote(rest: list[str]) -> None:
+    sub = next((a for a in rest if not a.startswith("-")), "").lower()
+    if sub in ("set-url", "add", "rename", "remove", "rm"):
+        raise Deny(f"git remote {sub} no está permitido: cambiaría de dónde lee Atta la rama de "
+                   "integración y su configuración.")
 
 
 def _check_update_ref(rest: list[str], ctx: _Ctx) -> None:

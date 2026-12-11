@@ -158,21 +158,26 @@ def refresh_main(root, cfg, jobs_dir=None) -> dict:
 
 def _refresh(root, cfg, jobs_dir=None) -> dict:
     """Fetch and fast-forward the main checkout; the result dict (`ok`, `kind`, `message`, and
-    `from`/`to` when it moved). Network only through `baseline.fetch_origin`."""
+    `from`/`to` when it moved). Network only through `baseline.fetch_origin` (and the pin's
+    `git ls-remote`). Off the integration branch it still fetches and re-pins, then reports
+    `branch`."""
     branch = cfg["integration_branch"]
     remote = f"origin/{branch}"
     got = _git(root, "remote", "get-url", "origin")
     if got is None or got.returncode != 0:
         return _result(True, "skip")  # no git repo or no origin: nothing to keep fresh
     problem = gate.main_branch_problem(Path(root), branch)
+    # B3: fetch never touches the working tree, so it runs (and re-pins the config sha the Filtro
+    # reads) even when the checkout is off the integration branch; the merge below does not.
+    why = baseline.fetch_origin(root, jobs_dir=jobs_dir)
+    if not why:
+        baseline.pin_config_ref(root, cfg, jobs_dir)  # A8: the sha the Filtro reads its config from
     if problem:
         return _result(False, "branch", problem)
-    why = baseline.fetch_origin(root, jobs_dir=jobs_dir)
     if why:
         return _result(False, "fetch", (
             f"No pude traer origin ({why}); no sé si el checkout principal ({branch}) está al "
             f"día. Revisa la red y corre atta queue, o corre a mano: {_fix_hint(branch)}"))
-    baseline.pin_config_ref(root, cfg, jobs_dir)  # A8: the sha the Filtro reads its config from
     target = baseline.resolve_sha(root, cfg)
     head = _head(root)
     if not target or not head:

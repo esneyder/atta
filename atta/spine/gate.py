@@ -376,17 +376,62 @@ def _pin_file(jobs_dir, branch: str) -> Path:
                                        + ".sha")
 
 
+PIN_TIMEOUT_S = 60  # ls-remote / fetch that fix the pin (the network may be slow)
+_PIN_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def _remote_branch_sha(main_checkout: Path, branch: str) -> tuple[str | None, str]:
+    """(sha, why): the commit `git ls-remote origin refs/heads/<branch>` reports; sha is None and
+    `why` says so when origin is unreachable, has no such branch or answers nonsense."""
+    env = dict(_git_env(), GIT_TERMINAL_PROMPT="0", LC_ALL="C", LANG="C")
+    ref = f"refs/heads/{branch}"
+    try:
+        proc = subprocess.run(["git", "--no-replace-objects", "-C", str(main_checkout),
+                               "ls-remote", "origin", ref], capture_output=True,
+                              stdin=subprocess.DEVNULL, env=env, timeout=PIN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return None, f"git ls-remote tardó más de {PIN_TIMEOUT_S} s"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, str(exc)
+    if proc.returncode != 0:
+        lines = [ln.strip() for ln in proc.stderr.decode("utf-8", "replace").splitlines()
+                 if ln.strip()]
+        return None, lines[-1] if lines else "git ls-remote falló"
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        sha, _, name = line.partition("\t")
+        if name.strip() == ref and _PIN_RE.fullmatch(sha.strip()):
+            return sha.strip(), ""
+    return None, f"origin no tiene la rama {branch}"
+
+
+def _has_commit(main_checkout: Path, sha: str) -> bool:
+    proc = _git_quick(Path(main_checkout), "cat-file", "-e", f"{sha}^{{commit}}")
+    return proc is not None and proc.returncode == 0
+
+
 def record_config_pin(jobs_dir, main_checkout: Path, branch: str) -> str | None:
-    """A8: remember the commit `origin/<branch>` has right now (the conductor calls this after its
-    own fetch). The gate reads the configuration from this sha, never from the ref by name: the
-    local ref is shared with every job worktree, so `git update-ref refs/remotes/origin/<branch>`
-    from one of them would otherwise choose the checks that judge that job. None when there is
-    no such ref (nothing is written)."""
-    proc = _git_quick(Path(main_checkout), "rev-parse", "--verify", "-q",
-                      f"refs/remotes/origin/{branch}^{{commit}}")
-    if proc is None or proc.returncode != 0:
+    """A8: remember the commit `origin` has for `<branch>` right now. The gate reads the
+    configuration from this sha, never from the ref by name: the local ref is shared with every
+    job worktree, so a `git update-ref` or `git fetch . x:refs/remotes/origin/<branch>` from one
+    of them would otherwise choose the checks that judge that job. The sha comes from
+    `git ls-remote origin` (not from the shared ref); when its object is not here yet it is
+    fetched first, and the pin is only written once the object is present. None (nothing
+    written, an older pin stays) when origin cannot be asked, the branch is missing or the
+    object cannot be had."""
+    main_checkout = Path(main_checkout)
+    sha, _why = _remote_branch_sha(main_checkout, branch)
+    if sha is None:
         return None
-    sha = _sha(proc.stdout)
+    if not _has_commit(main_checkout, sha):
+        env = dict(_git_env(), GIT_TERMINAL_PROMPT="0", LC_ALL="C", LANG="C")
+        try:
+            subprocess.run(["git", "--no-replace-objects", "-C", str(main_checkout), "fetch",
+                            "-q", "origin", f"refs/heads/{branch}"], capture_output=True,
+                           stdin=subprocess.DEVNULL, env=env, timeout=PIN_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if not _has_commit(main_checkout, sha):
+            return None
     path = _pin_file(jobs_dir, branch)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -399,36 +444,65 @@ def record_config_pin(jobs_dir, main_checkout: Path, branch: str) -> str | None:
 
 
 def _read_pin(jobs_dir, branch: str) -> str | None:
+    """The recorded pin: None when there is none (or no `jobs_dir`). A pin file that exists but is
+    not a full lowercase hex sha is a GateError: it is never skipped for the shared ref."""
     if jobs_dir is None:
         return None
+    path = _pin_file(jobs_dir, branch)
     try:
-        value = _pin_file(jobs_dir, branch).read_text(encoding="utf-8").strip()
-    except OSError:
+        value = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
         return None
-    return value if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) else None
+    except (OSError, UnicodeError) as exc:
+        raise GateError(f"No pude leer el pin de la configuración ({path}): "
+                        f"{getattr(exc, 'strerror', None) or exc}. {PIN_REMEDY}") from exc
+    if not _PIN_RE.fullmatch(value):
+        raise GateError(f"El pin de la configuración de origin/{branch} ({path.name}) no es un "
+                        f"sha válido; el Filtro no lo reemplaza por el ref local. {PIN_REMEDY}")
+    return value
+
+
+PIN_REMEDY = ("Corre `atta baseline --refresh` (o espera la vuelta del conductor) para volver a "
+              "fijarlo.")
 
 
 def config_ref(main_checkout: Path, branch: str | None, jobs_dir=None) -> str | None:
     """S6: what to read the configuration from when the main checkout is NOT on `<branch>`: the
-    sha the conductor pinned for `origin/<branch>` (A8; `jobs_dir` given and the pin recorded),
-    else `refs/remotes/origin/<branch>` when it exists. None (callers read the working tree as
-    before) when on the branch, without remote, or outside a git repo."""
+    sha pinned for `origin/<branch>` (A8). Without a recorded pin it is fixed on the spot from
+    `git ls-remote origin` (the shared local ref is never trusted); a pin that exists but is not
+    valid, whose object is missing, or an origin that cannot be asked, is a GateError (config
+    stop), never a fallback to the shared ref. None (callers read the working tree as before)
+    when on the branch, without an `origin` remote, or outside a git repo. Without `jobs_dir`
+    (no place for a pin) the local ref `refs/remotes/origin/<branch>` is used when it exists."""
     if not branch:
         return None
-    pin = _read_pin(jobs_dir, branch)
-    ref = pin or f"refs/remotes/origin/{branch}"
-    if pin is None:
-        proc = _git_quick(Path(main_checkout), "rev-parse", "--verify", "-q",
-                          f"{ref}^{{commit}}")
-        if proc is None or proc.returncode != 0:
-            return None
+    main_checkout = Path(main_checkout)
     # On the integration branch itself the working tree IS the configuration a person edits and
     # retries (config_hash, `atta next`); only another branch (or a detached HEAD) reads the ref.
-    here = _git_quick(Path(main_checkout), "symbolic-ref", "--short", "-q", "HEAD")
+    here = _git_quick(main_checkout, "symbolic-ref", "--short", "-q", "HEAD")
     if here is not None and here.returncode == 0 and here.stdout.decode(
             "utf-8", "replace").strip() == branch:
         return None
-    return ref
+    if jobs_dir is None:
+        ref = f"refs/remotes/origin/{branch}"
+        proc = _git_quick(main_checkout, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}")
+        return ref if proc is not None and proc.returncode == 0 else None
+    pin = _read_pin(jobs_dir, branch)
+    if pin is not None:
+        if not _has_commit(main_checkout, pin):
+            raise GateError(f"El pin de la configuración de origin/{branch} apunta a un commit "
+                            f"que este repositorio no tiene ({pin[:12]}). {PIN_REMEDY}")
+        return pin
+    remote = _git_quick(main_checkout, "remote", "get-url", "origin")
+    if remote is None or remote.returncode != 0:
+        return None  # no git repo or no origin: nothing to read a configuration from
+    pin = record_config_pin(jobs_dir, main_checkout, branch)
+    if pin is None:
+        _sha_, why = _remote_branch_sha(main_checkout, branch)
+        raise GateError(f"No hay pin de la configuración de origin/{branch} y no pude fijarlo "
+                        f"({why or 'no pude traer el commit'}); el Filtro no lee el ref local "
+                        f"compartido. {PIN_REMEDY}")
+    return pin
 
 
 def _ref_failure(label: str, relpath: str, proc) -> GateError:
@@ -436,7 +510,7 @@ def _ref_failure(label: str, relpath: str, proc) -> GateError:
            (proc.stderr.decode("utf-8", "replace").strip().splitlines() or ["git falló"])[-1])
     return GateError(f"No pude leer {relpath} de {label} ({why}); el Filtro no usa el checkout "
                      "principal cuando lee de ese ref. Revisa el repositorio y corre "
-                     "`git fetch origin`.")
+                     "`atta baseline --refresh` (o espera la vuelta del conductor).")
 
 
 def _ref_file(main_checkout: Path, ref: str, relpath: str, label: str) -> bytes | None:
@@ -538,7 +612,8 @@ def load_checks(main_checkout: Path, branch: str | None = None, jobs_dir=None) -
         if ref is not None and not (view / CHECKS_RELPATH).is_file():
             raise GateError(f"atta/checks.json no existe en origin/{branch}; el Filtro lee la "
                             "configuración de ese ref y no del checkout principal. Súbelo a "
-                            f"{branch} y corre `git fetch origin`.")
+                            f"{branch} y corre `atta baseline --refresh` (o espera la vuelta "
+                            "del conductor) para que el Filtro lo vea.")
         return _load_checks(view)
 
 
@@ -1555,7 +1630,13 @@ def _preflight(main_checkout: Path, config: dict, worktree: Path | None = None,
     branch = config.get("integration_branch") or "develop"
     # S6: with origin/<branch> the configuration is read from it, whatever the main checkout has
     # checked out; the branch only matters (a config problem) when there is no such ref to read.
-    in_use = config_ref(main_checkout, branch, jobs_dir) is not None
+    try:
+        in_use = config_ref(main_checkout, branch, jobs_dir) is not None
+    except GateError as exc:  # A8: an invalid or missing pin is a config stop, never the shared ref
+        problems.append(str(exc))
+        if hint := main_branch_problem(main_checkout, branch):
+            problems.append(hint)
+        return problems, None
     wrong = None if in_use else main_branch_problem(main_checkout, branch)
     if wrong:
         problems.append(wrong)
@@ -1601,7 +1682,7 @@ def config_problems(main_checkout: Path, config: dict, jobs_dir=None) -> list[st
                          jobs_dir) as (view, _ref):
             rules = ast_grep_rules(view)
     except GateError as exc:
-        return problems + [str(exc)]
+        return problems if str(exc) in problems else problems + [str(exc)]
     if rules["has_rules"] and ast_grep_binary() is None:
         problems.append(f"{_sentence(AST_GREP_MISSING)} {AST_GREP_HINT}")
     return problems

@@ -142,7 +142,8 @@ def fetch_origin(root, jobs_dir=None) -> str | None:
     """Best-effort `git fetch origin` (FETCH_TIMEOUT_S); None on success, else why it failed.
     Fetches: `atta baseline --refresh`, `atta queue` and the conductor pass (through
     `fresh.refresh_main`); `atta start` and `atta next` use the local ref. A8: the callers that fetch then pin `origin/<branch>` with
-    `pin_config_ref` (the commit the Filtro reads its configuration from)."""
+    `pin_config_ref` (the commit the Filtro reads its configuration from, taken from
+    `git ls-remote origin`). A plain `git fetch origin` by hand does NOT refresh that pin."""
     try:
         with _git_locked(root, jobs_dir):
             proc = subprocess.run(["git", "-C", str(root), "fetch", "-q", "origin"],
@@ -165,8 +166,9 @@ def fetch_origin(root, jobs_dir=None) -> str | None:
 
 
 def pin_config_ref(root, cfg: dict, jobs_dir=None) -> str | None:
-    """A8: after a successful `fetch_origin`, remember the sha of `origin/<integration>`; the Filtro
-    reads `checks.json` and the rules from that sha, not from the shared local ref by name."""
+    """A8: after a successful `fetch_origin`, remember the sha `git ls-remote origin` reports for
+    `<integration>` (its object fetched when missing); the Filtro reads `checks.json` and the
+    rules from that sha, not from the shared local ref by name. None when it could not be fixed."""
     return gate.record_config_pin(jobs_dir if jobs_dir is not None else project.jobs_dir(root),
                                   Path(root), cfg["integration_branch"])
 
@@ -776,8 +778,10 @@ def cmd_baseline(args, cfg, jobs) -> int:
     jobs_dir = jobs.root
     if args.refresh:
         problem = fetch_origin(args.root, jobs_dir=jobs_dir)
-        if not problem:
-            pin_config_ref(args.root, cfg, jobs_dir)
+        if not problem and pin_config_ref(args.root, cfg, jobs_dir) is None:
+            print("Aviso: traje origin pero no pude fijar la configuración del Filtro "
+                  f"(git ls-remote origin refs/heads/{cfg['integration_branch']}); si el pin "
+                  "anterior sigue ahí, el Filtro lo usa.", file=sys.stderr)
         if problem:
             print(f"Aviso: no pude hacer fetch de origin ({problem}); uso la referencia "
                   f"origin/{cfg['integration_branch']} que ya tenía.", file=sys.stderr)

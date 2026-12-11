@@ -2186,6 +2186,44 @@ class HeadlessAgentTests(GuardBase):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, agent_type="atta-cortadora"))
 
+    REF_MOVERS = ("git fetch . +HEAD:refs/remotes/origin/develop",
+                  "git fetch origin x:refs/remotes/origin/develop",
+                  "git branch -f -r origin/develop HEAD",
+                  "git symbolic-ref refs/remotes/origin/develop refs/remotes/origin/otra",
+                  "git remote set-url origin /tmp/otro.git")
+
+    def test_headless_atta_agent_cannot_move_the_remote_tracking_ref(self):
+        """A8: the pin and the shared origin/<integration> ref are not the agent's to move."""
+        for command in self.REF_MOVERS:
+            with self.subTest(command=command):
+                got = self.decide(command, agent_type="atta-cortadora")
+                self.assertEqual(got[0], "deny")
+                self.assertTrue(got[1].strip())
+
+    def test_more_ways_to_move_the_remote_tracking_or_integration_ref_are_denied(self):
+        for command in ("git fetch . HEAD:refs/heads/develop",
+                        "git fetch origin +abc123:refs/remotes/origin/develop",
+                        "git fetch origin 'refs/heads/*:refs/remotes/origin/*'",
+                        "git -C . fetch . HEAD:remotes/origin/develop",
+                        "git fetch --depth 1 origin x:refs/remotes/origin/develop",
+                        "git branch --force --remotes origin/develop HEAD",
+                        "git branch -rf origin/develop HEAD",
+                        "git symbolic-ref -d refs/remotes/origin/HEAD",
+                        "git remote add evil /tmp/x.git", "git remote rename origin viejo",
+                        "git remote remove origin", "git remote rm origin",
+                        "git pull . +HEAD:refs/remotes/origin/develop"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command, agent_type="atta-cortadora")[0], "deny")
+
+    def test_a_plain_git_fetch_is_still_allowed(self):  # PRESERVE
+        for command in ("git fetch origin", "git fetch origin develop", "git fetch --prune origin",
+                        "git fetch origin develop:refs/heads/atta/tmp",
+                        "git branch -r", "git branch -f atta/other HEAD",
+                        "git symbolic-ref HEAD", "git symbolic-ref refs/remotes/origin/HEAD",
+                        "git remote -v", "git remote get-url origin", "git remote show origin"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_type="atta-cortadora"))
+
     def test_headless_atta_agent_on_a_powershell_payload(self):
         self.assertEqual(self.decide(self.COMMANDS[0], agent_type="atta-reina", tool="PowerShell"),
                          ("deny", DriverOnlyCommandTests.MESSAGE))

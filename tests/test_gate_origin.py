@@ -10,7 +10,7 @@ import support  # noqa: F401
 from test_gate import (GateFixture, AstGrepFixture, FAIL, OK, check, checks_json, git, py, write,
                        BRANCH_MSG, RULE)
 
-from atta.spine import baseline, gate
+from atta.spine import baseline, fresh, gate
 from atta.spine.events import read_events  # noqa: F401
 
 
@@ -158,6 +158,155 @@ class ChecksFromOriginTests(OriginFixture, GateFixture, unittest.TestCase):
         self.assertEqual(self.run_gate().failed_check, "uno")  # not fetched by the conductor yet
         gate.record_config_pin(jobs_dir, self.main, "develop")
         self.assertTrue(self.run_gate().passed)
+
+    # ---- T12: B3 (the pin follows the conductor pass off-branch) and A8 (source and fail-closed)
+
+    def pin_file(self):
+        return gate._pin_file(self.round.parent.parent, "develop")
+
+    def setup_strict_origin_lax_checkout(self):
+        self.add_origin()
+        self.publish("atta/checks.json", checks_json([check("estricto", FAIL)]))
+        self.off_develop([check("laxo", OK)])
+        return self.round.parent.parent
+
+    def test_a_manual_fetch_or_conductor_pass_off_branch_refreshes_the_pinned_config(self):
+        """B3: fetch does not touch the working tree, so the conductor pass off-branch still
+        fetches and re-pins; the branch problem is reported as before."""
+        self.add_origin()
+        self.publish("atta/checks.json", checks_json([check("viejo", FAIL)]))
+        self.off_develop([check("local", OK)])
+        jobs_dir = self.round.parent.parent
+        self.assertIsNotNone(gate.record_config_pin(jobs_dir, self.main, "develop"))
+        self.assertEqual(self.run_gate().failed_check, "viejo")
+        self.publish("atta/checks.json", checks_json([check("nuevo", OK)]))
+        result = fresh.refresh_main(self.main, self.cfg, jobs_dir=jobs_dir)
+        self.assertEqual((result["ok"], result["kind"]), (False, "branch"))
+        self.assertIn("ci/x", result["message"])
+        self.assertEqual(gate._read_pin(jobs_dir, "develop"),
+                         git(self.main, "rev-parse", "refs/remotes/origin/develop"))
+        self.assertTrue(self.run_gate().passed)
+
+    def test_the_conductor_pass_off_branch_fetches_new_commits_before_pinning(self):
+        self.add_origin()
+        self.off_develop([check("local", OK)])
+        jobs_dir = self.round.parent.parent
+        other = self.tmp / "otro"
+        subprocess.run(["git", "clone", "-q", "-b", "develop", str(self.tmp / "origin.git"), str(other)],
+                       check=True, capture_output=True)
+        write(other / "atta" / "checks.json", checks_json([check("nuevo", OK)]))
+        git(other, "add", "-A")
+        git(other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "n")
+        git(other, "push", "-q", "origin", "develop")
+        pushed = git(other, "rev-parse", "HEAD")
+        fresh.refresh_main(self.main, self.cfg, jobs_dir=jobs_dir)
+        self.assertEqual(gate._read_pin(jobs_dir, "develop"), pushed)
+
+    def test_the_gate_messages_name_a_remedy_that_refreshes_the_pin(self):
+        self.add_origin()
+        self.drop_checks_from_origin()
+        self.off_develop([check("local", OK)])
+        with self.assertRaises(gate.GateError) as caught:
+            gate.load_checks(self.main, "develop", self.round.parent.parent)
+        self.assertIn("atta baseline --refresh", str(caught.exception))
+        self.assertNotIn("git fetch origin", str(caught.exception))
+        real = gate._git_quick
+        with mock.patch.object(gate, "_git_quick",
+                               lambda cwd, *a: None if a and a[0] == "ls-tree" else real(cwd, *a)):
+            with self.assertRaises(gate.GateError) as caught:
+                gate.load_checks(self.main, "develop", self.round.parent.parent)
+        self.assertIn("atta baseline --refresh", str(caught.exception))
+        self.assertNotIn("git fetch origin", str(caught.exception))
+
+    def test_the_pin_comes_from_the_remote_not_from_the_shared_local_ref(self):
+        jobs_dir = self.setup_strict_origin_lax_checkout()
+        remote = git(self.main, "ls-remote", "origin", "refs/heads/develop").split()[0]
+        lax = git(self.main, "rev-parse", "HEAD")
+        git(self.wt, "update-ref", "refs/remotes/origin/develop", lax)  # a job moves the ref
+        self.assertEqual(gate.record_config_pin(jobs_dir, self.main, "develop"), remote)
+        self.assertEqual(gate._read_pin(jobs_dir, "develop"), remote)
+
+    def test_the_pin_fetches_an_object_the_local_clone_does_not_have_yet(self):
+        self.add_origin()
+        other = self.tmp / "otro"
+        subprocess.run(["git", "clone", "-q", "-b", "develop", str(self.tmp / "origin.git"), str(other)],
+                       check=True, capture_output=True)
+        write(other / "nuevo.txt", "x")
+        git(other, "add", "-A")
+        git(other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "n")
+        git(other, "push", "-q", "origin", "develop")
+        pushed = git(other, "rev-parse", "HEAD")
+        jobs_dir = self.round.parent.parent
+        self.assertEqual(gate.record_config_pin(jobs_dir, self.main, "develop"), pushed)
+        subprocess.run(["git", "-C", str(self.main), "cat-file", "-e", f"{pushed}^{{commit}}"],
+                       check=True)
+
+    def test_a_gate_off_branch_without_a_pin_pins_the_remote_on_the_spot(self):
+        jobs_dir = self.setup_strict_origin_lax_checkout()
+        lax = git(self.main, "rev-parse", "HEAD")
+        git(self.wt, "update-ref", "refs/remotes/origin/develop", lax)  # no pin to protect it
+        result = self.run_gate()
+        self.assertEqual((result.passed, result.kind, result.failed_check),
+                         (False, "code", "estricto"))
+        self.assertEqual(gate._read_pin(jobs_dir, "develop"),
+                         git(self.main, "ls-remote", "origin", "refs/heads/develop").split()[0])
+
+    def test_off_branch_without_a_pin_and_without_a_reachable_origin_is_a_config_stop(self):
+        self.setup_strict_origin_lax_checkout()
+        git(self.main, "remote", "set-url", "origin", str(self.tmp / "no-existe.git"))
+        result = self.run_gate()
+        self.assertEqual((result.passed, result.kind), (False, "config"))
+        self.assertNotIn("`laxo`", self.report())
+
+    def test_an_unreadable_pin_is_a_config_stop_not_the_shared_ref(self):
+        """A8: an existing pin that is not a full lowercase sha never falls back to the ref."""
+        jobs_dir = self.setup_strict_origin_lax_checkout()
+        gate.record_config_pin(jobs_dir, self.main, "develop")
+        lax = git(self.main, "rev-parse", "HEAD")
+        git(self.wt, "update-ref", "refs/remotes/origin/develop", lax)
+        good = git(self.main, "ls-remote", "origin", "refs/heads/develop").split()[0]
+        for body in ("garbage\n", "", "abc123\n", good.upper() + "\n",
+                     "refs/remotes/origin/develop\n", good[:39] + "\n"):
+            with self.subTest(body=body):
+                self.pin_file().write_text(body, encoding="utf-8")
+                result = self.run_gate()
+                self.assertEqual((result.passed, result.kind), (False, "config"))
+                self.assertIn("pin", self.section("Configuración").lower())
+                self.assertNotIn("`laxo`", self.report())
+        self.assertTrue(gate.config_problems(self.main, self.cfg, jobs_dir))
+
+    def test_pin_to_a_missing_object_is_a_config_stop(self):
+        jobs_dir = self.setup_strict_origin_lax_checkout()
+        gate.record_config_pin(jobs_dir, self.main, "develop")
+        self.pin_file().write_text("0123456789abcdef0123456789abcdef01234567\n", encoding="utf-8")
+        result = self.run_gate()
+        self.assertEqual((result.passed, result.kind), (False, "config"))
+        self.assertNotIn("`laxo`", self.report())
+
+    def test_on_the_branch_the_working_tree_is_read_and_the_pin_is_ignored(self):
+        """PRESERVE: unchanged on-branch path (even with a broken pin file)."""
+        self.add_origin()
+        self.publish("atta/checks.json", checks_json([check("origen", FAIL)]))
+        write(self.main / "atta" / "checks.json", checks_json([check("arbol", OK)]))
+        jobs_dir = self.round.parent.parent
+        self.pin_file().parent.mkdir(parents=True, exist_ok=True)
+        self.pin_file().write_text("garbage\n", encoding="utf-8")
+        result = self.run_gate()
+        self.assertTrue(result.passed, result.summary)
+        self.assertIn("`arbol`", self.report())
+        self.assertIsNone(gate.config_ref(self.main, "develop", jobs_dir))
+
+    def test_config_problems_does_not_repeat_the_ref_failure_line(self):
+        self.add_origin()
+        self.publish("atta/checks.json", checks_json([check("desde-origin", OK)]))
+        self.off_develop([check("local", OK)])
+        real = gate._git_quick
+        with mock.patch.object(gate, "_git_quick",
+                               lambda cwd, *a: None if a and a[0] in ("ls-tree", "show")
+                               else real(cwd, *a)):
+            problems = gate.config_problems(self.main, self.cfg, self.round.parent.parent)
+        self.assertTrue(problems)
+        self.assertEqual(len(problems), len(set(problems)), problems)
 
     def test_without_origin_the_old_behaviour_stays(self):
         git(self.main, "checkout", "-q", "-b", "main")
