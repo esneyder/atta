@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import support  # noqa: F401
-from atta.spine import flow, store
+from atta.spine import flow, machine, store
 from atta.spine.events import read_events
 from flow_support import (
     BASE_MAIN,
@@ -565,3 +565,51 @@ class AwaitingMergeTests(HandoffBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NeedsHumanMergedTests(HandoffBase):
+    """S5: a needs-human job whose PR a person already merged finishes as merged."""
+
+    def setUp(self):
+        super().setUp()
+        code, out, err = self.handoff()
+        self.assertEqual((code, err), (0, ""), out)
+        self.sha = self.gated_sha()
+        machine.advance(self.store, JID, "needs-human")
+        self.gh_n = len(self.gh_calls())
+
+    def events(self):
+        return read_events(self.store.job_dir(JID))
+
+    def test_merged_pr_finishes_the_job_like_a_human_merge(self):
+        self.set_pr(state="MERGED", headRefOid=self.sha)
+        code, out, err = self.merge()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(out, f"El PR #101 ya está mergeado en develop; la Reina cierra el ciclo "
+                              f"de {JID}.\nEl PR #101 quedó integrado en develop.\n")
+        self.assertEqual(self.job()["stage"], "merged")
+        self.assertEqual(self.stages()[-2:], [("awaiting-merge", "needs-human"),
+                                              ("needs-human", "merged")])
+        self.assertEqual(self.merge_md(), f"MERGE: DONE\nCOMMIT: {self.sha}\n\n## Summary\n\n"
+                                          "El PR #101 quedó integrado en develop.\n")
+        self.assertEqual(self.gh_by("pr", "merge"), [])
+        self.assertEqual(self.state()["issues"]["12"]["state"], "CLOSED")
+        self.assertEqual([c[:2] for c in self.gh_calls()[self.gh_n:]][0], ["pr", "view"])
+
+    def test_open_pr_stays_in_needs_human_untouched(self):
+        job_json = (self.store.job_dir(JID) / "job.json").read_bytes()
+        events = self.events()
+        code, out, err = self.merge()
+        self.assertEqual(self.job()["stage"], "needs-human")
+        self.assertEqual((self.store.job_dir(JID) / "job.json").read_bytes(), job_json)
+        self.assertEqual(self.events(), events)
+        self.assertFalse((self.store.job_dir(JID) / "merge.md").exists())
+        self.assertEqual(self.gh_by("pr", "merge"), [])
+        self.assertEqual([c[:2] for c in self.gh_calls()[self.gh_n:]], [["pr", "view"]])
+
+    def test_closed_unmerged_pr_stays_in_needs_human(self):
+        self.set_pr(state="CLOSED")
+        events = self.events()
+        self.merge()
+        self.assertEqual(self.job()["stage"], "needs-human")
+        self.assertEqual(self.events(), events)

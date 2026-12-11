@@ -561,7 +561,8 @@ class MergeTests(MergeBase):
         self.assertEqual((code, out), (2, ""))
         self.assertEqual(err, f"El job {JID} está en needs-human; merge exige la etapa approve.\n")
         self.assertEqual((self.store.job_dir(JID) / "job.json").read_bytes(), before)
-        self.assertEqual(len(self.gh_calls()), calls)
+        # S5: a needs-human job with a PR is asked about once (read-only); nothing else.
+        self.assertEqual([c[:2] for c in self.gh_calls()[calls:]], [["pr", "view"]])
 
     def test_decision_must_be_approve(self):
         write(self.store.job_dir(JID) / "decision.md", "ESCALATE\n\n## Summary\n\nNo.\n")

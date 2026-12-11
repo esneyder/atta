@@ -15,7 +15,7 @@ from unittest import mock
 import support  # noqa: F401
 from support import TempDirMixin
 
-from atta.spine import config, events, gate, machine, memory, store
+from atta.spine import config, events, gate, github, machine, memory, store
 from atta.spine import next as nxt
 from atta.spine.timeutil import from_iso
 
@@ -68,6 +68,10 @@ class NextBase(TempDirMixin, unittest.TestCase):
         self.dir = self.jobs.job_dir(JID)
         self.dir.mkdir(parents=True)
         self.wt = self.root / ".worktrees" / JID
+        # S5: a needs-human job with a PR asks GitHub; never reach the real one from a test.
+        patcher = mock.patch.object(github, "merge_state", return_value={"state": "OPEN"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def set(self, **fields):
         self.job.update(fields)
@@ -106,6 +110,37 @@ class NextBase(TempDirMixin, unittest.TestCase):
         if then:
             action["then"] = then
         return action
+
+
+class NeedsHumanMergedTest(NextBase):
+    """S5: a needs-human job with a PR asks GitHub once; MERGED sends it to `atta merge`."""
+
+    def pr_state(self, state="OPEN", **job):
+        self.set(stage="needs-human", **job)
+        return mock.patch.object(github, "merge_state", return_value={"state": state})
+
+    def test_merged_pr_runs_merge(self):
+        with self.pr_state("MERGED", pr=41) as view:
+            self.assertEqual(self.decide(), self.run_action("merge", JID))
+        view.assert_called_once_with(41)
+
+    def test_open_or_closed_pr_keeps_waiting_with_one_query(self):
+        for state in ("OPEN", "CLOSED"):
+            with self.pr_state(state, pr=41) as view:
+                action = self.decide()
+            self.assertEqual(action, {"action": "wait", "reason": nxt._WAIT["needs-human"]})
+            view.assert_called_once_with(41)
+
+    def test_no_pr_waits_without_asking_github(self):
+        with self.pr_state("MERGED", pr=None) as view:
+            action = self.decide()
+        self.assertEqual(action, {"action": "wait", "reason": nxt._WAIT["needs-human"]})
+        view.assert_not_called()
+
+    def test_unreadable_pr_keeps_waiting(self):
+        self.set(stage="needs-human", pr=41)
+        with mock.patch.object(github, "merge_state", side_effect=github.GhError("sin red")):
+            self.assertEqual(self.decide()["action"], "wait")
 
 
 class StageLimitPromptTest(NextBase):

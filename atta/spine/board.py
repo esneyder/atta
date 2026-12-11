@@ -602,7 +602,7 @@ def build_human(jid: str, job_dir: Path, raw: dict, events: list[dict],
 
     def gate():
         rel, text = ep.latest("checks.md")
-        if kind in ("config", "base"):
+        if kind in ("config", "base", "env"):
             # the report that stopped the job says KIND: config|base; a newer round's report (a
             # PASS, or one copied later) must not hide it
             for n in ep.rounds:
@@ -616,6 +616,12 @@ def build_human(jid: str, job_dir: Path, raw: dict, events: list[dict],
                         why=voice.gate_config_stopped(), artifact=rel, reply_ok=False,
                         reply=("Responder no aplica: la Cortadora no corrige la configuración. "
                                "Arréglala en el checkout principal y usa «Reintentar el Filtro»."),
+                        actions=[_action(jid, "retry-gate")])
+        if kind == "env":
+            return done("gate_env", "El entorno impidió correr el Filtro", said,
+                        why=voice.gate_env_stopped(), artifact=rel, reply_ok=False,
+                        reply=("Responder no aplica: la Cortadora no arregla la máquina. "
+                               "Revisa el entorno y usa «Reintentar el Filtro»."),
                         actions=[_action(jid, "retry-gate")])
         if kind == "base":
             return done("gate_base", "La base está en rojo", said,

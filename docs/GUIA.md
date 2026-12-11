@@ -191,7 +191,8 @@ approve ──► merging ──► merged  (gh pr merge contra develop)
    ├──► awaiting-merge ──► merged  (riesgo sobre delivery.auto_merge_up_to: tú mergeas; sección 8.2)
    │            └──► build  (GitHub marca el PR CONFLICTING; sección 8.3)
    └──► needs-human ──► build (con feedback) | rejected
-                    └──► awaiting-merge  (atta handoff retoma un handoff escalado; sección 8.2)
+                    ├──► awaiting-merge  (atta handoff retoma un handoff escalado; sección 8.2)
+                    └──► merged  (el PR ya está fusionado en GitHub: atta next lanza atta merge; sección 8.2)
 ```
 
 ### 2.4 Etapas y transiciones legales
@@ -208,7 +209,7 @@ approve ──► merging ──► merged  (gh pr merge contra develop)
 | `approve` | `merging`, `awaiting-merge`, `review` (el sync cambió el diff del job, sección 8.3), `build` (conflicto de sync en `atta handoff`, sección 8.3), `needs-human` |
 | `merging` | `merged`, `review` (el sync cambió el diff del job), `build` (conflicto de sync), `needs-human` |
 | `awaiting-merge` | `merged`, `build` (GitHub marca el PR `CONFLICTING`, sección 8.3), `needs-human` |
-| `needs-human` | `build`, `rejected`, `awaiting-merge` (solo con `atta handoff`, sección 8.2), `gate` (solo si el Filtro se detuvo por configuración, una base en rojo o el entorno, sección 9) |
+| `needs-human` | `build`, `rejected`, `awaiting-merge` (solo con `atta handoff`, sección 8.2), `merged` (solo si el job tiene PR y GitHub lo muestra `MERGED`: lo comprueba `atta merge`, sección 8.2), `gate` (solo si el Filtro se detuvo por configuración, una base en rojo o el entorno, sección 9) |
 | `merged`, `rejected` | — (terminales). Para relanzar un `rejected`: `atta reopen <issue>` (sección 7.2) |
 
 Cualquier otra transición se rechaza con código de salida `2` y **no modifica** ni `job.json` ni
@@ -631,7 +632,7 @@ Qué pide la espina en cada etapa:
 | `approve` | Reina → `APPROVE`: si el riesgo del job es como mucho `delivery.auto_merge_up_to`, `atta merge` (al terminar cierra el issue, quita la label `atta` y borra la rama; sección 8); si lo supera, `atta handoff` (PR listo para ti, comentario de la Reina, label `atta:needs-review`, etapa `awaiting-merge`; sección 8.2); si no es `APPROVE`: label `atta:needs-human` + comentario de la Reina + `advance needs-human` |
 | `merging` | `atta merge` otra vez: termina o retoma un merge que quedó a medias (sección 8.1) |
 | `awaiting-merge` | `atta merge`: si el PR sigue abierto, «El PR #M sigue esperando tu revisión.» (sale `0`, sin cambios; `/atta` pasa al siguiente job); si GitHub lo marca `mergeable: CONFLICTING`, el job vuelve a `build` con feedback automático (sección 8.3; `UNKNOWN`, mientras GitHub calcula, sigue esperando); si lo mergeaste en `develop`, cierra el ciclo (sección 8.2) |
-| `needs-info`, `needs-human` | `wait`; en `needs-human`, si lo escaló un `atta handoff` que se puede retomar, `atta handoff` (sección 8.2), y si el Filtro se detuvo por configuración y ya está corregida, `advance gate` + `atta gate` en la misma ronda (sección 6); un stop por base en rojo (`KIND: base`) o por entorno (`KIND: env`) espera a una persona: `atta next` no lo reintenta (sección 9) |
+| `needs-info`, `needs-human` | `wait`; en `needs-human`, si lo escaló un `atta handoff` que se puede retomar, `atta handoff` (sección 8.2), y si el PR del job ya está `MERGED` en GitHub (lo fusionó una persona mientras esperaba), `atta merge`, que cierra el ciclo como una fusión a mano (sección 8.2); si el Filtro se detuvo por configuración y ya está corregida, `advance gate` + `atta gate` en la misma ronda (sección 6); un stop por base en rojo (`KIND: base`) o por entorno (`KIND: env`) espera a una persona: `atta next` no lo reintenta (sección 9) |
 
 Reglas que aplica la espina:
 
@@ -735,13 +736,17 @@ socio de ese otro, esté empezado o no: el que es esperado avanza y el otro sigu
   próxima vuelta. Si el job ya no tiene arreglo: `atta advance <job> rejected`. Un job rechazado no vuelve atrás; para
   relanzarlo (por ejemplo, tras editar el issue): `atta reopen <issue>` (sección 7.2). Cuando la causa
   no es una decisión tuya, responder no es lo que corresponde: si el Filtro se detuvo por la
-  configuración o por una base en rojo, corrígela y reintenta el Filtro (`atta advance <job> gate` o el
+  configuración, por una base en rojo o por el entorno (`KIND: env`), corrígela y reintenta el Filtro (`atta advance <job> gate` o el
   botón del hormiguero); si falló la entrega, reintenta con `atta handoff <job>` (o el botón).
 - **`awaiting-merge`** (la Reina aprobó, pero el riesgo supera `delivery.auto_merge_up_to`): es
   normal, no un error. El PR está listo (fuera de borrador, sincronizado con `develop` y con el
   Filtro pasado), con un comentario de la Reina y la label `atta:needs-review` en el issue. Revísalo
   y mergéalo **en `develop`** en GitHub; el siguiente `/atta run` lo detecta y cierra el issue, las
   labels y la rama. Si lo cierras sin merge, el job pasa a `needs-human`.
+  Lo mismo vale si mergeaste un PR cuyo job ya estaba en `needs-human`: en cada pasada `atta next`
+  pregunta una vez a GitHub por el PR de ese job (solo si tiene PR) y, si está `MERGED`, `atta merge`
+  lo cierra igual (`needs-human → merged`, sin `atta advance`). Un PR abierto o cerrado sin merge
+  deja el job como estaba.
 
 ### 5.4 Modelos por tier
 
@@ -2963,6 +2968,7 @@ siendo del operador. Funciona igual con un solo proyecto y con `--machine`.
   | `handoff_failed` | La entrega al PR falló | `## Summary` de `handoff.md` | Reintentar la entrega (inactivo y con el motivo si no aplica), Rechazar |
   | `gate_config` | El Filtro está mal configurado | `## Summary` de `round-N/checks.md` (`KIND: config`) | Reintentar el Filtro, Rechazar |
   | `gate_base` | La base está en rojo | `round-N/checks.md` (`KIND: base`) y los pasos de `voice` | Reintentar el Filtro, Rechazar |
+  | `gate_env` | El entorno impidió correr el Filtro | `## Summary` de `round-N/checks.md` (`KIND: env`: un check agotó el tiempo o su comando no existe, también al reintentar; no gasta ronda) | Reintentar el Filtro, Rechazar |
   | `rounds_exhausted` | Se acabaron las rondas | último `checks.md` FAIL, o `refute.md` / la revisión con CHANGES | Rechazar |
   | `spec_revise_cap` | La Vigía pidió demasiados cambios al spec | `spec-review.md` | Rechazar |
   | `build_blocked` | La Cortadora está bloqueada | `## Blocked` de `round-N/build.md` | Rechazar |

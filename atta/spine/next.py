@@ -1439,10 +1439,25 @@ def _needs_human(c: _Ctx) -> dict:
     sha, _ = handoff_recovery(c.job, c.dir, c.worktree)
     if sha:
         return _run("handoff", c.jid)
+    if _pr_merged(c):  # S5: a person merged the PR while the job waited
+        return _run("merge", c.jid)
     retry = _gate_config_retry(c)
     if retry is not None:
         return retry
     return {"action": "wait", "reason": _WAIT["needs-human"]}
+
+
+def _pr_merged(c: _Ctx) -> bool:
+    """S5: True when the job's PR is MERGED on GitHub (one `gh pr view`; none without a PR). An
+    unreadable PR counts as not merged: the job keeps waiting."""
+    number = c.job.get("pr")
+    if not number:
+        return False
+    from . import github  # lazy: only needs-human jobs with a PR reach GitHub
+    try:
+        return str(github.merge_state(number).get("state") or "").upper() == "MERGED"
+    except github.GhError:
+        return False
 
 
 def _merging(c: _Ctx) -> dict:

@@ -56,7 +56,7 @@ class TableTests(unittest.TestCase):
             "approve": ("merging", "awaiting-merge", "review", "build", "needs-human"),
             "merging": ("merged", "review", "build", "needs-human"),
             "awaiting-merge": ("merged", "build", "needs-human"),
-            "needs-human": ("build", "rejected", "awaiting-merge", "gate"),
+            "needs-human": ("build", "rejected", "awaiting-merge", "gate", "merged"),
             "merged": (),
             "rejected": (),
         })
@@ -280,13 +280,18 @@ class AdvanceTests(MachineTestBase):
         self.assertEqual([(e["from"], e["to"]) for e in events.read_events(self.dir)][-1],
                          ("needs-human", "awaiting-merge"))
 
-    def test_needs_human_still_refuses_merging_and_merged(self):
+    def test_needs_human_still_refuses_merging(self):
         self.walk("spec", "build", "needs-human")
-        for to in ("merging", "merged"):
-            self.assertRefused(
-                to,
-                f"Transición ilegal en 12-exportar-csv: needs-human → {to}. "
-                "Desde needs-human solo se puede ir a: build, rejected, awaiting-merge, gate.")
+        self.assertRefused(
+            "merging",
+            "Transición ilegal en 12-exportar-csv: needs-human → merging. "
+            "Desde needs-human solo se puede ir a: build, rejected, awaiting-merge, gate, merged.")
+
+    def test_needs_human_to_merged_is_legal_s5(self):
+        self.walk("spec", "build", "needs-human")
+        job = machine.advance(self.store, "12-exportar-csv", "merged")
+        self.assertEqual(job["stage"], "merged")
+        self.assertIn("ended", job)
 
     # T9: a Filtro stopped by configuration goes back to gate in the same round.
     def set_gate_failure(self, kind):

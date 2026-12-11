@@ -4,6 +4,8 @@
 `delivery.auto_merge_up_to`; the PR is ready and a person merges it. It is not terminal and,
 like the stages that wait for a person, does not hold a `concurrency` slot (flow.NO_SLOT).
 
+`needs-human → merged` (S5): a person merged the PR while the job waited; `atta merge` checks GitHub
+before it moves (the machine only allows the edge).
 `needs-human → awaiting-merge` (L31): `atta handoff` retakes a job that a handoff escalated when
 the Reina's archived APPROVE still holds, the PR is open against the integration branch and
 HEAD is still the commit that passed merge-checks (flow.cmd_handoff checks all of it).
@@ -63,7 +65,7 @@ TRANSITIONS = {
     "approve": ("merging", "awaiting-merge", "review", "build", "needs-human"),
     "merging": ("merged", "review", "build", "needs-human"),
     "awaiting-merge": ("merged", "build", "needs-human"),
-    "needs-human": ("build", "rejected", "awaiting-merge", "gate"),
+    "needs-human": ("build", "rejected", "awaiting-merge", "gate", "merged"),
     "merged": (),
     "rejected": (),
 }

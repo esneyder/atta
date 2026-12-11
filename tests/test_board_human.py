@@ -158,6 +158,17 @@ class CauseTests(TempDirMixin, unittest.TestCase):
             gate_failure={"kind": "base", "reason": "base roja"})
         self.assertIn("la base está en rojo", h["why"])
 
+    def test_gate_env(self):
+        h = self.check("gate", {"round-1/checks.md": (
+            "GATE: FAIL\nCOMMIT: abc\nKIND: env\n\n## Summary\n\nEl check «tests» agotó el "
+            "tiempo también al reintentar.\n")},
+            "gate_env", "El entorno impidió correr el Filtro",
+            "El check «tests» agotó el tiempo también al reintentar.", "round-1/checks.md",
+            ["retry-gate", "reject"], reply_ok=False,
+            gate_failure={"kind": "env", "reason": "tests: timeout"})
+        self.assertIn("entorno", h["why"])
+        self.assertIn("no gasta ronda", h["why"])
+
     def test_gate_failure_is_exposed(self):
         jobs = make_job(self.tmp, "gate", {"round-1/checks.md": "GATE: FAIL\n\n## Summary\n\nx\n"},
                         gate_failure={"kind": "config", "reason": "falta tests", "extra": 1})
@@ -533,6 +544,11 @@ class RetryGateTests(Server, TempDirMixin, unittest.TestCase):
 
     def test_base_failure_is_retryable_too(self):
         self.start(make_job(self.tmp, "gate", {}, gate_failure={"kind": "base", "reason": "x"}))
+        self.assertEqual(self.post("retry-gate")[0], 200)
+        self.assertEqual(self.job()["stage"], "gate")
+
+    def test_env_failure_is_retryable_too(self):
+        self.start(make_job(self.tmp, "gate", {}, gate_failure={"kind": "env", "reason": "x"}))
         self.assertEqual(self.post("retry-gate")[0], 200)
         self.assertEqual(self.job()["stage"], "gate")
 
