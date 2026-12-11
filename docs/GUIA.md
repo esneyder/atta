@@ -3302,6 +3302,17 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
 - `filter.*` y `diff.external` ejecutan código desde la configuración de git, pero `git config` no los escribe (agentes: solo lectura; sesión principal: claves protegidas negadas); `git fast-import` puede escribir refs
   (`refs/remotes/**`; el pin no depende de eso) y un intérprete puede escribir `.git/config` directo:
   siguen siendo límites documentados;
+- `git config` escrito por caminos que el guard no lee (todos abiertos también antes de esta
+  rama): una expansión de un agente después de `>|`, `2>|` o de una sustitución de proceso
+  (`> >(cat)`, `< <(true)`); `xargs` detrás de `env -S`, o que recibe la palabra `config` o el
+  comando entero por la entrada (`echo config k v | xargs git`); lanzadores que el guard no
+  conoce (`arch`, `xcrun`, `script`, `apply`, `trap`); en la sesión principal, `git config`
+  armado con expansiones o por `xargs` (esas reglas son solo para agentes); y otros comandos de
+  git que escriben config sin pasar por `git config` (`git maintenance register`,
+  `git sparse-checkout init`), que no tocan claves protegidas. Por la misma razón, a los agentes
+  se les niegan algunas lecturas inofensivas: `--get-regexp` con comodines, `` n=`git config …` ``
+  (usa `$(…)`), un `config` seguido de un comodín más adelante en el mismo comando y cualquier
+  `xargs` que mencione `git config`;
 - el guard no es un sandbox: acceso a la red, instalar paquetes y programas arbitrarios quedan
   fuera de su alcance (corre `atta work` con un usuario dedicado, un contenedor o una VM);
 - nombres armados en tiempo de ejecución (`'.cl'+'aude'`, `cd atta && sed -i x config.json`): la
