@@ -324,7 +324,9 @@ class Conductor:
 
     def _load_deferred(self) -> list[str]:
         saved = (_read_json(self.dir / STATUS_FILE) or {}).get("deferred")
-        return [j for j in saved if isinstance(j, str)] if isinstance(saved, list) else []
+        if not isinstance(saved, list):
+            return []
+        return list(dict.fromkeys(j for j in saved if isinstance(j, str)))   # A-1: no repeats
 
     def _wiring_changed(self) -> str | None:
         """The stop message when the guard wiring differs from the start (and for ever after
@@ -627,7 +629,12 @@ class Conductor:
             # B5: a job that holds no slot and is not in a waiting stage (e.g. it started the
             # pass in awaiting-merge and `atta merge` sent it back to build) must not be asked:
             # `next` records a spawn. Take a slot now or defer without calling it.
-            if self._stage(jid) not in stall.WAITING and not self._ensure_slot(jid):
+            # B10: a terminal job (merged or rejected by hand) never needs a slot: `next` only
+            # reports `done`. An unreadable job (None) is not asked for one either: `next` fails
+            # on it and reports the real error; any agent or command still takes its slot below.
+            stage = self._stage(jid)
+            if (stage is not None and stage not in stall.WAITING
+                    and stage not in machine.TERMINAL and not self._ensure_slot(jid)):
                 return self._no_slot()
             got = self.spine(["next", jid])
             self._warnings(jid, got.err)
