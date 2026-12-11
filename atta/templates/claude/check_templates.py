@@ -45,7 +45,7 @@ READ = {"Read", "Grep", "Glob"}
 REVIEW_TOKENS = ("VERDICT: PASS", "VERDICT: CHANGES", "PREVENTION:",
                  "[blocker|major|minor] path:line",
                  "correctness and the stated requirements only; do not invent work",
-                 "## Core checklist", "top-down, then bottom-up", "try to produce the failure",
+                 "## Core checklist", "try to produce the failure",
                  "sad-path test", "fails without the fix", "callers and writers", "from memory",
                  "server-side", "pinned by a test")
 MAX_CHECKLIST = 12
@@ -164,8 +164,13 @@ for _name in AGENTS:
         FORBIDDEN_TOOLS[_name] = ("Edit",)
 
 FORBIDDEN_PHRASES = {
-    "atta-cortadora": ("touch it and explain why",),
+    "atta-cortadora": ("touch it and explain why", "Self-review"),
 }
+# Verification rituals (unhobbling S4): the model already checks its own work, and a reviewer
+# reads the diff after the Cortadora; a scripted reading order only adds cost.
+RITUALS = ("top-down, then bottom-up",)
+for _name in AGENTS:
+    FORBIDDEN_PHRASES[_name] = FORBIDDEN_PHRASES.get(_name, ()) + RITUALS
 
 URL = re.compile(r"\b(?:https?|ftp)://|\bwww\.", re.IGNORECASE)
 FOREIGN = re.compile(r"\b(?:kernia|gentle(?:-ai)?|engram|opencode|openspec|kamal|"

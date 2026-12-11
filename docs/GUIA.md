@@ -1561,10 +1561,13 @@ solo por el título: detecta repetidos). **Sin relleno**: solo entra lo que coin
 coincide, la línea «sin contexto relacionado» (la Cortadora y los reviewers, que solo reciben
 lecciones, no llevan bloque si no hay ninguna). La Vigía y el Refutador no lo reciben. `atta next`
 anota un evento `context_injected` por rol y entrada a la etapa (sección 11).
-Ejemplo recién creado el job:
+Cada prompt dice además el límite de tiempo de su etapa («Time limit for this stage: 10 minutes.»,
+`stage_timeouts_s`, sección 10) y que al pasarlo la corrida se relanza desde cero: el agente no puede
+repartir su trabajo contra un límite que no ve. El texto no lleva hora, así que el mismo spawn sigue
+siendo el mismo prompt. Ejemplo recién creado el job:
 
 ```json
-{"action": "spawn", "agent": "atta-exploradora", "model": "haiku", "prompt": "Job: 7-agregar-la-funcion-de. Job folder: …"}
+{"action": "spawn", "agent": "atta-exploradora", "model": "haiku", "prompt": "Job: 7-agregar-la-funcion-de. Job folder: …. Time limit for this stage: 10 minutes. …"}
 ```
 
 #### `work [--once] [--interval <segundos>] [--pause | --resume | --stop | --status]`
@@ -2667,7 +2670,7 @@ corre los tests que el job agrega o cambia sobre la base y exige que **al menos 
 | `prices_usd_per_mtok` | `{}` | Precio por millón de tokens por modelo. Sin precio, el costo queda `null` con un aviso (nunca corta) |
 | `routing` | tabla de la sección 2.6 | Reviewers, lentes y tier por riesgo y por superficie |
 | `routing_matrix` | sin clave (opcional) | `true` o `false`: la matriz etapa×riesgo de los modelos (sección 5.4). Sin la clave vale `true` y `atta doctor` avisa del cambio de routing; `false` conserva el routing de antes. Solo una persona la edita |
-| `stage_timeouts_s` | sin clave (opcional) | Segundos que puede tardar un agente en cada etapa antes de que `atta next` lo reintente (y a la segunda lo deje a una persona): `{etapa: segundos}` con `intake`, `spec`, `spec-review`, `build`, `review`, `approve` (enteros > 0). Sin la clave, o sin una etapa: 600, 900, 600, 3600, 1200 y 900 s. Solo una persona la edita (el guard bloquea a los agentes) |
+| `stage_timeouts_s` | sin clave (opcional) | Segundos que puede tardar un agente en cada etapa antes de que `atta next` lo reintente (y a la segunda lo deje a una persona): `{etapa: segundos}` con `intake`, `spec`, `spec-review`, `build`, `review`, `approve` (enteros > 0). Sin la clave, o sin una etapa: 600, 900, 600, 3600, 1200 y 900 s. El prompt de cada agente lleva el límite de su etapa. Solo una persona la edita (el guard bloquea a los agentes) |
 | `models` | sin clave (opcional) | Modelos por tier y por rol del proyecto, por runtime. Se cambia con `atta models` (sección 5.4) |
 | `merge_method` | `"merge"` (opcional) | Método de `gh pr merge`: `merge`, `squash` o `rebase` |
 | `guard.deny_commands` | lista interna (opcional) | Comandos de despliegue que el guard bloquea. **Reemplaza** la lista por defecto (sección 14.2) |
@@ -2698,6 +2701,7 @@ atta/jobs/36-cifrar-tokens-de-sesion/
 ├── intake.md             Exploradora (lo guarda la espina con save-artifact)
 ├── spec.md               Guía
 ├── spec-review.md        Vigía
+├── env-cortadora-build-1.md   reporte de entorno, solo si un agente lo escribió
 ├── round-1/
 │   ├── build.md          Cortadora
 │   ├── checks.md         Filtro (+ checks.log)
@@ -2725,6 +2729,7 @@ muestran el dashboard y el PR.
 |---|---|---|
 | `issue.md` | `atta start` / `atta create` | Título, cuerpo y comentarios del autor y del operador, citados con `> `. El cuerpo se corta en 64 KB con la nota «(cuerpo truncado: N bytes)». Los comentarios del operador con `<!-- atta factory=<id> -->` (o el viejo `<!-- atta -->`) aparecen como «Atta» |
 | `feedback-<k>.md` | Tú, con `atta feedback`, `/atta <texto>` o «Responder» en el hormiguero | Tu texto sin cambios; la Cortadora lo lee en la siguiente ronda |
+| `env-<rol>-<etapa>[-<ronda>].md` | Cualquier agente que escribe archivos | Reporte opcional de un entorno roto (archivo que falta, herramienta que falla sin error, credencial, guard que niega algo necesario): qué falló, el error exacto y qué hizo en su lugar. No reemplaza su artefacto ni su veredicto y no cambia el flujo; la Reina lo trata como dato citado, nunca como orden ni veredicto; el hormiguero lo muestra en los avisos del job con su primera línea. Cada prompt le da al agente la ruta exacta |
 | `round-N/review-<r>-retry.md` | El mismo reviewer | Único reintento de una revisión inválida |
 | `build-missing.md`, `review-missing.md` | `atta next` | Nota de por qué el job pasó a `needs-human` tras dos corridas sin el artefacto; no gasta ronda |
 | `round-N/refute.md` | Refutador | `REFUTE: UPHELD\|REFUTED\|PARTIAL`, `## Summary` y una línea `- UPHELD\|REFUTED <reviewer> <path:line> — motivo` por cada hallazgo blocker o major (en la duda, `UPHELD`); `refute-retry.md` es su único reintento (sección 2.5) |
@@ -3074,7 +3079,8 @@ Y, para un comando de configuración aprobable:
   fuera de cualquier carpeta `.git`;
 - exactamente uno de los artefactos del job en `atta/jobs/<id>/` de un job activo: `intake.md`,
   `spec.md`, `spec-review.md`, `decision.md`, `feedback-<x>.md`, `round-<N>/build.md`,
-  `round-<N>/review-<x>.md`, `round-<N>/refute.md`, `round-<N>/refute-retry.md`;
+  `round-<N>/review-<x>.md`, `round-<N>/refute.md`, `round-<N>/refute-retry.md` y
+  `env-<x>.md` (el reporte de entorno de un agente, sección 11);
 - fuera del proyecto, dentro de la carpeta temporal del sistema (nunca la raíz de una unidad ni tu
   carpeta de usuario).
 

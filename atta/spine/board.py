@@ -107,6 +107,7 @@ COLUMNS = {
     "needs-human": "human",
 }
 P50_STAGES = ("intake", "spec", "spec-review", "build", "gate", "review", "approve", "merging")
+ENV_REPORT_CHARS = 200
 ROOT_ORDER = ("issue.md", "intake.md", "spec.md", "spec-review.md")
 
 _ROUND_DIR = re.compile(r"round-([1-9][0-9]{0,3})\Z")
@@ -756,6 +757,19 @@ def _gate_failure(raw: dict) -> dict | None:
     return {"kind": failure["kind"], "reason": _str(failure.get("reason"))}
 
 
+def _env_reports(root_md: dict[str, Path]) -> list[str]:
+    """One warning per `env-*.md`: an agent's report of a broken environment (unhobbling S3),
+    with its first non-blank line cut to ENV_REPORT_CHARS."""
+    out = []
+    for name in sorted(n for n in root_md if n.lower().startswith("env-")):
+        line = next((ln.strip() for ln in (_read_text(root_md[name]) or "").splitlines()
+                     if ln.strip()), "(vacío)")
+        if len(line) > ENV_REPORT_CHARS:
+            line = line[:ENV_REPORT_CHARS - 1] + "…"
+        out.append(f"Reporte del entorno ({name}): {line}")
+    return out
+
+
 def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | None = None) -> dict:
     stage = _str(raw.get("stage")) or "intake"
     intake = raw.get("intake") if isinstance(raw.get("intake"), dict) else {}
@@ -766,6 +780,7 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
     rounds = read_rounds(job_dir, warnings)
     events, event_warnings = read_events(job_dir)
     warnings += event_warnings
+    warnings += _env_reports(root_md)
     models = [{"stage": e.get("from"), "model": e["model"], "tier": _str(e.get("tier"))}
               for e in events if _str(e.get("model"))]
     tiers = [e["tier"] for e in events if _str(e.get("tier"))]

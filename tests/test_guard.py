@@ -146,7 +146,8 @@ class WriteTests(GuardBase):
         for rel in ("intake.md", "spec.md", "spec-review.md", "decision.md", "feedback-1.md",
                     "feedback-humano.md", "round-1/build.md", "round-2/review-code.md",
                     "round-12/review-security.md", "round-1/refute.md",
-                    "round-3/refute-retry.md"):
+                    "round-3/refute-retry.md", "env-cortadora-build-2.md",
+                    "env-guia-spec.md"):
             with self.subTest(rel=rel):
                 self.assertAllowed(self.write_reason(job / rel))
 
@@ -156,9 +157,32 @@ class WriteTests(GuardBase):
                     "round-1/checks.log", "round-0/build.md", "round-x/build.md", "notes.md",
                     "sub/intake.md", "round-1/review-.md", "feedback-.md", "intake.md.bak",
                     "refute.md", "round-1/refute-x.md", "round-1/refute.md.bak",
-                    "round-0/refute.md", ".lock"):
+                    "round-0/refute.md", ".lock", "env-.md", "round-1/env-cortadora.md",
+                    "env-cortadora.md.bak", "env-Cortadora.sh", "sub/env-guia-spec.md"):
             with self.subTest(rel=rel):
                 self.assertDenied(self.write_reason(job / rel), "artefactos")
+
+    def test_env_report_cannot_reach_spine_files_or_other_places(self):
+        jobs = self.root / "atta" / "jobs"
+        job = jobs / JID
+        for rel in ("env-a.md/../job.json", "env-a.md/../events.jsonl",
+                    "env-a.md/../round-1/checks.md", "env--a.md", "env-a_b.md", "env-a.b.md",
+                    "env-a.md/x", "env-a.json", "env.md"):
+            with self.subTest(rel=rel):
+                self.assertDenied(self.write_reason(job / rel))
+        self.assertDenied(self.write_reason(jobs / OLD / "env-a.md"))
+        self.assertDenied(self.write_reason(jobs / "env-a.md"))
+        self.assertDenied(self.bash_reason(f"echo x > {(job / 'env-a.md').as_posix()}"))
+
+    def test_env_symlink_to_spine_file_is_denied(self):
+        if guard.IS_WINDOWS or not hasattr(os, "symlink"):
+            self.skipTest("symlinks")
+        job = self.root / "atta" / "jobs" / JID
+        try:
+            os.symlink(job / "job.json", job / "env-link.md")
+        except (OSError, NotImplementedError):
+            self.skipTest("cannot create symlinks")
+        self.assertDenied(self.write_reason(job / "env-link.md"))
 
     def test_artifacts_of_inactive_or_unknown_job_denied(self):
         self.assertDenied(self.write_reason(self.root / "atta" / "jobs" / OLD / "decision.md"))
@@ -2082,6 +2106,14 @@ class JobBoundAgentTests(GuardBase):
         for tool, key in (("Edit", "file_path"), ("NotebookEdit", "notebook_path")):
             h = self.hook(tool, **{key: str(self.other_wt / "a.py")})
             self.assertDenied(guard.evaluate(h, root=self.root, environ=self.env), self.OTHER)
+
+    def test_env_report_only_in_the_bound_job(self):
+        jobs = self.root / "atta" / "jobs"
+        self.assertAllowed(self.write_as(jobs / JID / "env-guia-spec.md", self.env))
+        self.assertDenied(self.write_as(jobs / self.OTHER / "env-guia-spec.md", self.env),
+                          JID, self.OTHER)
+        self.assertDenied(self.write_as(jobs / JID / ".." / self.OTHER / "env-guia-spec.md",
+                                        self.env))
 
     def test_write_tool_into_its_own_worktree_is_allowed(self):
         self.assertAllowed(self.write_as(self.wt / "a.py", self.env))
