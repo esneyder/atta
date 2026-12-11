@@ -672,11 +672,18 @@ Reglas que aplica la espina:
 **Concurrencia.** `concurrency` (3 por defecto) es el máximo de jobs corriendo a la vez. Los jobs en
 `needs-info`, `needs-human` o `awaiting-merge` no ocupan cupo. `atta queue` y `atta start` lo respetan, y también las dependencias «Depende de #n» del issue (§7.2); los jobs son
 independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
-Una vuelta del conductor nunca espera un cupo libre: un job que quiere lanzar un agente o un
-comando cuando todos los cupos están ocupados queda `diferido` y sigue en la vuelta siguiente
-(el orden rota para que ninguno se quede siempre atrás), mientras los jobs que solo esperan o
-consultan una fusión se revisan en cada vuelta. Así, bajar `concurrency` se aplica en la vuelta
-siguiente sin congelar la fábrica. Editar `atta/config.json` con `atta work` corriendo sigue
+Una vuelta del conductor nunca espera un cupo libre. Al empezar, reparte los cupos sin bloquear:
+primero a los jobs que quedaron `diferido` en la vuelta anterior y luego a los demás. Un job
+que no está en `needs-info`, `needs-human` o `awaiting-merge` toma su cupo antes de que se llame
+a `atta next`; si no hay cupo libre, queda `diferido` (una línea en `work.log`), no se lanza
+nada y `atta next` ni siquiera se consulta, así que el job conserva su etapa y su estado intactos.
+Los jobs en una etapa de espera toman cupo solo si `atta next` pide lanzar un agente o un comando
+que no sea la fusión; los que solo esperan o consultan una fusión se revisan en cada vuelta. Un
+cupo que se libera durante la vuelta no se reparte a un job diferido hasta la vuelta siguiente:
+la vuelta termina cuando terminan los jobs que ya corren, y así `concurrency` se relee. Por eso,
+con más jobs que cupos, un job puede esperar una vuelta entera aunque otro acabe pronto, pero
+los diferidos van primero en la vuelta siguiente. Bajar `concurrency` se aplica en la vuelta siguiente sin
+congelar la fábrica. Editar `atta/config.json` con `atta work` corriendo sigue
 disparando el control de integridad del guard, que detiene los agentes: reinicia el conductor
 después de cambiarlo.
 

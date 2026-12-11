@@ -1094,8 +1094,11 @@ class ScriptedTests(WorkBase):
                 mock.patch.object(work.Conductor, "drive", drive), \
                 contextlib.redirect_stdout(io.StringIO()):
             conductor = work.Conductor(self.root, self.store)
-            summary = conductor.run_pass()  # concurrency 1: the slot of the broken job is freed
-        self.assertEqual(summary[JID], "stopped: error inesperado: RuntimeError: se rompió")
+            first = conductor.run_pass()   # concurrency 1: the broken job holds the slot at first
+            summary = conductor.run_pass()  # its slot was freed: JID2 (deferred) goes first now
+        self.assertEqual(first[JID], "stopped: error inesperado: RuntimeError: se rompió")
+        self.assertTrue(first[JID2].startswith("diferido"), first)
+        self.assertEqual(summary[JID], "detenido (misma etapa): reinicia el conductor o mueve el job")
         self.assertEqual(summary[JID2], "wait: espera a una persona")
         self.assertEqual(list(conductor.stopped), [JID])
         self.assertEqual(script.of("next"), [["next", JID2]])
@@ -1135,7 +1138,7 @@ class ScriptedTests(WorkBase):
         thread = threading.Thread(target=go)
         thread.start()
         deadline = time.time() + 10
-        while len(script.of("next")) < 3 and time.time() < deadline:
+        while not started and time.time() < deadline:
             time.sleep(0.01)
         time.sleep(0.3)   # the two jobs without a slot had time to block, if they were going to
         deferred_while_held = thread.is_alive()
@@ -1159,6 +1162,35 @@ class ScriptedTests(WorkBase):
                 summary = conductor.run_pass()
             served += [j for j in ids if not summary[j].startswith("diferido")]
         self.assertEqual(set(served), set(ids))
+
+    def test_rotation_holds_when_atta_next_takes_time(self):  # T11, A1
+        self.write_config(concurrency=1)
+        ids = [self.make_job(20 + n, f"Tarea {n}", stage="build") for n in range(3)]
+        latency = dict(zip(ids, (0.02, 0.08, 0.08)))
+        seen = {}
+        lock = threading.Lock()
+
+        def next_cmd(rest):
+            time.sleep(latency[rest[1]])
+            with lock:
+                seen[rest[1]] = seen.get(rest[1], 0) + 1
+                return nxt(SPAWN if seen[rest[1]] == 1 else WAIT)
+
+        def fake_agent(root, agent, model, prompt, timeout_s, job_id=None):
+            time.sleep(0.3)  # the winner keeps its slot while the slower `next` calls return
+            return runner.Result(agent, "ok")
+
+        conductor = work.Conductor(self.root, self.store)
+        served = {j: 0 for j in ids}
+        for _ in range(3):
+            seen.clear()
+            with mock.patch.object(work, "run_spine", Script(next=[next_cmd])), \
+                    mock.patch.object(runner, "run_agent", fake_agent), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                summary = conductor.run_pass()
+            for j in ids:
+                served[j] += not summary[j].startswith("diferido")
+        self.assertTrue(all(n >= 1 for n in served.values()), served)
 
     def test_lowered_concurrency_applies_at_the_next_pass(self):
         ids = [self.make_job(20 + n, f"Tarea {n}", stage="build") for n in range(3)]
@@ -1682,8 +1714,45 @@ class OverlapConductorTests(WorkBase):
         (self.store.job_dir(jid) / "spec.md").write_text(f"# Spec\n\nFILES: {files}\n",
                                                           encoding="utf-8")
 
-    def test_the_higher_issue_waits_each_pass_without_a_worktree(self):
+    def test_deferred_job_is_not_recorded_as_launched(self):  # T11, B1 of L12
         self.write_config(concurrency=1)
+        holder = self.make_job(stage="build")
+        late = self.make_job(13, "Otra tarea", stage="build")
+        rows = [{"action": "resume", "issue": n, "job": jid, "stage": "build", "reason": "x"}
+                for n, jid in ((12, holder), (13, late))]
+        real = work.run_spine
+        seen = []
+
+        def next_cmd(rest):  # the holder is scripted (one agent, then wait); `late` is real
+            if rest[1] != holder:
+                return real(self.root, self.jobs_dir, rest)
+            seen.append(1)
+            return nxt(SPAWN if len(seen) % 2 else WAIT)
+
+        ran = []
+
+        def slow_agent(root, agent, model, prompt, timeout_s, job_id=None):
+            ran.append(job_id)
+            time.sleep(1)
+            return runner.Result(agent, "ok")
+
+        script = Script(queue=[work.Proc(0, json.dumps(rows), "")], next=[next_cmd])
+        for _ in range(3):  # a new conductor per pass (`--once`): the holder always goes first
+            with mock.patch.object(runner, "run_agent", slow_agent):
+                self.once(script)
+            job = json.loads(self.job_bytes(late))
+            self.assertEqual(job["stage"], "build")
+            self.assertNotIn("pending_agent", job)
+            self.assertNotIn("build_missing_retry", job)
+        status = json.loads((self.jobs_dir / ".work" / "status.json").read_text(encoding="utf-8"))
+        self.assertTrue(status["summary"][late].startswith("diferido"), status["summary"])
+        self.assertEqual(set(ran), {holder})
+        self.assertEqual(self.claude_calls(), [])
+        self.assertFalse((self.store.job_dir(late) / "build-missing.md").exists())
+        self.assertEqual([c for c in script.of("next") if c[1] == late], [])
+
+    def test_the_higher_issue_waits_each_pass_without_a_worktree(self):
+        self.write_config(concurrency=2)  # the wait is under test, not the slots
         low = self.make_job(stage="build")
         high = self.make_job(13, "Otra tarea", stage="build")
         for jid in (low, high):
@@ -1716,7 +1785,7 @@ class OverlapConductorTests(WorkBase):
     def test_worktrees_created_at_spec_do_not_start_the_higher_issue(self):  # T4 (L10)
         # The real flow: Atta creates both worktrees when spec ends, so both jobs reach build
         # with a worktree. The higher issue still waits; no Cortadora runs for it.
-        self.write_config(concurrency=1)
+        self.write_config(concurrency=2)  # the wait is under test, not the slots
         low = self.make_job(stage="build")
         high = self.make_job(13, "Otra tarea", stage="build")
         for jid in (low, high):

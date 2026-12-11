@@ -18,9 +18,10 @@ One pass (`run_pass`):
      logged as warnings. `wait`, `hold` and `skip` rows are untouched.
   2. active jobs = the job store minus `merged`/`rejected` (read only).
   3. one worker thread per active job; at most `concurrency` (config) of them hold a slot at
-     once (`awaiting-merge` jobs need no slot). S4: a slot is taken only right before an agent
-     or non-merge command and never waited for: a job that finds none is `diferido` to the next
-     pass, so a lowered `concurrency` cannot stall the pass. The main thread only waits for the workers.
+     once (jobs in a waiting stage need no slot). S4: the main thread hands the slots out before
+     starting workers, without waiting: a job outside a waiting stage takes its slot before
+     `atta next` and, with none free, is `diferido` (never asked) to the next pass, where the
+     deferred jobs go first; so a lowered `concurrency` cannot stall the pass. The main thread only waits for the workers.
 
 Rules per job (`drive`), the same as the skill (S4):
   - `spawn` / `spawn-group` → `runner.run_agent` / `run_group` in the main checkout with the stage
@@ -84,7 +85,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import fresh, machine, project, runner, timeouts
+from . import fresh, machine, project, runner, stall, timeouts
 from . import lock
 from .lock import LOCK_NAME, LockTimeout, job_lock
 from .store import StoreError
@@ -305,6 +306,7 @@ class Conductor:
         self._cfg = self._cfg_loader()
         self.stop = threading.Event()
         self.signalled = False              # set by the signal handler (no locks there)
+        self._deferred: list[str] = []      # deferred by the last pass: first in the next one
         self._held: dict[str, dict] = {}    # job id → {"slots": Semaphore, "held": bool}
         self.stopped: dict[str, str] = {}   # job id → stage it was stopped in
         self.stop_notes: dict[str, dict] = {}   # job id → {text, at} (why it was stopped)
@@ -425,16 +427,33 @@ class Conductor:
             active.append(jid)
         cap = max(int(self._cfg.get("concurrency") or 1), 1)
         slots = threading.Semaphore(cap)
-        if len(active) > cap:
-            # S4: more jobs than slots: rotate who gets to ask first so the same job does not
-            # always win the slot (the others are deferred, never blocked).
-            shift = (self.passes - 1) % len(active)
-            active = active[shift:] + active[:shift]
+        # S4 (A1): slots are handed out here, in the main thread, in rotated order (the jobs
+        # deferred by the previous pass first; the rest keep the store order), never by whichever
+        # `atta next` answers first. A job that is not in a waiting stage takes its slot BEFORE
+        # `atta next` (as before the S4 change): `next` records a spawn (`pending_agent`,
+        # `build_missing_retry`, timeouts), so a job without a slot must not be asked at all (B1).
+        # Waiting stages (needs-info, needs-human, awaiting-merge) take theirs lazily, only if
+        # `next` returns something other than a merge. A slot freed during the pass is left for
+        # the next pass on purpose (A2): handing it to a deferred job would chain the queue into
+        # one pass, and a pass must end when the running jobs end so `concurrency` is re-read.
+        before = [j for j in self._deferred if j in active]
+        active = before + [j for j in active if j not in before]
+        self._deferred = []
         events = []
         for jid in active:
+            has_slot = False
+            if self._stage(jid) not in stall.WAITING:
+                if self.stop.is_set() or not slots.acquire(blocking=False):
+                    kind, text = self._no_slot()
+                    summary[jid] = f"{kind}: {text}"
+                    if kind == "diferido":
+                        self._deferred.append(jid)
+                        self.log(jid, "diferido", text)
+                    continue
+                has_slot = True
             done = threading.Event()
             events.append(done)
-            threading.Thread(target=self._worker, args=(jid, slots, summary, done),
+            threading.Thread(target=self._worker, args=(jid, slots, summary, done, has_slot),
                              daemon=True).start()
         try:
             self._wait_for(events)
@@ -523,8 +542,8 @@ class Conductor:
                          f"falló (exit {got.code}): {got.err.strip()}; el job queda como está")
 
     # -- one job
-    def _worker(self, jid, slots, summary, finished) -> None:
-        state = {"slots": slots, "held": False}
+    def _worker(self, jid, slots, summary, finished, has_slot=False) -> None:
+        state = {"slots": slots, "held": has_slot}
         self._held[jid] = state
         try:
             try:
@@ -536,6 +555,9 @@ class Conductor:
                 self.stop_notes[jid] = {"text": text, "at": to_iso(utcnow())}
                 self.log(jid, "detenido", text)
             summary[jid] = f"{kind}: {text}" if text else kind
+            if kind == "diferido":
+                self._deferred.append(jid)
+                self.log(jid, "diferido", text)
         finally:
             if state["held"]:
                 state["held"] = False
