@@ -147,6 +147,39 @@ class StageLimitPromptTest(NextBase):
         self.assertEqual(first, second)
 
 
+class EnvReportPromptTest(NextBase):
+    """Unhobbling S3: an agent that writes files is told where to report a broken environment."""
+
+    NOTE = "If the environment gets in your way"
+
+    def test_intake_has_no_report_path_because_the_exploradora_writes_no_files(self):
+        self.assertNotIn(self.NOTE, self.decide()["prompt"])
+
+    def test_spec_names_a_report_file_without_round(self):
+        self.write("intake.md", INTAKE.format(d="ACCEPT", r="low"))
+        self.routed(risk="low")
+        self.job["stage"] = "spec"
+        prompt = self.decide()["prompt"]
+        self.assertIn(self.NOTE, prompt)
+        self.assertIn(f"{self.dir / 'env-guia-spec.md'}", prompt)
+
+    def test_build_names_a_report_file_with_the_round(self):
+        self.routed(risk="low")
+        self.with_worktree()
+        self.job.update(stage="build", total_rounds=1)
+        prompt = self.decide()["prompt"]
+        self.assertIn(f"{self.dir / 'env-cortadora-build-2.md'}", prompt)
+        self.assertIn("never replaces your own file or verdict", prompt)
+
+    def test_each_reviewer_gets_its_own_report_file(self):
+        self.routed(risk="high", reviewers=(CODE, SECURITY))
+        self.with_worktree()
+        self.job.update(stage="review", pr=7)
+        got = [a["prompt"] for a in self.decide()["agents"]]
+        self.assertIn(f"{self.dir / 'env-jardinera-code-review-1.md'}", got[0])
+        self.assertIn(f"{self.dir / 'env-soldado-review-1.md'}", got[1])
+
+
 class ModelsTest(unittest.TestCase):
     def test_packaged_tier_map_for_claude_code(self):
         self.assertEqual(nxt.load_models(), MODELS)

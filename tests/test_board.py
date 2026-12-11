@@ -632,6 +632,33 @@ class LoopbackTests(unittest.TestCase):
             thread.join(5)
 
 
+class EnvReportBoardTests(TempDirMixin, unittest.TestCase):
+    """Unhobbling S3: an agent's env-*.md report shows among the job's warnings."""
+
+    def build(self, files):
+        job_dir = self.tmp / "40-x"
+        job_dir.mkdir(exist_ok=True)
+        for name, text in files.items():
+            (job_dir / name).write_text(text, encoding="utf-8")
+        raw = {"id": "40-x", "issue": 40, "title": "X", "stage": "build",
+               "started": "2025-06-06T10:00:00Z", "stage_since": "2025-06-06T11:00:00Z"}
+        return board.build_job("40-x", job_dir, raw, NOW)
+
+    def test_each_report_is_a_warning_with_its_file_and_first_line(self):
+        j = self.build({"env-cortadora-build-2.md": "\nFalta pytest en el worktree.\nDetalle.\n",
+                        "env-guia-spec.md": "El guard negó leer docs/api.md.\n"})
+        self.assertEqual(j["warnings"], [
+            "Reporte del entorno (env-cortadora-build-2.md): Falta pytest en el worktree.",
+            "Reporte del entorno (env-guia-spec.md): El guard negó leer docs/api.md."])
+
+    def test_an_empty_report_still_shows_its_file(self):
+        j = self.build({"env-reina-approve-1.md": "  \n"})
+        self.assertEqual(j["warnings"], ["Reporte del entorno (env-reina-approve-1.md): (vacío)"])
+
+    def test_other_files_add_no_warning(self):
+        self.assertEqual(self.build({"spec.md": "STATUS: READY\n", "notes.md": "x\n"})["warnings"], [])
+
+
 class AwaitingMergeBoardTests(TempDirMixin, unittest.TestCase):
     """S13: a PR waiting for your merge is shown like needs-human: «te toca mergear»."""
 

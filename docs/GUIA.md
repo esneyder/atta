@@ -2701,6 +2701,7 @@ atta/jobs/36-cifrar-tokens-de-sesion/
 ├── intake.md             Exploradora (lo guarda la espina con save-artifact)
 ├── spec.md               Guía
 ├── spec-review.md        Vigía
+├── env-cortadora-build-1.md   reporte de entorno, solo si un agente lo escribió
 ├── round-1/
 │   ├── build.md          Cortadora
 │   ├── checks.md         Filtro (+ checks.log)
@@ -2728,6 +2729,7 @@ muestran el dashboard y el PR.
 |---|---|---|
 | `issue.md` | `atta start` / `atta create` | Título, cuerpo y comentarios del autor y del operador, citados con `> `. El cuerpo se corta en 64 KB con la nota «(cuerpo truncado: N bytes)». Los comentarios del operador con `<!-- atta factory=<id> -->` (o el viejo `<!-- atta -->`) aparecen como «Atta» |
 | `feedback-<k>.md` | Tú, con `atta feedback`, `/atta <texto>` o «Responder» en el hormiguero | Tu texto sin cambios; la Cortadora lo lee en la siguiente ronda |
+| `env-<rol>-<etapa>[-<ronda>].md` | Cualquier agente que escribe archivos | Reporte opcional de un entorno roto (archivo que falta, herramienta que falla sin error, credencial, guard que niega algo necesario): qué falló, el error exacto y qué hizo en su lugar. No reemplaza su artefacto ni su veredicto y no cambia el flujo; el hormiguero lo muestra en los avisos del job con su primera línea. Cada prompt le da al agente la ruta exacta |
 | `round-N/review-<r>-retry.md` | El mismo reviewer | Único reintento de una revisión inválida |
 | `build-missing.md`, `review-missing.md` | `atta next` | Nota de por qué el job pasó a `needs-human` tras dos corridas sin el artefacto; no gasta ronda |
 | `round-N/refute.md` | Refutador | `REFUTE: UPHELD\|REFUTED\|PARTIAL`, `## Summary` y una línea `- UPHELD\|REFUTED <reviewer> <path:line> — motivo` por cada hallazgo blocker o major (en la duda, `UPHELD`); `refute-retry.md` es su único reintento (sección 2.5) |
@@ -3077,7 +3079,8 @@ Y, para un comando de configuración aprobable:
   fuera de cualquier carpeta `.git`;
 - exactamente uno de los artefactos del job en `atta/jobs/<id>/` de un job activo: `intake.md`,
   `spec.md`, `spec-review.md`, `decision.md`, `feedback-<x>.md`, `round-<N>/build.md`,
-  `round-<N>/review-<x>.md`, `round-<N>/refute.md`, `round-<N>/refute-retry.md`;
+  `round-<N>/review-<x>.md`, `round-<N>/refute.md`, `round-<N>/refute-retry.md` y
+  `env-<x>.md` (el reporte de entorno de un agente, sección 11);
 - fuera del proyecto, dentro de la carpeta temporal del sistema (nunca la raíz de una unidad ni tu
   carpeta de usuario).
 
