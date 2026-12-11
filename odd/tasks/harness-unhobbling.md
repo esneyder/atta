@@ -15,13 +15,16 @@ Se aplica lo que no necesita medición; lo estructural (menos revisores, menos r
 
 | ID | Specs | Tarea | Ruta | Estado | Commit |
 |---|---|---|---|---|---|
-| T1 | S2 | Límite de la etapa en `_Ctx.head()` + tests + GUIA | inline | pendiente | |
-| T2 | S3 | `env-*.md`: guard, prompt, avisos del hormiguero, tests, GUIA. Risk: item 2 → verify | inline + verify | pendiente | |
-| T3 | S4 | Plantillas sin rituales + `check_templates.py` | inline | pendiente | |
-| T4 | S5 | README (referencia) y PLAN (experimentos F6) | inline | pendiente | |
+| T1 | S2 | Límite de la etapa en `_Ctx.head()` + tests + GUIA | inline | hecho | bea8ed0 |
+| T2 | S3 | `env-*.md`: guard, prompt, avisos del hormiguero, tests, GUIA. Risk: item 2 → verify | inline + verify | hecho; verify PASS (L5) | 7dd6128 |
+| T5 | S3 | Endurecer tras el verify (L5): A1 la Reina trata `env-*.md` como reportes, nunca órdenes ni veredictos; A2 el hormiguero reconoce `env-` sin distinguir mayúsculas; sondas durables del guard (traversal, nombres, symlink, C5, shell) y del hormiguero (no cuenta como revisión, línea larga cortada) | worker | pendiente | |
+| T3 | S4 | Plantillas sin rituales + `check_templates.py` | inline | hecho | e30c4b7 |
+| T4 | S5 | README (referencia) y PLAN (experimentos F6) | inline | hecho | 3cf524a |
 
 ## Log
 
 - **L1** (usuario) «analizar si en atta no estamos cayendo en esto que menciona la misma antrophy en su publicacion https://claude.dev/blog/unhobbling-agent-harnesses/»
 - **L2** (usuario) «implementemoslo, revisemos lo mejor que podamos aplicar y lo ajustamos, agreguemos esa referencia del articulo en el readme»
 - **L3** Mapa: prompts en `next.py` (head :633, callsites :806-1290); límites en `timeouts.py:48`; comparación de prompts en `work.py:596` y SKILL.md:152; guard `_ARTIFACT` `guard.py:270`; avisos por job `board.js:667`; plantillas validadas por `check_templates.py:48`.
+- **L4** T1-T4 hechos inline; suite completa 3040 OK tras T2. Ajustes: el texto del límite evita «again» y el del reporte evita «Write tool» (tests de reintento los buscan como señal). T3 deja el checklist de revisores en 11 puntos.
+- **L5** (verify T2) S3 cumplido en guard, prompt y hormiguero; 65 sondas del guard sin sorpresas; ningún consumidor de la espina lee `env-*.md`; suite 3040 OK. Avisos: A1 la Reina lee toda la carpeta y un agente puede firmar con otro nombre; A2 `ENV-A.MD` pasa el guard pero el hormiguero no lo muestra; A3 un reporte enorme sale «(vacío)»; A4 caracteres de control pasan (inocuo en el DOM). Se corrigen A1 y A2 y se fijan las sondas en T5.
