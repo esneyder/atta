@@ -1058,9 +1058,10 @@ def _gate(c: _Ctx) -> dict:
         return _gate_run(c)
     if _first_line(checks) == "GATE: PASS":
         return _run("advance", c.jid, "review")
-    if gate.report_kind(checks) in (gate.KIND_CONFIG, gate.KIND_BASE):
+    if gate.report_kind(checks) in (gate.KIND_CONFIG, gate.KIND_BASE, gate.KIND_ENV):
         # T9: a configuration failure is for a person; it never spends a round. U8: neither
         # does a red base (every failing check also fails on the base the job started from).
+        # S2: nor does `env` (a check timed out or exited 127 again on its rerun).
         return _run("advance", c.jid, "needs-human")
     return _rework(c.job, c.cfg)
 
@@ -1087,7 +1088,7 @@ def _gate_config_retry(c: _Ctx) -> dict | None:
         return None
     problems = gate.config_problems(c.root, c.cfg)
     old = (c.job.get("gate_failure") or {}).get("config_hash")
-    changed = bool(old) and old != gate.config_hash(c.root)  # S3: checks.json/rules changed
+    changed = bool(old) and old != gate.config_hash(c.root, c.cfg.get("integration_branch") or "develop")  # S3: checks.json/rules changed
     if problems and not changed:
         return {"action": "wait", "reason": (
             "El Filtro está detenido por configuración y no gasta ronda; cuando lo corrijas, "

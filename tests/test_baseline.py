@@ -181,11 +181,11 @@ class PerCheckResultsTests(BaselineBase):
     def test_the_cache_stores_pass_or_fail_per_check_in_run_order(self):
         self.set_checks([{"name": "lint", "run": f'{PY} "{self.script}"', "shell": SHELL},
                          {"name": "tests", "run": f'{PY} "{self.script}"', "shell": SHELL}])
-        self.set_plan(1, 1)  # lint red on attempt 1 and 2 (fail-fast: tests never ran)
+        self.set_plan(1, 0, 1, 0)  # lint red on both attempts; tests (run after it) green
         result = self.check()
-        self.assertEqual(result["checks"], {"lint": "fail"})
+        self.assertEqual(result["checks"], {"lint": "fail", "tests": "pass"})
         cached = json.loads(self.cache_file().read_text(encoding="utf-8"))
-        self.assertEqual(cached["checks"], {"lint": "fail"})
+        self.assertEqual(cached["checks"], {"lint": "fail", "tests": "pass"})
         self.assertEqual(self.failing(), ["lint"])
 
     def test_a_green_base_has_no_failing_checks(self):

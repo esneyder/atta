@@ -1140,6 +1140,14 @@ class GateTest(NextBase):
         self.assertEqual({k: self.job[k] for k in ("gate_rounds", "total_rounds")},
                          {k: before[k] for k in ("gate_rounds", "total_rounds")})
 
+    # S2: an env FAIL (timeout or exit 127 that survived the rerun) is for a person too.
+    def test_env_fail_goes_to_needs_human_with_budget_left_and_spends_no_round(self):
+        self.write("round-1/checks.md", "GATE: FAIL\nCOMMIT: abc\nKIND: env\n")
+        before = dict(self.job)
+        self.assertEqual(self.decide(), self.run_action("advance", JID, "needs-human"))
+        self.assertEqual({k: self.job[k] for k in ("gate_rounds", "total_rounds")},
+                         {k: before[k] for k in ("gate_rounds", "total_rounds")})
+
     def test_code_fail_goes_back_to_build(self):
         self.write("round-1/checks.md", "GATE: FAIL\nCOMMIT: abc\nKIND: code\n")
         self.assertEqual(self.decide(), self.run_action("advance", JID, "build"))
