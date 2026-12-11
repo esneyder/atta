@@ -87,22 +87,32 @@ Shell commands: denied
     include.*|includeIf.*|core.hooksPath|core.sshCommand|core.fsmonitor|core.gitProxy|
     core.askPass|http.*|credential.*` (also through `--config-env`, separated or not);
     `git config` (L20, L23, L25) parses options as git does: they stop at the first positional
-    (after an optional subcommand) and at `--`, and every later token is positional. Agents
+    (after an optional subcommand) and at `--`, and every later token is positional; a `--` that
+    is the FIRST argument is only skipped (git 2.54 keeps parsing options after it, and `get`/`set`
+    are then plain keys; B12), so `git config -- --add k v` and `-- -e` are judged as
+    `--add k v` and `-e`. Agents
     (`ctx.subagent`) get it read-only: allowed only with a read action BEFORE the first positional
     (`--get`, `--get-all`, `--get-regexp`, `--get-urlmatch`, `--list`/`-l`), the subcommands
     `get`/`list`, or exactly one positional (a bare `<key>`), with at most two positionals and the
     read modifiers `--show-origin|--show-scope|--show-names|--name-only|--null|-z|--includes|
     --no-includes|--global|--system|--local|--worktree|--file|-f|--blob|--type|-t|--bool|--int|
     --bool-or-int|--bool-or-str|--path|--expiry-date|--no-type|--default|--fixed-value|--all|
-    --regexp|--url`; set, unset, add, replace-all, rename-section, remove-section, edit/-e,
+    --regexp|--url` and the `--no-<local|name-only|system|worktree|blob|fixed-value>` forms
+    (also accepted in the main session); set, unset, add, replace-all, rename-section, remove-section, edit/-e,
     `<key> <value>`, `--comment`, `--value`, `--get-color*`, `--help`, any unknown, grouped or
     ambiguous option (long options match by unique prefix, as in git: `--fil`, `--commen`) are
     denied; so is any `git config` argument with `$`, a backtick, `{`, `*`, `?` or `[` (T18 A-1:
-    shell expansion or globbing, checked on the tokens and on the raw text after `config`, since
-    the tokenizer splits on `{` and backticks; reads included, a quoted literal looks the same).
+    shell expansion or globbing, checked on the tokens and on the raw text after `config` up to
+    the end of the simple command: past redirections (`2>&1`, `>f`, `<f`) and backslash-newline
+    continuations (B13), stopping only at `;`, `|`, `&&`, `||`, `&`, an unescaped newline or `)`;
+    reads included, a quoted literal looks the same, and a closing backtick
+    (``n=`git config --get user.name` ``) is denied too: use `$(git config --get user.name)`).
+    Agents also cannot run `git config` through `xargs` (any options, `env`, `--`; B14): xargs
+    appends stdin to the command, so the key and value are not what the guard read.
     In EVERY session `-e`/`--edit` (and unique prefixes) and the `edit` subcommand are denied (B11:
     an editor that writes can add `include.path`). The main (human) session may write config, but
-    only KEY positions are checked (A-3): the key of `key value` (values like `user.name core` are
+    only KEY positions are checked (A-3; A-1 scope: the expansion rule is for agents only, the
+    main session still accepts `git config $A`, a documented limit): the key of `key value` (values like `user.name core` are
     fine), both names of `--rename-section old new`, the name of `--remove-section`, the key of
     `--unset`/`set`/`unset`; a key or section is denied when it starts with a protected key:
     `alias.*`, `remote.*`, `url.*`, `include.*`, `includeIf.*`, `core.hooksPath|sshCommand|
@@ -1651,6 +1661,15 @@ def _check_words(words: list[str], ctx: _Ctx, powershell: bool, depth: int) -> N
             if a in ("-S", "--split-string") and j + 1 < len(args):
                 sub(" ".join(args[j + 1:]), False)
                 return
+    if name == "xargs" and ctx.subagent:
+        # B14: xargs appends stdin to the command line, so `git config` could get a key/value
+        # nobody reviewed; agents never need it (reads take the key literally), so deny it all.
+        words = [w.lower() for a in args for w in a.split()]
+        for j, w in enumerate(words):
+            if _cmd_name(w) == "git" and "config" in words[j + 1:]:
+                raise Deny("git config no está permitido a través de xargs para los agentes de "
+                           "Atta: xargs agrega entradas al comando y el guard no puede revisar "
+                           "la clave; escribe git config --get <clave> sin xargs.")
     tail = _wrapper_tail(name, args)
     if tail is not None:
         return _check_words(tail, ctx, powershell, depth)
@@ -2276,7 +2295,8 @@ _CONFIG_READ_FLAGS = {
     "--global", "--system", "--local", "--worktree", "--file", "--blob", "--type", "--bool",
     "--int", "--bool-or-int", "--bool-or-str", "--path", "--expiry-date", "--no-type",
     "--default", "--fixed-value", "--all", "--regexp", "--url", "--no-global", "--no-file",
-    "--no-default", "--no-comment", "--no-null"}
+    "--no-default", "--no-comment", "--no-null", "--no-local", "--no-name-only", "--no-system",
+    "--no-worktree", "--no-blob", "--no-fixed-value"}
 _CONFIG_WRITE_FLAGS = {
     "--add", "--replace-all", "--unset", "--unset-all", "--remove-section", "--rename-section",
     "--edit", "--comment", "--value", "--append", "--get-color", "--get-colorbool", "--help",
@@ -2309,16 +2329,23 @@ def _config_long(name: str) -> str | None:
 def _config_parse(rest: list[str]) -> tuple[set[str], str, list[str]]:
     """(flags seen before the first positional, subcommand, positionals) the way git parses:
     options stop at the first non-option (after an optional subcommand) and at `--`; every later
-    token is positional. Unknown or ambiguous options raise Deny."""
+    token is positional. A `--` that is the FIRST argument is only skipped (git 2.54 keeps
+    parsing options after it, and `get`/`set`... are then plain keys, B12); a later `--` ends the
+    options. Unknown or ambiguous options raise Deny."""
     flags: set[str] = set()
     sub = ""
     positional: list[str] = []
     stopped = False
+    no_sub = False
     i = 0
     while i < len(rest):
         a = rest[i]
+        if i == 0 and a == "--":
+            no_sub = True
+            i += 1
+            continue
         if stopped or a == "-" or not a.startswith("-"):
-            if not stopped and not sub and a.lower() in _CONFIG_SUBCOMMANDS:
+            if not stopped and not sub and not no_sub and a.lower() in _CONFIG_SUBCOMMANDS:
                 sub = a.lower()
             else:
                 stopped = True
@@ -2371,17 +2398,43 @@ def _config_protected(token: str) -> bool:
 
 # `$`, backtick, brace and glob characters: a word the shell rewrites before git sees it.
 _CONFIG_EXPANSION = re.compile(r"[$`{*?\[]")
-# From the word `config` to the end of that simple command (the next separator or redirection).
-_CONFIG_TAIL = re.compile(r"\bconfig\b([^;|&<>)\n]*)")
+_CONFIG_WORD = re.compile(r"\bconfig\b")
+
+
+def _config_tails(raw: str):
+    """The raw text after each word `config`, up to the end of that simple command: redirections
+    (`2>&1`, `>f`, `<f`, `&>f`), quoted text and backslash-newline continuations are part of it;
+    only a real separator (`;`, `|`, `&&`, `||`, `&`, an unescaped newline, `)`) ends it."""
+    for m in _CONFIG_WORD.finditer(raw):
+        i, quote, out = m.end(), "", []
+        while i < len(raw):
+            c = raw[i]
+            if c == "\\" and quote != "'" and i + 1 < len(raw):
+                out.append(raw[i:i + 2])
+                i += 2
+                continue
+            if quote:
+                if c == quote:
+                    quote = ""
+            elif c in "'\"":
+                quote = c
+            elif c in ";|)\n":
+                break
+            elif c == "&" and not (raw[i - 1] in "<>" or raw[i + 1:i + 2] == ">"):
+                break
+            out.append(c)
+            i += 1
+        yield "".join(out)
 
 
 def _config_expands(rest: list[str], raw: str) -> bool:
     """True when a `git config` argument carries shell expansion or globbing. The tokenizer splits
     on `{`, `}`, backticks and parentheses, so the raw text after the word `config` is searched
-    too; a quoted literal (`'^a.*'`) cannot be told from an expansion once quotes are gone and is
-    denied as well."""
+    too, past redirections and line continuations (B13); a quoted literal (`'^a.*'`) cannot be
+    told from an expansion once quotes are gone and is denied as well. A closing backtick
+    (``n=`git config --get user.name` ``) is denied too: write `$(git config --get user.name)`."""
     return (any(_CONFIG_EXPANSION.search(a) for a in rest)
-            or any(_CONFIG_EXPANSION.search(m.group(1)) for m in _CONFIG_TAIL.finditer(raw)))
+            or any(_CONFIG_EXPANSION.search(t) for t in _config_tails(raw)))
 
 
 def _config_targets(flags: set[str], sub: str, positional: list[str]) -> list[str]:

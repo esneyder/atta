@@ -2470,6 +2470,85 @@ class HeadlessAgentTests(GuardBase):
             with self.subTest(command=command):
                 self.assertEqual(self.decide(command, agent_id="a1")[0], "deny")
 
+    # ---- T20 (L28): B12 leading `--`, B13 expansions after redirections, B14 xargs
+
+    B12_DENIED = (
+        "git config -- --add include.path /tmp/evil.cfg",
+        "git config -- --rename-section e include",
+        "git config -- --rename-section include e",
+        "git config -- --unset include.path", "git config -- --unset-all include.path",
+        "git config -- --remove-section remote.origin",
+        "git config -- --replace-all url./tmp/e.insteadOf x",
+        "git config -- -e", "git config -- --edit", "git config -- --ed",
+        "git config -- -f x --edit", "git config -- --global --add remote.origin.url /tmp/e",
+        "git config -- --file f include.path /tmp/evil.cfg",
+        "git config -- --type path include.path /tmp/evil.cfg",
+        "git config -- --comment c include.path /x", "git config -- -le")
+
+    def test_b12_leading_double_dash_keeps_parsing_options_like_git(self):
+        for command in self.B12_DENIED:
+            for who in self.SESSIONS:
+                with self.subTest(command=command, who=who):
+                    self.assertConfigDenied(command, **who)
+        for command in ("git config -- --add user.name X", "git config -- -l",
+                        "git config -- --get user.name", "git config -- -- user.name"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))  # main session
+        for command in ("git config -- --get user.name", "git config -- -l"):  # PRESERVE
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_id="a1"))
+        for who in self.SESSIONS[1:]:  # agents: a write stays a write
+            with self.subTest(who=who):
+                self.assertConfigDenied("git config -- --add user.name X", **who)
+
+    B13_DENIED = (
+        "git config include.path 2>&1 {/tmp/evil.cfg,x}",
+        "git config include.path >/dev/null {/tmp/evil.cfg,x}",
+        "git config include.path </dev/null `echo /tmp/evil.cfg`",
+        "git config --get user.name 2>&1 $(echo x)",
+        "git config include.path \\\n{/tmp/evil.cfg,x}",
+        "git config include.path 2> /dev/null {/tmp/evil.cfg,x}",
+        "git config e.x &>/dev/null {a,b}")
+
+    def test_b13_agents_expansion_after_redirection_or_continuation_is_denied(self):
+        for command in self.B13_DENIED:
+            for who in self.SESSIONS[1:]:
+                with self.subTest(command=command, who=who):
+                    self.assertConfigDenied(command, **who)
+        for command in ("git config --get user.name 2>&1", "git config --get user.name >/dev/null",
+                        "git config --list 2>&1 | grep -c {x}; echo hi",
+                        "git config --get user.name; echo {a,b}",
+                        "git config --get user.name && echo $HOME",
+                        "git config --get user.name\necho {a,b}",
+                        "git config --get user.name & echo {a,b}",
+                        "echo $(git config --get user.name)"):  # PRESERVE
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_id="a1"))
+
+    B14_DENIED = (
+        "echo /tmp/evil.cfg | xargs git config include.path",
+        "echo x | xargs -n1 git config --get",
+        "printf 'a\\n' | xargs -I{} git config {} y",
+        "echo x | xargs env git config include.path",
+        "echo x | xargs -- git config e.x")
+
+    def test_b14_agents_git_config_fed_by_xargs_is_denied(self):
+        for command in self.B14_DENIED:
+            for who in self.SESSIONS[1:]:
+                with self.subTest(command=command, who=who):
+                    got = self.decide(command, **who)
+                    self.assertIsNotNone(got)
+                    self.assertEqual(got[0], "deny")
+        for command in ("echo a | xargs echo", "git config --get user.name | xargs echo"):  # PRESERVE
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, agent_id="a1"))
+
+    def test_advisory_no_forms_accepted_in_main_like_git(self):
+        for flag in ("--no-local", "--no-name-only", "--no-system", "--no-worktree",
+                     "--no-blob", "--no-fixed-value"):
+            with self.subTest(flag=flag):
+                self.assertIsNone(self.decide(f"git config {flag} --get user.name"))
+
     def test_l16_guard_forms_are_denied_with_a_reason(self):
         for command in self.L16_DENIED:
             with self.subTest(command=command):
