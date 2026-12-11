@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import support  # noqa: F401
-from atta.spine import flow, store
+from atta.spine import flow, machine, store
 from atta.spine.events import read_events
 from flow_support import (
     BASE_MAIN,
@@ -565,3 +565,78 @@ class AwaitingMergeTests(HandoffBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NeedsHumanMergedTests(HandoffBase):
+    """S5: a needs-human job whose PR a person already merged finishes as merged."""
+
+    def setUp(self):
+        super().setUp()
+        code, out, err = self.handoff()
+        self.assertEqual((code, err), (0, ""), out)
+        self.sha = self.gated_sha()
+        machine.advance(self.store, JID, "needs-human")
+        self.gh_n = len(self.gh_calls())
+
+    def events(self):
+        return read_events(self.store.job_dir(JID))
+
+    def test_merged_pr_finishes_the_job_like_a_human_merge(self):
+        self.set_pr(state="MERGED", headRefOid=self.sha)
+        code, out, err = self.merge()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(out, f"El PR #101 ya está mergeado en develop; la Reina cierra el ciclo "
+                              f"de {JID}.\nEl PR #101 quedó integrado en develop.\n")
+        self.assertEqual(self.job()["stage"], "merged")
+        self.assertEqual(self.stages()[-2:], [("awaiting-merge", "needs-human"),
+                                              ("needs-human", "merged")])
+        self.assertEqual(self.merge_md(), f"MERGE: DONE\nCOMMIT: {self.sha}\n\n## Summary\n\n"
+                                          "El PR #101 quedó integrado en develop.\n")
+        self.assertEqual(self.gh_by("pr", "merge"), [])
+        self.assertEqual(self.state()["issues"]["12"]["state"], "CLOSED")
+        self.assertEqual([c[:2] for c in self.gh_calls()[self.gh_n:]][0], ["pr", "view"])
+
+    def test_open_pr_stays_in_needs_human_untouched(self):
+        job_json = (self.store.job_dir(JID) / "job.json").read_bytes()
+        events = self.events()
+        code, out, err = self.merge()
+        self.assertEqual(self.job()["stage"], "needs-human")
+        self.assertEqual((self.store.job_dir(JID) / "job.json").read_bytes(), job_json)
+        self.assertEqual(self.events(), events)
+        self.assertFalse((self.store.job_dir(JID) / "merge.md").exists())
+        self.assertEqual(self.gh_by("pr", "merge"), [])
+        self.assertEqual([c[:2] for c in self.gh_calls()[self.gh_n:]], [["pr", "view"]])
+
+    def test_closed_unmerged_pr_stays_in_needs_human(self):
+        self.set_pr(state="CLOSED")
+        events = self.events()
+        self.merge()
+        self.assertEqual(self.job()["stage"], "needs-human")
+        self.assertEqual(self.events(), events)
+
+    def test_open_pr_is_refused_cleanly_not_through_the_approve_check(self):
+        """B1: `atta merge` on needs-human without a valid merged PR says so and touches nothing."""
+        job_json = (self.store.job_dir(JID) / "job.json").read_bytes()
+        code, out, err = self.merge()
+        self.assertEqual(code, 2, (out, err))
+        self.assertIn("needs-human", err)
+        self.assertIn("no está fusionado", err)
+        self.assertNotIn("APPROVE", err)
+        self.assertNotIn("Transición ilegal", err)
+        self.assertEqual((self.store.job_dir(JID) / "job.json").read_bytes(), job_json)
+
+    def test_pr_merged_into_another_base_is_refused_cleanly(self):
+        self.set_pr(state="MERGED", baseRefName="main", headRefOid=self.sha)
+        job_json = (self.store.job_dir(JID) / "job.json").read_bytes()
+        code, out, err = self.merge()
+        self.assertEqual(code, 2, (out, err))
+        self.assertIn("no está fusionado", err)
+        self.assertEqual((self.store.job_dir(JID) / "job.json").read_bytes(), job_json)
+        self.assertEqual(self.job()["stage"], "needs-human")
+
+    def test_merged_pr_with_an_unreadable_head_sha_is_not_an_illegal_transition(self):
+        self.set_pr(state="MERGED", headRefOid="nope")
+        code, out, err = self.merge()
+        self.assertEqual(code, 2, (out, err))
+        self.assertNotIn("Transición ilegal", err)
+        self.assertEqual(self.job()["stage"], "needs-human")

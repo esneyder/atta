@@ -82,6 +82,9 @@ DEFAULTS = {
 # that never saw it): `red_base` (`off` | `warn` | `enforce`, P1): the Filtro runs the tests the
 # job adds or changes on the base and one of them must fail there (see baseline.red_on_base);
 # `warn` leaves a notice and spends no round, `enforce` returns a round to the Cortadora.
+# Optional key of `gate`, not defaulted here (absent = no limit): `heavy_slots` (integer >= 1, S3):
+# at most that many checks marked `"heavy": true` in checks.json run at once on this machine (a
+# file-lock semaphore under `<jobs>/.locks`, shared by every job, the gate and the baseline).
 # Optional key of `gate`, not defaulted here (absent = off): `bugfix_red` (`off` | `enforce`, S4);
 # with `enforce` the job of a bug-labelled issue must add or change tests that fail on the base
 # (see baseline.py and gate.py).
@@ -246,6 +249,10 @@ def validate(cfg: dict) -> dict:
     if gate.get("red_base", "warn") not in RED_BASE_MODES:
         raise _err(f"gate.red_base «{gate.get('red_base')}» no es válido "
                    f"(usa: {', '.join(RED_BASE_MODES)}).")
+    if "heavy_slots" in gate:
+        slots = gate["heavy_slots"]
+        if isinstance(slots, bool) or not isinstance(slots, int) or slots < 1:
+            raise _err("gate.heavy_slots debe ser un entero mayor que 0.")
     prices = cfg["prices_usd_per_mtok"]
     if not isinstance(prices, dict):
         raise _err("prices_usd_per_mtok debe ser un objeto.")

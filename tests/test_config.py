@@ -26,6 +26,18 @@ class ConfigTests(TempDirMixin, unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             config.validate(config.with_defaults({"labels": {"bug": ""}}))
 
+    def test_heavy_slots_is_optional_and_a_positive_integer(self):  # S3
+        self.assertNotIn("heavy_slots", config.with_defaults({})["gate"])
+        config.validate(config.with_defaults({}))
+        for ok in (1, 3):
+            config.validate(config.with_defaults({"gate": {"heavy_slots": ok}}))
+        for bad in (0, -1, 1.5, "2", True, None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(config.ConfigError) as ctx:
+                    config.validate(config.with_defaults({"gate": {"heavy_slots": bad}}))
+                self.assertIn("gate.heavy_slots debe ser un entero mayor que 0.",
+                              str(ctx.exception))
+
     def test_repo_config_loads_with_defaults(self):
         cfg = config.load_config()
         self.assertEqual(cfg["integration_branch"], "develop")

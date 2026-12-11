@@ -99,6 +99,19 @@ def gate_base_stopped(reason: str | None = None, job: dict | None = None,
     return text
 
 
+def gate_env_stopped(reason: str | None = None) -> str:
+    """S2: the Filtro stopped on the environment (gate → needs-human, no round spent)."""
+    text = ("El Filtro se detuvo por el entorno, no por el código del job: un check agotó el "
+            "tiempo o su comando no existe aun al reintentar. Revisa la máquina (red, "
+            "herramientas, carga) y no gasta ronda.")
+    return f"{text} {reason}" if reason else text
+
+
+def gate_env_retry() -> str:
+    """S2: the environment is fine again; the Filtro runs again in the same round."""
+    return "El entorno ya está listo: el Filtro vuelve a correr en la misma ronda."
+
+
 def gate_base_retry() -> str:
     """U8: the person fixed the base; the Filtro runs again in the same round."""
     return "La base ya está arreglada: el Filtro vuelve a correr en la misma ronda."
@@ -270,6 +283,9 @@ def for_transition(job: dict, frm: str, to: str, integration_branch: str = "deve
             reason = failure.get("reason")
             return gate_base_stopped(reason if isinstance(reason, str) else None, job,
                                      integration_branch)
+        if isinstance(failure, dict) and failure.get("kind") == "env":
+            reason = failure.get("reason")
+            return gate_env_stopped(reason if isinstance(reason, str) else None)
         return rounds_exhausted(job["gate_rounds"])
     if frm == "spec-review" and to == "needs-human":
         return vigia_revise_cap(int(job.get("spec_reviews") or 0))
@@ -277,6 +293,8 @@ def for_transition(job: dict, frm: str, to: str, integration_branch: str = "deve
         failure = job.get("gate_failure")
         if isinstance(failure, dict) and failure.get("kind") == "base":
             return gate_base_retry()
+        if isinstance(failure, dict) and failure.get("kind") == "env":
+            return gate_env_retry()
         return gate_config_retry()
     if frm == "approve" and to == "merging":
         return reina_approved(job["pr"])

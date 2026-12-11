@@ -15,7 +15,7 @@ from unittest import mock
 import support  # noqa: F401
 from support import TempDirMixin
 
-from atta.spine import config, events, gate, machine, memory, store
+from atta.spine import config, events, gate, github, machine, memory, store
 from atta.spine import next as nxt
 from atta.spine.timeutil import from_iso
 
@@ -68,6 +68,10 @@ class NextBase(TempDirMixin, unittest.TestCase):
         self.dir = self.jobs.job_dir(JID)
         self.dir.mkdir(parents=True)
         self.wt = self.root / ".worktrees" / JID
+        # S5: a needs-human job with a PR asks GitHub; never reach the real one from a test.
+        patcher = mock.patch.object(github, "merge_state", return_value={"state": "OPEN"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def set(self, **fields):
         self.job.update(fields)
@@ -106,6 +110,69 @@ class NextBase(TempDirMixin, unittest.TestCase):
         if then:
             action["then"] = then
         return action
+
+
+class NeedsHumanMergedTest(NextBase):
+    """S5: a needs-human job with a PR asks GitHub once; MERGED sends it to `atta merge`."""
+
+    def pr_state(self, state="OPEN", **job):
+        self.set(stage="needs-human", **job)
+        return mock.patch.object(github, "merge_state", return_value={
+            "state": state, "baseRefName": "develop", "headRefName": self.job["branch"],
+            "headRefOid": "a" * 40})
+
+    def test_merged_pr_runs_merge(self):
+        with self.pr_state("MERGED", pr=41) as view:
+            self.assertEqual(self.decide(), self.run_action("merge", JID))
+        view.assert_called_once_with(41)
+
+    def test_open_or_closed_pr_keeps_waiting_with_one_query(self):
+        for state in ("OPEN", "CLOSED"):
+            with self.pr_state(state, pr=41) as view:
+                action = self.decide()
+            self.assertEqual(action, {"action": "wait", "reason": nxt._WAIT["needs-human"]})
+            view.assert_called_once_with(41)
+
+    def test_no_pr_waits_without_asking_github(self):
+        with self.pr_state("MERGED", pr=None) as view:
+            action = self.decide()
+        self.assertEqual(action, {"action": "wait", "reason": nxt._WAIT["needs-human"]})
+        view.assert_not_called()
+
+    def test_unreadable_pr_keeps_waiting(self):
+        self.set(stage="needs-human", pr=41)
+        with mock.patch.object(github, "merge_state", side_effect=github.GhError("sin red")):
+            self.assertEqual(self.decide()["action"], "wait")
+
+    def test_pr_merged_into_another_base_or_branch_keeps_waiting(self):
+        """B1: the same identity check as `atta merge` (base, head branch, fork); else `merge`
+        would be asked every pass and refused every time."""
+        wait = {"action": "wait", "reason": nxt._WAIT["needs-human"]}
+        branch = self.job["branch"]
+        for fields in ({"baseRefName": "main", "headRefName": "otra"},
+                       {"baseRefName": "develop", "headRefName": "otra"},
+                       {"baseRefName": "main", "headRefName": branch},
+                       {"baseRefName": "develop", "headRefName": branch,
+                        "isCrossRepository": True}):
+            self.set(stage="needs-human", pr=41)
+            state = {"state": "MERGED", "headRefOid": "a" * 40, **fields}
+            with mock.patch.object(github, "merge_state", return_value=state):
+                self.assertEqual(self.decide(), wait, fields)
+
+    def test_merged_pr_with_the_right_identity_runs_merge(self):
+        self.set(stage="needs-human", pr=41)
+        state = {"state": "MERGED", "baseRefName": "develop", "headRefName": self.job["branch"],
+                 "headRefOid": "a" * 40}
+        with mock.patch.object(github, "merge_state", return_value=state):
+            self.assertEqual(self.decide(), self.run_action("merge", JID))
+
+    def test_merged_pr_without_a_readable_head_sha_keeps_waiting(self):
+        """B1: a non-SHA headRefOid would make the finish escalate needs-human → needs-human."""
+        self.set(stage="needs-human", pr=41)
+        state = {"state": "MERGED", "baseRefName": "develop", "headRefName": self.job["branch"],
+                 "headRefOid": "nope"}
+        with mock.patch.object(github, "merge_state", return_value=state):
+            self.assertEqual(self.decide()["action"], "wait")
 
 
 class StageLimitPromptTest(NextBase):
@@ -1135,6 +1202,14 @@ class GateTest(NextBase):
     # U8: a base FAIL is for a person like a config one: needs-human, never a round.
     def test_base_fail_goes_to_needs_human_with_budget_left_and_spends_no_round(self):
         self.write("round-1/checks.md", "GATE: FAIL\nCOMMIT: abc\nKIND: base\n")
+        before = dict(self.job)
+        self.assertEqual(self.decide(), self.run_action("advance", JID, "needs-human"))
+        self.assertEqual({k: self.job[k] for k in ("gate_rounds", "total_rounds")},
+                         {k: before[k] for k in ("gate_rounds", "total_rounds")})
+
+    # S2: an env FAIL (timeout or exit 127 that survived the rerun) is for a person too.
+    def test_env_fail_goes_to_needs_human_with_budget_left_and_spends_no_round(self):
+        self.write("round-1/checks.md", "GATE: FAIL\nCOMMIT: abc\nKIND: env\n")
         before = dict(self.job)
         self.assertEqual(self.decide(), self.run_action("advance", JID, "needs-human"))
         self.assertEqual({k: self.job[k] for k in ("gate_rounds", "total_rounds")},

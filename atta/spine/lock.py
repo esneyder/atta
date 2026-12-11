@@ -4,6 +4,9 @@ C7 lock order, the only one allowed (a lower rank is never taken while holding a
     1. base lock  `<jobs>/.locks/base-<branch>.lock`  merges, rework and the sync with the base
     2. job lock   `<job_dir>/.lock`                   job.json / events.jsonl writes
     3. git lock   `<jobs>/.locks/git.lock`            fetch / worktree add|remove on the main checkout
+    4. heavy slot `<jobs>/.locks/heavy-<i>.lock`      one of `gate.heavy_slots` slots, held only
+                                                       around ONE heavy check (S3); a leaf: nothing
+                                                       else is taken inside it
 The git lock is a leaf: held only around the git command, never while waiting for anything else.
 Never hold the base lock while waiting for a person or an LLM. The base and git locks are reentrant per thread
 (a flow that already holds the base lock may call a helper that takes it again); job_lock is NOT
@@ -19,7 +22,7 @@ import os
 import re
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 LOCK_NAME = ".lock"
@@ -82,7 +85,7 @@ class LockOrderError(RuntimeError):
     """A lock was requested against the documented order (base → job → git)."""
 
 
-RANK_BASE, RANK_JOB, RANK_GIT = 1, 2, 3
+RANK_BASE, RANK_JOB, RANK_GIT, RANK_HEAVY = 1, 2, 3, 4
 _local = threading.local()
 
 
@@ -166,4 +169,39 @@ def git_lock(jobs_root: str | Path, timeout: float = GIT_LOCK_WAIT_S, poll: floa
                  f"El checkout principal está ocupado por otra operación de git (lock {path}). "
                  f"Esperé {timeout:g} s; vuelve a intentarlo.", reentrant=True,
                  timeout_error=LockBusy):
+        yield
+
+
+HEAVY_WAIT_S = 3 * 3600.0  # a heavy check ahead of us may take long; then LockBusy (retry later)
+
+
+@contextmanager
+def heavy_slot(jobs_root: str | Path, slots: int, timeout: float = HEAVY_WAIT_S,
+               poll: float = 0.2):
+    """S3: hold one of `slots` machine-wide slots (`<jobs>/.locks/heavy-<i>.lock`) while a heavy
+    check runs, so at most `slots` of them run at once across every job and process. Waits up to
+    `timeout` for a free slot, then LockBusy (nothing was run; the command can be repeated)."""
+    if isinstance(slots, bool) or not isinstance(slots, int) or slots < 1:
+        raise ValueError("heavy_slot: slots debe ser un entero mayor que 0.")
+    locks = Path(jobs_root) / LOCKS_DIR
+    locks.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout
+    with ExitStack() as stack:
+        while True:
+            for i in range(slots):
+                path = locks / f"heavy-{i}.lock"
+                try:
+                    stack.enter_context(_locked(path, RANK_HEAVY, 0, poll, "", reentrant=False,
+                                                timeout_error=LockBusy))
+                except LockBusy:
+                    continue
+                break
+            else:
+                if time.monotonic() >= deadline:
+                    raise LockBusy(f"Los {slots} huecos de checks pesados siguen ocupados "
+                                   f"(locks en {locks}). Esperé {timeout:g} s; vuelve a "
+                                   "intentarlo cuando termine otro.")
+                time.sleep(poll)
+                continue
+            break
         yield

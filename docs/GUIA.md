@@ -80,6 +80,7 @@ hormiguero de dos vistas, `atta feedback` y la mejora de la experiencia de uso (
 | El costo de cada corrida del conductor llega al job y al hormiguero | ✅ U6 |
 | Un deny del guard es un aviso, no detiene el job; los jobs detenidos se ven en el hormiguero | ✅ U7 |
 | Base en rojo: el Filtro la distingue de las fallas del job (`KIND: base`, sin gastar ronda) | ✅ U8 |
+| Lecciones de clon-ai: la base corre todos los checks y compara test por test (`junit`), reintento de un check que falla y fallos de entorno que no gastan ronda (`KIND: env`), `ATTA_CHANGED_FILES`, límite de checks pesados (`heavy`, `gate.heavy_slots`) y configuración leída de `origin/<integración>` | ✅ S1-S3, S6 de `odd/tasks/atta-lecciones-clonai.md` |
 | Contrato de `build.md` que tolera líneas de `## Acceptance` que no son criterios | ✅ U12 |
 | El checkout principal se pone al día (`git fetch` + `merge --ff-only`) antes de que los agentes lo lean | ✅ U14 |
 | `atta feedback` y el cuadro «Responder» del hormiguero (`POST /api/jobs/<id>/reply`) | ✅ |
@@ -190,7 +191,8 @@ approve ──► merging ──► merged  (gh pr merge contra develop)
    ├──► awaiting-merge ──► merged  (riesgo sobre delivery.auto_merge_up_to: tú mergeas; sección 8.2)
    │            └──► build  (GitHub marca el PR CONFLICTING; sección 8.3)
    └──► needs-human ──► build (con feedback) | rejected
-                    └──► awaiting-merge  (atta handoff retoma un handoff escalado; sección 8.2)
+                    ├──► awaiting-merge  (atta handoff retoma un handoff escalado; sección 8.2)
+                    └──► merged  (el PR ya está fusionado en GitHub: atta next lanza atta merge; sección 8.2)
 ```
 
 ### 2.4 Etapas y transiciones legales
@@ -207,7 +209,7 @@ approve ──► merging ──► merged  (gh pr merge contra develop)
 | `approve` | `merging`, `awaiting-merge`, `review` (el sync cambió el diff del job, sección 8.3), `build` (conflicto de sync en `atta handoff`, sección 8.3), `needs-human` |
 | `merging` | `merged`, `review` (el sync cambió el diff del job), `build` (conflicto de sync), `needs-human` |
 | `awaiting-merge` | `merged`, `build` (GitHub marca el PR `CONFLICTING`, sección 8.3), `needs-human` |
-| `needs-human` | `build`, `rejected`, `awaiting-merge` (solo con `atta handoff`, sección 8.2), `gate` (solo si el Filtro se detuvo por configuración o por una base en rojo, sección 9) |
+| `needs-human` | `build`, `rejected`, `awaiting-merge` (solo con `atta handoff`, sección 8.2), `merged` (solo si el job tiene PR y GitHub lo muestra `MERGED`: lo comprueba `atta merge`, sección 8.2), `gate` (solo si el Filtro se detuvo por configuración, una base en rojo o el entorno, sección 9) |
 | `merged`, `rejected` | — (terminales). Para relanzar un `rejected`: `atta reopen <issue>` (sección 7.2) |
 
 Cualquier otra transición se rechaza con código de salida `2` y **no modifica** ni `job.json` ni
@@ -249,7 +251,17 @@ o de su worktree (`<raíz>/.worktrees/<job>/src/a.py:3`) cuenta como la ruta rel
 **Fallas de configuración del Filtro.** Un `FAIL` con `KIND: config` (sin checks, sin shell, sin el
 primer comando de un check, sin `ast-grep`, checkout principal fuera de `develop`) no es culpa de la
 Cortadora: el job va a `needs-human` sin tocar ningún contador y, cuando una persona lo corrige,
-`atta next` vuelve a correr el Filtro en la **misma ronda** (sección 6).
+`atta next` vuelve a correr el Filtro en la **misma ronda** (sección 6). Con `origin/develop`
+(o la rama de integración) presente y el checkout principal en **otra** rama, el Filtro lee
+`checks.json` y las reglas de ast-grep de esa referencia (`git show`), así que la rama del checkout
+ya no lo detiene; con el checkout en `develop` lee el árbol de trabajo (lo que editas y reintentas),
+y el checkout fuera de `develop` sigue siendo falla `config` solo cuando esa referencia no existe.
+
+**Fallas de entorno del Filtro.** Un check que falla se **reintenta una vez** antes de clasificarlo:
+si pasa al reintento el Filtro pasa, con una sección `## Flaky`, una nota en el resumen y un evento
+`flaky` en `events.jsonl` del job. Si el check agota el tiempo o sale con `127` también al
+reintentarlo, el `FAIL` es `KIND: env` (la máquina, no el código): el job va a `needs-human` **sin
+gastar ronda** (sección 6).
 
 **Tope de la Vigía.** `spec_reviews` (en `job.json`) cuenta los `REVISE` de la Vigía. Los dos
 primeros devuelven el job a `spec`; desde el segundo, el prompt de la Vigía le pide `REVISE` solo
@@ -615,12 +627,12 @@ Qué pide la espina en cada etapa:
 | `spec` | Guía → `atta worktree` (si falta) → `advance spec-review` (riesgo medio/alto) o `advance build` |
 | `spec-review` | Vigía → `READY`: `advance build`; si no: `advance spec` (la Guía corrige con la revisión) |
 | `build` | Cortadora → si no es `STATUS: DONE`, `advance needs-human`; si `build.md` no cumple su contrato, la Cortadora una vez más (sección 2.5); la primera vez, `atta publish` (push, PR en borrador y «La Cortadora abrió el PR #M contra develop.» en el issue); → `advance gate` |
-| `gate` | `atta gate --worktree … --base origin/develop` → `PASS`: `advance review`; `FAIL` con `KIND: code`: `advance build` (o `needs-human` si se acabó el presupuesto de rondas); `FAIL` con `KIND: config` o `KIND: base` (la base ya fallaba en ese check): `advance needs-human` sin gastar ronda (sección 6) |
+| `gate` | `atta gate --worktree … --base origin/develop` → `PASS`: `advance review`; `FAIL` con `KIND: code`: `advance build` (o `needs-human` si se acabó el presupuesto de rondas); `FAIL` con `KIND: config`, `KIND: base` (la base ya fallaba en ese check) o `KIND: env` (timeout o exit 127 también al reintentar): `advance needs-human` sin gastar ronda (sección 6) |
 | `review` | Reviewers en paralelo → todos `PASS`, o `CHANGES` con solo hallazgos `minor`: `advance approve`; algún `CHANGES` con `blocker` o `major`: el Refutador (sección 2.5) → `REFUTED`: `advance approve`; `UPHELD` o `PARTIAL`: vuelta a `build` (o `needs-human`) |
 | `approve` | Reina → `APPROVE`: si el riesgo del job es como mucho `delivery.auto_merge_up_to`, `atta merge` (al terminar cierra el issue, quita la label `atta` y borra la rama; sección 8); si lo supera, `atta handoff` (PR listo para ti, comentario de la Reina, label `atta:needs-review`, etapa `awaiting-merge`; sección 8.2); si no es `APPROVE`: label `atta:needs-human` + comentario de la Reina + `advance needs-human` |
 | `merging` | `atta merge` otra vez: termina o retoma un merge que quedó a medias (sección 8.1) |
 | `awaiting-merge` | `atta merge`: si el PR sigue abierto, «El PR #M sigue esperando tu revisión.» (sale `0`, sin cambios; `/atta` pasa al siguiente job); si GitHub lo marca `mergeable: CONFLICTING`, el job vuelve a `build` con feedback automático (sección 8.3; `UNKNOWN`, mientras GitHub calcula, sigue esperando); si lo mergeaste en `develop`, cierra el ciclo (sección 8.2) |
-| `needs-info`, `needs-human` | `wait`; en `needs-human`, si lo escaló un `atta handoff` que se puede retomar, `atta handoff` (sección 8.2), y si el Filtro se detuvo por configuración y ya está corregida, `advance gate` + `atta gate` en la misma ronda (sección 6); un stop por base en rojo (`KIND: base`) espera a una persona: `atta next` no lo reintenta (sección 9) |
+| `needs-info`, `needs-human` | `wait`; en `needs-human`, si lo escaló un `atta handoff` que se puede retomar, `atta handoff` (sección 8.2), y si el PR del job ya está `MERGED` en GitHub (lo fusionó una persona mientras esperaba), `atta merge`, que cierra el ciclo como una fusión a mano (sección 8.2); si el Filtro se detuvo por configuración y ya está corregida, `advance gate` + `atta gate` en la misma ronda (sección 6); un stop por base en rojo (`KIND: base`) o por entorno (`KIND: env`) espera a una persona: `atta next` no lo reintenta (sección 9) |
 
 Reglas que aplica la espina:
 
@@ -658,8 +670,29 @@ Reglas que aplica la espina:
   `atta status --models` los muestra.
 
 **Concurrencia.** `concurrency` (3 por defecto) es el máximo de jobs corriendo a la vez. Los jobs en
-`needs-info`, `needs-human` o `awaiting-merge` no ocupan cupo. `atta queue` y `atta start` lo respetan, y también las dependencias «Depende de #n» del issue (§7.2); los jobs son
-independientes y `/atta` avanza uno mientras los agentes de otro trabajan.
+`needs-info`, `needs-human` o `awaiting-merge` no retienen cupo, salvo un trabajo en espera que
+quedó diferido la vuelta anterior y usa su cupo preasignado durante su turno. `atta queue` y `atta
+start` lo respetan, y también las dependencias «Depende de #n» del issue (§7.2); los jobs son
+independientes y `/atta` avanza uno mientras los agentes de otro trabajan. Una vuelta del conductor
+no espera cupos: los reparte en el hilo principal, en el mismo bucle que arranca a los workers,
+primero a los trabajos diferidos de la vuelta anterior (el más antiguo primero) y luego en el orden
+del almacén. Un trabajo que no está en una etapa de espera (needs-info, needs-human,
+awaiting-merge) y no consigue cupo queda `diferido` sin que se llame a `atta next`; tampoco se llama
+a `next` si un trabajo que empezó la vuelta en `awaiting-merge` vuelve a `build` y no hay cupo. Un
+trabajo en etapa de espera puede tomar un cupo de forma perezosa, solo cuando va a lanzar un agente
+(`spawn`) o un `run` que no sea `atta merge`; `wait` y `done` nunca lo toman. Si estuvo diferido en
+la vuelta anterior, recibe el cupo por adelantado mientras haya uno libre. Un cupo que se libera
+durante la vuelta no se reasigna a los trabajos que ya quedaron diferidos (encadenaría la cola en
+una sola vuelta larga): lo recibe un diferido en la vuelta siguiente. La única excepción es el
+trabajo en etapa de espera que pide su cupo de forma perezosa: puede usar uno que se liberó antes en
+esa misma vuelta. Bajar `concurrency` se aplica en la vuelta siguiente, sin congelar la fábrica: la
+vuelta no espera cupos y termina cuando terminan los agentes en curso. Ojo: editar
+`atta/config.json` mientras `atta work` corre salta el control de integridad del guard y detiene a
+los agentes hasta reiniciar el conductor. Un trabajo que se fusiona o se rechaza a mano, o cuyo
+`job.json` no se puede leer, nunca pide cupo: sale `done` (o `stopped` con el error real de `atta
+next`) aunque no haya ninguno libre. La lista de diferidos se guarda en `status.json` (`deferred`),
+así que reiniciar el conductor o usar `--once` no hace que un trabajo se quede sin turno. Un
+trabajo diferido puede esperar varias vueltas.
 
 **Jobs que comparten archivos (C3).** Un job que va a empezar a construir compara el `FILES:` de su
 `spec.md` con el de los jobs que ya tienen trabajo abierto (`build`, `gate`, `review`, `approve`,
@@ -724,13 +757,20 @@ socio de ese otro, esté empezado o no: el que es esperado avanza y el otro sigu
   próxima vuelta. Si el job ya no tiene arreglo: `atta advance <job> rejected`. Un job rechazado no vuelve atrás; para
   relanzarlo (por ejemplo, tras editar el issue): `atta reopen <issue>` (sección 7.2). Cuando la causa
   no es una decisión tuya, responder no es lo que corresponde: si el Filtro se detuvo por la
-  configuración o por una base en rojo, corrígela y reintenta el Filtro (`atta advance <job> gate` o el
+  configuración, por una base en rojo o por el entorno (`KIND: env`), corrígela y reintenta el Filtro (`atta advance <job> gate` o el
   botón del hormiguero); si falló la entrega, reintenta con `atta handoff <job>` (o el botón).
 - **`awaiting-merge`** (la Reina aprobó, pero el riesgo supera `delivery.auto_merge_up_to`): es
   normal, no un error. El PR está listo (fuera de borrador, sincronizado con `develop` y con el
   Filtro pasado), con un comentario de la Reina y la label `atta:needs-review` en el issue. Revísalo
   y mergéalo **en `develop`** en GitHub; el siguiente `/atta run` lo detecta y cierra el issue, las
   labels y la rama. Si lo cierras sin merge, el job pasa a `needs-human`.
+  Lo mismo vale si mergeaste un PR cuyo job ya estaba en `needs-human`: en cada pasada `atta next`
+  pregunta una vez a GitHub por el PR de ese job (solo si tiene PR) y, si está `MERGED`, `atta merge`
+  lo cierra igual (`needs-human → merged`, sin `atta advance`). Cuenta solo un PR **fusionado en la
+  rama de integración, desde la rama del job, del mismo repositorio y con el commit legible**: la misma
+  comprobación en `atta next` y en `atta merge`. Si no, `atta next` sigue en `wait`, y `atta merge`
+  sobre un job en `needs-human` sin PR fusionado así lo dice y sale con 2, sin tocar el job. Un PR
+  abierto o cerrado sin merge deja el job como estaba.
 
 ### 5.4 Modelos por tier
 
@@ -934,6 +974,31 @@ intake, spec y spec-review, en lugar de gastar agentes leyendo código viejo; bu
 siguen igual (leen el worktree). `atta next` no usa la red: compara con la ref local
 `origin/develop`, así que un job llevado a mano también espera si el checkout está atrás.
 
+**Checkout principal fuera de `develop`.** …» with:
+
+**Checkout principal fuera de `develop`.** Con otra rama en el checkout principal (p. ej. `ci/x`) el
+Filtro lee `checks.json` y las reglas de `origin/develop`, no del árbol de trabajo. La pasada del
+conductor sigue haciendo `git fetch origin` (no toca el árbol) y vuelve a fijar el pin, pero no hace el
+`merge --ff-only` y avisa que el checkout no está en `develop`. Un `git fetch origin` a mano **no**
+refresca el pin: usa `atta baseline --refresh` o espera la vuelta del conductor. El Filtro no lee la ref
+por nombre sino el **commit que la espina fijó** (`atta/jobs/.baseline/config-ref-<rama>.sha`), tomado de
+`git ls-remote origin refs/heads/<rama>` (trayendo el objeto si falta), no de la ref local compartida con
+los worktrees. Un job no puede cambiar los checks con los que se lo juzga: el guard niega a los agentes
+`git update-ref` sobre `refs/remotes/**` o la rama de integración, `git fetch|pull … <origen>:refs/remotes/…`
+o `:refs/heads/develop` (también con `--refmap`, `--stdin` o un destino con `*` fuera de
+`refs/heads/atta/` y `refs/tags/`: `refs/*`, `refs/remote*`), `git branch -r` con `-f/-m/-c`,
+`git symbolic-ref` que escriba sobre `refs/remotes` o apunte a un ref remoto o a `develop`, y
+`git remote set-url|add|rename|remove|set-head|set-branches`; las opciones largas se reconocen por
+prefijo único como hace git (`--refm=`, `--remote`, `--forc`). `git config` se analiza como lo hace git: las opciones terminan en la primera posicional y en `--`, y todo lo que sigue es posicional. Los agentes lo tienen de solo lectura (`--get*`, `--list`/`-l`, `get`, `list`, o una clave sola); toda escritura y toda opción desconocida o abreviada que no resuelva a una de lectura se niegan, así que un agente no puede redirigir origin ni tocar `url.*`, `include.*`, `core.*`, `filter.*`, `diff.*`, `http.*` ni `credential.*`. En tu sesión puedes escribir config, pero se niegan las escrituras que toquen claves o secciones protegidas (`url.*`, `remote.*`, `include`/`includeIf`, `alias.*`, `http.*`, `credential.*`, `filter.*`, `diff.external`, `core.sshCommand`, `core.fsmonitor`, `core.gitProxy`, `core.askPass`, `core.hooksPath`), revisando solo las posiciones de clave o de sección (la clave de `clave valor`, los dos nombres de `--rename-section`, el nombre de `--remove-section`, la clave de `--unset`; los valores no: `git config user.name core` pasa), así que tampoco se puede redirigir origin desde ahí. Un `--` como primer argumento se ignora, como hace git: `git config -- --add include.path x` se juzga como `--add include.path x`. `git config -e`, `--edit` y `edit` se niegan en toda sesión, también tras ese `--`. Los agentes además no pueden usar en `git config` expansiones del shell (`$`, comillas invertidas, llaves, `* ? [`), ni siquiera tras una redirección (`2>&1`, `>`, `<`) o una continuación de línea, ni ejecutarlo con `xargs`. Si el pin existe pero
+no es válido (texto roto, vacío, sha corto, mayúsculas o un commit que el repositorio no tiene), el Filtro
+se detiene con un problema de configuración en vez de usar la ref local; `atta baseline --refresh` lo
+repara. Sin pin y fuera de `develop`, lo fija en el momento con `ls-remote`; si origin no responde,
+también es un problema de configuración. Si la pasada del conductor no logra fijar el pin de nuevo,
+lo escribe en `work.log` (una vez por motivo) y el Filtro sigue con el pin anterior; el motivo del
+fallo muestra las primeras líneas útiles del error de git, no su última línea de cortesía. Nota: un
+`git fetch origin '+refs/heads/*:refs/remotes/origin/*'` de un agente ahora se niega (lo hace el
+conductor, fuera del guard).
+
 **Un conductor por checkout.** El conductor toma un lock en `atta/jobs/.work/.lock` mientras vive.
 Un segundo `atta work` sale `2`: «Ya hay un conductor trabajando en este checkout (pid …, host …,
 desde …). Solo puede haber uno por checkout.». Mientras corre, todo comando que crea o modifica un
@@ -1131,6 +1196,12 @@ Mientras el problema siga, `atta next` espera (`wait`) con el motivo; si cambias
 (o las reglas de ast-grep), `atta next` reintenta el Filtro solo, sin gastar ronda. Una falla de **código**
 (`KIND: code`) sigue como siempre: vuelve a `build` y gasta una ronda.
 
+Si un check agota el tiempo o sale con `127` **también al reintentarlo** (`KIND: env`), parece el
+entorno (máquina saturada, comando o red ausentes) y no el código: `atta next` manda el job a
+`needs-human` sin gastar ronda y no lo reintenta solo (sin saber si el entorno ya está bien,
+repetiría un check largo en bucle). Cuando lo arregles: `atta advance <job> gate` y
+`atta gate <job> --worktree … --base origin/develop`; el reporte trae `## Entorno` con esos comandos.
+
 Si el check que falla **ya fallaba en la base** de la que salió el job (`KIND: base`, sección 9,
 «La base antes de trabajar»), tampoco es culpa de la Cortadora ni gasta ronda: `atta next` manda el
 job a `needs-human` con su propio texto y **no lo reintenta solo**. Una persona arregla la base en
@@ -1202,8 +1273,8 @@ Si todo pasa, escribe una línea en `events.jsonl`, actualiza `job.json` y muest
 («La Exploradora aceptó el issue #12 (riesgo medio).»). Si no, sale con `2` y no cambia nada.
 
 `needs-human → gate` solo es legal cuando el Filtro se detuvo por una falla de configuración
-(`KIND: config`) o por una base en rojo (`KIND: base`); `atta next` solo reintenta la primera, la
-segunda la retoma una persona.
+(`KIND: config`), por una base en rojo (`KIND: base`) o por el entorno (`KIND: env`); `atta next`
+solo reintenta la primera, las otras las retoma una persona.
 
 #### `feedback <job> <texto> | - | --from-file <archivo>`
 
@@ -1435,9 +1506,10 @@ de trabajar» en la sección 9.
   «… en rojo: falla `tests` (exit 1) (2 intentos).» con el final de la salida del check; si aún no se
   chequeó, lo dice y propone `--refresh`.
 - `--refresh` hace `git fetch origin` (con 30 s de tiempo límite; si falla avisa por stderr y usa la
-  referencia local que ya tenía), olvida el resultado y corre los checks en un worktree temporal
-  (un reintento si fallan). Si el chequeo ya está corriendo en otro proceso, no lo duplica: avisa y
-  sale `2`.
+  referencia local que ya tenía) y vuelve a fijar el pin de la configuración del Filtro con
+  `git ls-remote origin` (si no puede, avisa por stderr y conserva el pin anterior); olvida el resultado y
+  corre los checks en un worktree temporal (un reintento si fallan). Si el chequeo ya está corriendo en
+  otro proceso, no lo duplica: avisa y sale `2`.
 - `--clear` olvida el resultado de la base actual: el próximo job la vuelve a chequear.
 - Con `gate.baseline` en `off` solo avisa que no chequea nada.
 
@@ -2353,8 +2425,10 @@ niega todo `--force*`, también `--force-with-lease=…`.
 ### Qué hace, en orden
 
 0. **Configuración** (falla de tipo `config`, la arregla una persona): el checkout principal está
-   en `develop` (si existe `develop` local u `origin/develop`; si no: «El checkout principal está en
-   «main»; Atta lee checks.json y las reglas desde develop. Corre: git switch develop»),
+   en `develop` (solo si existe `develop` local y **no** existe `origin/develop`: con `origin/develop`
+   el Filtro lee `checks.json` y las reglas de ahí con `git show` y la rama del checkout no importa;
+   si no: «El checkout principal está en «main»; Atta lee checks.json y las reglas desde develop.
+   Corre: git switch develop»),
    `atta/checks.json` se puede leer, es válido y tiene checks, el shell de cada check está en el
    `PATH` y el **primer comando** de cada check existe (F4.x): se busca en el `PATH` como lo haría
    el shell (`shutil.which`, con `PATHEXT` en Windows) y, si falta, el Filtro no corre nada:
@@ -2363,7 +2437,8 @@ niega todo `--force*`, también `--force-with-lease=…`.
    cuenta como faltante si no está ni en el checkout principal ni en el worktree. Nunca se marcan
    los builtins del shell (`cd`, `echo`, cmdlets y alias de PowerShell), los prefijos
    `VAR=valor` ni un primer comando con expansiones o sintaxis compleja (`$(…)`, `$X`, grupos). Un
-   comando que existe y aun así sale `127` sigue siendo una falla `code`. El siguiente `/atta run`
+   comando que existe y aun así sale `127` también al reintentarlo es una falla `env` (no `code`; ver
+paso 7), salvo un script con ruta que el diff borró del worktree: eso sigue siendo `code`. El siguiente `/atta run`
    vuelve a correr el Filtro solo cuando el comando ya existe. También son `config` las reglas de `ast-grep` sin el binario o que no pasan sus propios
    tests. Una falla `config` no corre nada más y nunca gasta ronda: `atta next` manda el job a
    `needs-human` y, corregida, repite el Filtro en la misma ronda. Además, el Filtro guarda en
@@ -2409,8 +2484,25 @@ niega todo `--force*`, también `--force-with-lease=…`.
    `ast-grep` (o `sg`) es una falla `config`. Una salida que no es JSON, o un código de salida
    distinto de 0 sin hallazgos de error, también falla: el Filtro no confía solo en el exit code.
 7. **Checks**: corre los de `atta/checks.json` **del checkout principal** (nunca la copia del
-   worktree, para que una rama no cambie los checks con los que se la juzga), en orden y cortando en
+   worktree, para que una rama no cambie los checks con los que se la juzga; con `origin/develop`
+   y el checkout en otra rama, los de esa referencia: **nada** viene del árbol de trabajo de la otra
+   rama, así que si `origin/develop` no tiene `atta/checks.json` (o git no puede leerlo) es una
+   falla `config` con ese motivo, nunca los checks de la rama del checkout), en orden y cortando en
    el primero que falla. Cada check tiene tiempo límite; al vencer se mata todo su árbol de procesos.
+   Un check que falla se **reintenta una vez** (salvo que ya fallara en la base): pasar al reintento
+   es un pase con `## Flaky`; tiempo agotado o `127` también al reintentar es `KIND: env` (si una
+   persona reintentó el Filtro y el mismo check falla igual, con el mismo commit, ya no es el
+   entorno: es `KIND: code`, gasta ronda y la Cortadora recibe el reporte). «Salvo que ya fallara en
+   la base» cuenta solo si el check seguía rojo en la base al final; si allí solo fue inestable, se
+   reintenta igual. Cada
+   check recibe `ATTA_CHANGED_FILES` (las rutas que el job cambió respecto de la base, una por línea,
+   sin los archivos borrados; vacío si no cambió ninguna) y `ATTA_CHANGED_FILES_LIST` (un archivo
+   UTF-8 fuera del worktree con las mismas rutas, una por línea; se borra al terminar), para correr
+   solo los tests relacionados. Si la lista pasa de unos 32 KB, `ATTA_CHANGED_FILES` **no se define**
+   y se define `ATTA_CHANGED_FILES_TRUNCATED=1` (un valor tan grande haría fallar el lanzamiento con
+   «Argument list too long»); `ATTA_CHANGED_FILES_LIST` siempre está completa: léela de ahí. El
+   baseline no las define: sin variable, el check corre todo. Un
+   check con `"heavy": true` espera un hueco si `gate.heavy_slots` está definido.
    Con riesgo efectivo bajo se saltean los checks con `"when": "risk>=medium"` (si eso no dejara
    ninguno, corren todos); `merge-checks` corre siempre todos.
 8. **Riesgo** (solo `checks` que pasa): clasifica el diff con `risk_rules`, escribe `## Riesgo` y
@@ -2461,7 +2553,17 @@ Ignora los objetos de `git replace` y las variables `GIT_DIR`/`GIT_INDEX_FILE` d
 | `checks[].timeout_s` | Opcional. Tiempo límite de ese check |
 | `checks[].when` | Opcional. `always` (por defecto) o `risk>=medium`: se saltea en una ronda con riesgo efectivo bajo (nunca en `merge-checks`) |
 | `checks[].red` | Opcional. Objeto `{"run": ..., "shell": ..., "timeout_s": ...}` (como un check; `shell` y `timeout_s` toman los del check): el comando de «RED contra la base», que recibe los tests del job por variable de entorno (sección 9). Sale con código distinto de 0 si esos tests fallan |
+| `checks[].junit` | Opcional. Ruta (relativa al worktree, sin `..`) del XML JUnit que escribe el check. Con ella el baseline guarda los tests que fallan en la base y el Filtro cuenta como «de la base» (`KIND: base`) un check cuyos tests que fallan ya fallaban todos allí; cualquier test nuevo en rojo es `code`. Sin `junit`, o si el check no dejó el archivo, la comparación sigue siendo por check |
+| `checks[].heavy` | Opcional. `true`: el check ocupa uno de los `gate.heavy_slots` huecos de toda la máquina mientras corre (locks de archivo `atta/jobs/.locks/heavy-<n>.lock`). Sin `gate.heavy_slots` no hay límite |
 | `timeout_s` | Tiempo límite por defecto de cada check |
+
+`gate.heavy_slots` (en `atta/config.json`, opcional, entero mayor que 0; ausente = sin límite): cuántos
+checks `heavy` corren a la vez en la máquina, sumando todos los jobs, el Filtro y el baseline. Si
+todos los huecos siguen ocupados tras 3 h, el comando sale con `3` (como los locks de base/git: se
+puede repetir); sin artefactos de checks en el worktree ni ronda gastada. `merge-checks` corre bajo
+el lock de la base y espera un hueco como máximo 120 s (después sale con `3` y se repite), para no
+frenar los demás merges. El chequeo «el test del bug ya pasa en la base» (`gate.bugfix_red`) también
+respeta los huecos.
 
 El archivo viene **vacío a propósito**: sin checks reales el Filtro **falla**, nunca pasa en
 silencio. Ordena los checks de rápido a lento (formato → lint → tipos → tests → build).
@@ -2518,7 +2620,10 @@ igual en Windows, macOS y Linux.
   hace, con 30 s de tiempo límite). Un job nuevo parte de esa base.
 - **Una sola vez por base.** El resultado se guarda por SHA en `atta/jobs/.baseline/<sha>.json`: dos
   jobs de la misma base corren el chequeo una vez. Una base en rojo se reintenta **una vez** antes de
-  darla por rota (tests inestables: si pasa al reintento es verde con `attempts: 2`). Un problema de
+  darla por rota (tests inestables: si pasa al reintento es verde con `attempts: 2` y la caché y el
+  evento `baseline` anotan `flaky` con los checks que fallaron antes de pasar, para que una base
+  inestable no pase por verde sin dejar rastro). La base corre **todos** los checks aunque uno falle
+  (sin corte en el primer rojo) y, con `junit`, guarda `tests` (los ids que fallan por check). Un problema de
   configuración (sin checks, comando o shell que faltan, rama equivocada) **no cuenta como rojo**: es
   `config`, no se guarda y se avisa («esto no cuenta como base en rojo»).
 - **`gate.baseline`** (solo una persona lo cambia; aparece en `atta settings`):
@@ -2553,13 +2658,15 @@ agente puede correrlos); los checks con `when` corren siempre sobre la base (no 
 
 Si falla, `## Checks` incluye el código de salida, la duración y las últimas 80 líneas del check que
 falló, y la tercera línea dice el tipo de falla: `KIND: config` (la corrige una persona; el reporte
-suma `## Configuración`), `KIND: base` (ver abajo) o `KIND: code` (la corrige la Cortadora). Un
+suma `## Configuración`), `KIND: base` (ver abajo), `KIND: env` (un check agotó el tiempo o salió
+con `127` también al reintentarlo; reporte con `## Entorno`; va a `needs-human` sin gastar ronda) o
+`KIND: code` (la corrige la Cortadora). Un
 `checks.md` sin `KIND:` (de un Atta anterior) cuenta como `code`.
 
 **RED contra la base (U8).** La caché de la base guarda ahora, junto al resultado, `checks`:
-`{nombre: pass|fail}` con lo que dio cada check en el último intento, en el orden de corrida. Como
-la base también corta en el primer fallo, los checks posteriores no aparecen: su resultado es
-**desconocido**. Cuando un check del Filtro falla, el Filtro lo compara con esa caché, la del
+`{nombre: pass|fail}` con lo que dio cada check en el último intento, en el orden de corrida; la
+base corre todos los checks, así que ninguno queda desconocido (una caché de un Atta anterior sí
+puede traer menos). Cuando un check del Filtro falla, el Filtro lo compara con esa caché, la del
 `base_sha` del job:
 
 - **Todos los checks que fallan ya fallaban en la base** → `KIND: base`. El reporte trae
@@ -2578,9 +2685,11 @@ la base también corta en el primer fallo, los checks posteriores no aparecen: s
 - **Base desconocida** (sin caché, `gate.baseline: off`, la caché es de otro SHA o de un Atta
   anterior sin `checks`) → el Filtro corta en el primer fallo y el reporte es idéntico al de siempre.
 
-Límite: con el corte en el primer fallo, una base con **dos** checks en rojo solo registra el
-primero. Si el job falla el segundo, ese resultado es desconocido en la base y el Filtro lo trata como
-fallo del código (`KIND: code`). Todos los prompts de la Cortadora (y `atta-cortadora.md`) le prohíben
+**Comparación por test (`junit`).** Si un check declara `junit`, la caché de la base guarda además
+`tests: {check: [ids]}` y el Filtro compara test por test: si todos los tests que fallan en el job ya
+fallaban en la base (también los que fallaron en algún intento de la base, aunque luego pasara) es
+`KIND: base`; si hay uno nuevo es `KIND: code` y el reporte lo lista. Sin `junit` (o sin el archivo)
+se compara el check entero, como antes. Todos los prompts de la Cortadora (y `atta-cortadora.md`) le prohíben
 tocar archivos fuera del alcance para arreglar fallos de la base.
 
 ### Un bugfix empieza en rojo (`gate.bugfix_red`)
@@ -2921,6 +3030,7 @@ siendo del operador. Funciona igual con un solo proyecto y con `--machine`.
   | `handoff_failed` | La entrega al PR falló | `## Summary` de `handoff.md` | Reintentar la entrega (inactivo y con el motivo si no aplica), Rechazar |
   | `gate_config` | El Filtro está mal configurado | `## Summary` de `round-N/checks.md` (`KIND: config`) | Reintentar el Filtro, Rechazar |
   | `gate_base` | La base está en rojo | `round-N/checks.md` (`KIND: base`) y los pasos de `voice` | Reintentar el Filtro, Rechazar |
+  | `gate_env` | El entorno impidió correr el Filtro | `## Summary` de `round-N/checks.md` (`KIND: env`: un check agotó el tiempo o su comando no existe, también al reintentar; no gasta ronda) | Reintentar el Filtro, Rechazar |
   | `rounds_exhausted` | Se acabaron las rondas | último `checks.md` FAIL, o `refute.md` / la revisión con CHANGES | Rechazar |
   | `spec_revise_cap` | La Vigía pidió demasiados cambios al spec | `spec-review.md` | Rechazar |
   | `build_blocked` | La Cortadora está bloqueada | `## Blocked` de `round-N/build.md` | Rechazar |
@@ -3103,7 +3213,12 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
 - definir variables `GIT_CONFIG*` o `GIT_ALIAS*`;
 - `git push` salvo con remoto y refspecs explícitos cuyo destino sea `atta/<id>`; `--force*`,
   `--mirror`, `--all`, `--tags`, `--delete`, `+refspec` y similares; `git -c alias.*|remote.*|url.*…`,
-  escribir esas claves con `git config`, `git send-pack`, `git update-ref -d`, borrar ramas;
+  `git config` escrito por un agente (los agentes solo leen: `--get*`, `--list`/`-l`, `get`, `list` o una clave sola, antes de cualquier posicional; también bajo prefijos únicos como `--fil`); en la sesión principal, `git config` que escriba `url.*`, `remote.*`, `include*`, `alias.*`, `http.*`, `credential.*`, `filter.*`, `diff.external` o `core.sshCommand|fsmonitor|gitProxy|askPass|hooksPath` (solo las posiciones de clave o de sección, y las secciones desnudas como `include` o `core` en un renombre; un `--` inicial no lo evita), `git config -e`, `--edit` y `edit` en toda sesión (un editor que escribe podría agregar `include.path`), y `git config` de un agente con `$`, comillas invertidas (también la de cierre: usa `$(…)`), llaves o comodines, incluso después de una redirección o una continuación de línea, (`* ? [`), porque el shell arma esos argumentos al ejecutar y el guard no puede revisarlos, y `git config` de un agente pasado por `xargs` (con cualquier opción, `env` o `--`) (en tu sesión solo se revisan la clave o la sección, no el valor: `git config user.name core` pasa), `git send-pack`,
+  `git update-ref -d` y `git update-ref` sobre `refs/remotes/**`, borrar ramas; mover los refs
+  remotos que lee el Filtro (`fetch`/`pull` con destino `refs/remotes/**`, `--refmap`, `--stdin` o un
+  `*` fuera de `refs/heads/atta/` y `refs/tags/`; `git branch -r -f|-m|-c`; `git symbolic-ref` hacia
+  o desde ellos; `git remote set-url|add|rename|remove`), con las opciones largas abreviadas como
+  las acepta git (`--refm=`, `--forc`);
 - los comandos de Atta que cambian la configuración: `atta settings set|reset`,
   `atta models set|unset|reset|fallback`, `atta profiles use|clear` y `atta init` (con cualquier
   opción). Las formas de solo
@@ -3180,6 +3295,24 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
   BSD (`cp a -t x $D`), y con una variable que se parte en opciones (`X='-t /etc'; cp $X a b`).
   También `echo /etc/x | xargs -I{} tee {}`. Además, `cp ${f} dst/` (llaves sin comillas) se niega:
   usa `"${f}"`;
+- **A-4 (abierto):** `git branch -f develop <sha>` (sin `-r`) aún puede mover la rama local de
+  integración; **A-5 (abierto):** el pin se puede apuntar a un commit local escribiendo
+  `atta/jobs/.baseline/config-ref-<rama>.sha` con un intérprete (`python x.py`, cuyo contenido no se
+  lee). Ambos dependen de los controles del conductor, no del guard;
+- `filter.*` y `diff.external` ejecutan código desde la configuración de git, pero `git config` no los escribe (agentes: solo lectura; sesión principal: claves protegidas negadas); `git fast-import` puede escribir refs
+  (`refs/remotes/**`; el pin no depende de eso) y un intérprete puede escribir `.git/config` directo:
+  siguen siendo límites documentados;
+- `git config` escrito por caminos que el guard no lee (todos abiertos también antes de esta
+  rama): una expansión de un agente después de `>|`, `2>|` o de una sustitución de proceso
+  (`> >(cat)`, `< <(true)`); `xargs` detrás de `env -S`, o que recibe la palabra `config` o el
+  comando entero por la entrada (`echo config k v | xargs git`); lanzadores que el guard no
+  conoce (`arch`, `xcrun`, `script`, `apply`, `trap`); en la sesión principal, `git config`
+  armado con expansiones o por `xargs` (esas reglas son solo para agentes); y otros comandos de
+  git que escriben config sin pasar por `git config` (`git maintenance register`,
+  `git sparse-checkout init`), que no tocan claves protegidas. Por la misma razón, a los agentes
+  se les niegan algunas lecturas inofensivas: `--get-regexp` con comodines, `` n=`git config …` ``
+  (usa `$(…)`), un `config` seguido de un comodín más adelante en el mismo comando y cualquier
+  `xargs` que mencione `git config`;
 - el guard no es un sandbox: acceso a la red, instalar paquetes y programas arbitrarios quedan
   fuera de su alcance (corre `atta work` con un usuario dedicado, un contenedor o una VM);
 - nombres armados en tiempo de ejecución (`'.cl'+'aude'`, `cd atta && sed -i x config.json`): la

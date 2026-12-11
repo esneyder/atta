@@ -129,7 +129,7 @@ flowchart TD
 
   build["Cortadora<br/>build en atta/ID"] -->|primera vez: PR en borrador| gate
   gate{"Filtro<br/>checks + alcance + riesgo"} -->|FAIL del código| build
-  gate -->|FAIL de config o base en rojo| human
+  gate -->|FAIL de config, base en rojo o entorno| human
   gate -->|PASS| review
 
   review{"Jardineras · Soldado · Rastreador<br/>review"} -->|CHANGES blocker o major| ref{"Refutador"}
@@ -240,7 +240,7 @@ atta doctor          # verifica PATH, configuración, checks, gh, labels y hook
 ```
 
 Después llena `atta/checks.json` con los checks reales del proyecto, de rápido a lento (sin checks el
-Filtro siempre falla), y commitea `atta/`, `.claude/` y `.gitignore` en `develop`:
+Filtro siempre falla; opcional por check: `junit`, `heavy`), y commitea `atta/`, `.claude/` y `.gitignore` en `develop`:
 
 ```json
 { "checks": [{ "name": "tests", "run": "python -m unittest discover -s tests -t ." }], "timeout_s": 900 }

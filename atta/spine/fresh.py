@@ -148,26 +148,40 @@ def _branch(root) -> str:
 def refresh_main(root, cfg, jobs_dir=None) -> dict:
     """`_refresh` plus the HEAD and branch at record time (`at_head`, `at_branch`): a record
     only speaks for the checkout state it was made in."""
+    notes: dict = {}
     try:
-        result = _refresh(root, cfg, jobs_dir)
+        result = _refresh(root, cfg, jobs_dir, notes)
+        if notes.get("pin_warning"):
+            result["pin_warning"] = notes["pin_warning"]
     except LockTimeout as exc:  # another session holds the git lock: report, never raise
         result = _result(False, "failed", f"No pude poner al día el checkout principal: {exc}")
     result["at_head"], result["at_branch"] = _head(root), _branch(root)
     return result
 
 
-def _refresh(root, cfg, jobs_dir=None) -> dict:
+def _refresh(root, cfg, jobs_dir=None, notes: dict | None = None) -> dict:
     """Fetch and fast-forward the main checkout; the result dict (`ok`, `kind`, `message`, and
-    `from`/`to` when it moved). Network only through `baseline.fetch_origin`."""
+    `from`/`to` when it moved). Network only through `baseline.fetch_origin` (and the pin's
+    `git ls-remote`). Off the integration branch it still fetches and re-pins, then reports
+    `branch`."""
     branch = cfg["integration_branch"]
     remote = f"origin/{branch}"
     got = _git(root, "remote", "get-url", "origin")
     if got is None or got.returncode != 0:
         return _result(True, "skip")  # no git repo or no origin: nothing to keep fresh
     problem = gate.main_branch_problem(Path(root), branch)
+    # B3: fetch never touches the working tree, so it runs (and re-pins the config sha the Filtro
+    # reads) even when the checkout is off the integration branch; the merge below does not.
+    why = baseline.fetch_origin(root, jobs_dir=jobs_dir)
+    if not why:
+        # A8: the sha the Filtro reads its config from. A-6: a failed re-pin is reported (the old
+        # pin stays, so the Filtro would judge by stale checks), never ignored.
+        pin, pin_why = gate.record_config_pin_detail(
+            jobs_dir if jobs_dir is not None else project.jobs_dir(root), Path(root), branch)
+        if pin is None and notes is not None:
+            notes["pin_warning"] = pin_why or "no pude fijar el commit de origin"
     if problem:
         return _result(False, "branch", problem)
-    why = baseline.fetch_origin(root, jobs_dir=jobs_dir)
     if why:
         return _result(False, "fetch", (
             f"No pude traer origin ({why}); no sé si el checkout principal ({branch}) está al "
@@ -265,8 +279,15 @@ def wait_reason(root, cfg, jobs_root) -> str | None:
 def announce(result: dict, previous: dict | None) -> str | None:
     """The one line worth logging for `result` (None when nothing changed or all is as before):
     an update, or a failure that differs from the previous failure."""
+    warn = result.get("pin_warning")
+    pin_line = None
+    if warn and warn != (previous or {}).get("pin_warning"):
+        pin_line = (f"no pude fijar la configuración de origin (el Filtro sigue con el pin "
+                    f"anterior): {warn}")
     if result["ok"]:
-        return result["message"] if result["kind"] == "updated" else None
-    if previous and previous.get("ok") is False and previous.get("message") == result["message"]:
-        return None
-    return f"no pude actualizar el checkout principal: {result['message']}"
+        line = result["message"] if result["kind"] == "updated" else None
+    elif previous and previous.get("ok") is False and previous.get("message") == result["message"]:
+        line = None
+    else:
+        line = f"no pude actualizar el checkout principal: {result['message']}"
+    return "; ".join(x for x in (line, pin_line) if x) or None

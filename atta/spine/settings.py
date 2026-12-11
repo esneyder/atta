@@ -53,6 +53,8 @@ def show(value) -> str:
     """One-line text of a value: texts as is, booleans sí/no, the rest as JSON."""
     if isinstance(value, str):
         return value
+    if value is None:
+        return "sin límite"
     if isinstance(value, bool):
         return "sí" if value else "no"
     return json.dumps(value, ensure_ascii=False)
