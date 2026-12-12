@@ -21,16 +21,27 @@
     <span class="meta">Integra en <code id="branch">develop</code> · responde a la colonia</span>
   </div>
   <div class="hd-ctl">
-    <div class="projects" id="projects" hidden></div>
-    <div class="projects authors" id="authors" hidden></div>
-    <div class="vswitch" role="group" aria-label="Vista del hormiguero">
-      <button class="btn" id="view-mesa" type="button" data-view="mesa" aria-pressed="true">Mesa</button>
-      <button class="btn" id="view-camino" type="button" data-view="camino" aria-pressed="false">Camino</button>
+    <div class="mbar" id="mbar">
+      <div class="menu" id="menu-projects" hidden>
+        <button class="btn menu-t" id="projects-toggle" type="button" aria-expanded="false" aria-controls="projects" aria-haspopup="true"><span class="pre">Proyecto: </span><b></b><span aria-hidden="true">▾</span></button>
+        <div class="projects menu-pop" id="projects" hidden></div>
+      </div>
+      <div class="menu" id="menu-authors" hidden>
+        <button class="btn menu-t" id="authors-toggle" type="button" aria-expanded="false" aria-controls="authors" aria-haspopup="true"><span class="pre">Persona: </span><b></b><span aria-hidden="true">▾</span></button>
+        <div class="projects authors menu-pop" id="authors" hidden></div>
+      </div>
+      <div class="vswitch" role="group" aria-label="Vista del hormiguero">
+        <button class="btn" id="view-mesa" type="button" data-view="mesa" aria-pressed="true">Mesa</button>
+        <button class="btn" id="view-camino" type="button" data-view="camino" aria-pressed="false">Camino</button>
+      </div>
     </div>
-    <span class="chip conductor" id="conductor-chip" hidden></span>
+    <div class="menu menu-c" id="menu-conductor" hidden>
+      <button class="menu-t menu-t-c" id="conductor-toggle" type="button" aria-expanded="false" aria-controls="conductor-pop" aria-haspopup="true"><span class="chip conductor" id="conductor-chip" hidden></span><span aria-hidden="true">▾</span></button>
+      <div class="menu-pop cpop" id="conductor-pop"><p class="cline-one" id="conductor-line"></p></div>
+    </div>
     <span class="chip live" id="live">Buscando jobs…</span>
     <button class="btn" id="retry" type="button" hidden>Reintentar</button>
-    <button class="btn theme-btn" id="theme" type="button" aria-pressed="false">Tema oscuro</button>
+    <button class="btn theme-btn" id="theme" type="button" aria-pressed="false"></button>
   </div>
 </header>
 <p class="sr" role="status" id="announce"></p>
