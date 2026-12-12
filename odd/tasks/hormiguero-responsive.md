@@ -19,7 +19,7 @@ Branch `feat/hormiguero-responsive` from `develop` (worktree `../atta-responsive
 
 ## Tasks
 
-- T1 — S2–S10 · worker (context backstop) · commit: pending
+- T1 — S2–S10 · worker (context backstop) · commit: 4407844
 
 ## Log
 
