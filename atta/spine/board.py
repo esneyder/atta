@@ -896,7 +896,10 @@ def collect(root: Path, now: datetime, cfg: dict | None = None) -> tuple[list[di
 def stats(jobs: list[dict]) -> dict:
     merged = sum(1 for j in jobs if j["stage"] == "merged")
     closed = sum(1 for j in jobs if j["stage"] in ("merged", "rejected"))
-    human = sum(1 for j in jobs if j["stage"] in WAITING_YOU)
+    # S3: a job the conductor stopped waits for a person too («Te necesitan»).
+    human = sum(1 for j in jobs if j["stage"] in WAITING_YOU
+                or (j["stage"] not in ("merged", "rejected")
+                    and (j.get("conductor_note") or {}).get("kind") == "stopped"))
     costs = [j["cost_usd"] for j in jobs if j["cost_usd"] is not None]
     p50 = {}
     for stage in P50_STAGES:
@@ -980,6 +983,8 @@ def conductor_notes(root: Path) -> dict[str, dict]:
         if text:
             at = item.get("at")
             notes[jid] = {"kind": "stopped", "text": text, "at": at if isinstance(at, str) else None}
+            if isinstance(item.get("stage"), str):
+                notes[jid]["stage"] = item["stage"]
     return notes
 
 
@@ -1032,8 +1037,14 @@ def jobs_payload(root: Path, now: datetime, config_file: str | Path | None = Non
     jobs, warnings = collect(root, now, cfg)
     notes = conductor_notes(root)
     for job in jobs:
-        if job["id"] in notes:
-            job["conductor_note"] = notes[job["id"]]
+        note = notes.get(job["id"])
+        if note is None:
+            continue
+        # S3: a stop belongs to the stage it happened in: once the job moved (a person acted, or
+        # the conductor has not yet noticed) it no longer waits for anyone.
+        if note["kind"] == "stopped" and note.get("stage", job["stage"]) != job["stage"]:
+            continue
+        job["conductor_note"] = note
     waits = waiting_notes(root, cfg, project_root)
     for job in jobs:
         if job["id"] in waits:

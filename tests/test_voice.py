@@ -85,5 +85,10 @@ class VoiceTests(unittest.TestCase):
         self.assertIsNone(voice.for_transition(job, "spec", "build"))
 
 
+class ApproveHintTests(unittest.TestCase):
+    def test_escalation_reply_tells_how_to_approve_without_changes(self):
+        self.assertIn("Para fusionar sin cambios, responde solo `APPROVE`.", voice.needs_human_reply())
+
+
 if __name__ == "__main__":
     unittest.main()

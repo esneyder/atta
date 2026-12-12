@@ -1552,6 +1552,52 @@ class ScriptedTests(WorkBase):
             work.Conductor(self.root, self.store).run_pass()
         self.assertEqual(len(script.of("next")), 3)
 
+    def test_stopped_job_reaches_the_board_needs_you_with_its_reason_until_it_moves(self):  # S3
+        from atta.spine import board
+        from datetime import datetime, timezone
+        jid = self.make_job(stage="gate")
+        run = {"action": "run", "argv": ["atta", "gate", jid]}
+        reason = "base_ref «origin/develop» ya contiene HEAD: el diff quedaría vacío."
+        script = Script(next=[nxt(run)], gate=[work.Proc(2, "", reason + "\n")])
+        now = datetime(2025, 6, 6, 12, 0, tzinfo=timezone.utc)
+
+        def board_job():
+            payload = board.jobs_payload(self.jobs_dir, now)
+            return {j["id"]: j for j in payload["jobs"]}[jid], payload["stats"]
+
+        with mock.patch.object(work, "run_spine", script), \
+                contextlib.redirect_stdout(io.StringIO()):
+            conductor = work.Conductor(self.root, self.store)
+            conductor.run_pass()
+            job, stats = board_job()
+            self.assertEqual(job["conductor_note"]["kind"], "stopped")
+            self.assertIn(f"salió con código 2: {reason}", job["conductor_note"]["text"])
+            self.assertEqual(stats["needs_human"], 1)
+            conductor.run_pass()   # same stage: still shown
+            self.assertEqual(board_job()[0]["conductor_note"]["kind"], "stopped")
+            moved = self.store.load(jid)   # a person (or the conductor) moves it
+            moved["stage"] = "build"
+            self.store.save(moved)
+            job, stats = board_job()   # even before the next pass
+            self.assertNotIn("conductor_note", job)
+            self.assertEqual(stats["needs_human"], 0)
+
+    def test_stopped_job_clears_on_a_restart_that_no_longer_stops_it(self):  # S3
+        from atta.spine import board
+        from datetime import datetime, timezone
+        jid = self.make_job(stage="gate")
+        run = {"action": "run", "argv": ["atta", "gate", jid]}
+        with mock.patch.object(work, "run_spine",
+                               Script(next=[nxt(run)], gate=[work.Proc(2, "", "roto\n")])), \
+                contextlib.redirect_stdout(io.StringIO()):
+            work.Conductor(self.root, self.store).run_pass()
+        with mock.patch.object(work, "run_spine", Script(next=[nxt(WAIT)])), \
+                contextlib.redirect_stdout(io.StringIO()):
+            work.Conductor(self.root, self.store).run_pass()
+        payload = board.jobs_payload(self.jobs_dir, datetime(2025, 6, 6, 12, 0, tzinfo=timezone.utc))
+        self.assertNotIn("conductor_note", payload["jobs"][0])
+        self.assertEqual(self.status_json()["stopped"], {})
+
     # ------------------------------------------------------------ log, status, pause
     def test_events_go_to_stdout_and_to_work_log(self):
         self.make_job()
@@ -2023,8 +2069,9 @@ class OverlapConductorTests(WorkBase):
 
 
     def test_the_higher_issue_waits_with_one_slot_across_passes(self):  # T14, A10
-        # concurrency=1: the lower issue holds the slot, the higher one is deferred (never asked,
-        # no worktree) and is served next pass, one line, `blocked_since` stable afterwards.
+        # concurrency=1: the lower issue holds the slot; the higher one is held by overlap, so
+        # (S4) it takes no slot: it is asked at once (no worktree, never deferred), one line per
+        # pass, `blocked_since` stable.
         self.write_config(concurrency=1)
         low = self.make_job(stage="build")
         high = self.make_job(13, "Otra tarea", stage="build")
@@ -2042,16 +2089,80 @@ class OverlapConductorTests(WorkBase):
 
         script = Script(queue=[work.Proc(0, json.dumps(rows), "")], next=[next_cmd])
         line = f"{high} wait espera a #12: comparte calc.py, tests/test_calc.py."
-        first = self.once(script)   # low takes the slot; high is deferred without `next`
-        self.assertEqual(first.count(line), 0, first)
-        self.assertNotIn(b"blocked_since", self.job_bytes(high))
-        second = self.once(script)   # new conductor: the persisted deferral serves high first
-        self.assertEqual(second.count(line), 1, second)
+        first = self.once(script)   # low takes the slot; high waits without taking one
+        self.assertEqual(first.count(line), 1, first)
+        self.assertNotIn("diferido", first)
         self.assertIn(b"blocked_since", self.job_bytes(high))
+        stable = json.loads(self.job_bytes(high))["blocked_since"]
+        second = self.once(script)
+        self.assertEqual(second.count(line), 1, second)
+        self.assertEqual(json.loads(self.job_bytes(high))["blocked_since"], stable)
         self.assertEqual(script.of("worktree"), [])
         self.assertFalse((self.root / ".worktrees").exists())
         self.assertEqual(self.claude_calls(), [])
         self.assertNotIn("build_claimed_at", json.loads(self.job_bytes(high)))
+
+    def test_overlap_blocked_job_gets_no_slot_and_the_buildable_one_runs(self):  # S4
+        self.write_config(concurrency=1)
+        blocked = self.make_job(stage="build")        # #12: shares calc.py with #11 (open work)
+        free = self.make_job(13, "Otra tarea", stage="build")
+        partner = self.make_job(11, "Anterior", stage="awaiting-merge")
+        self.spec(blocked, "calc.py")
+        self.spec(partner, "calc.py")
+        self.spec(free, "otro.py")
+        rows = [{"action": "resume", "issue": n, "job": jid, "stage": "build", "reason": "x"}
+                for n, jid in ((12, blocked), (13, free))]
+        asked = []
+
+        def next_cmd(rest):
+            asked.append(rest[1])
+            if rest[1] == blocked:
+                return nxt({"action": "wait", "reason": "espera a #11: comparte calc.py."})
+            if rest[1] == partner or asked.count(free) > 1:
+                return nxt(WAIT)
+            return nxt(SPAWN)
+
+        script = Script(queue=[work.Proc(0, json.dumps(rows), "")],
+                        next=[next_cmd], gate=[work.Proc(0, "", "")])
+        agents = []
+
+        def agent(root, name, model, prompt, timeout_s, job_id=None):
+            agents.append(job_id)
+            return runner.Result(name, "ok")
+
+        with mock.patch.object(work, "run_spine", script), \
+                mock.patch.object(runner, "run_agent", agent), \
+                contextlib.redirect_stdout(io.StringIO()):
+            conductor = work.Conductor(self.root, self.store)
+            summary = conductor.run_pass()
+        self.assertFalse(summary[free].startswith("diferido"), summary)
+        self.assertEqual(agents, [free])
+        self.assertTrue(summary[blocked].startswith("wait: espera a #11"), summary)
+        self.assertEqual(conductor._deferred, [])
+
+    def test_overlap_blocked_job_keeps_its_place_when_the_partner_is_done(self):  # S4, L22
+        # the blocker is gone: the job is no longer lazy, it takes the pre-assigned slot (B5/B6)
+        self.write_config(concurrency=1)
+        a = self.make_job(stage="build")
+        b = self.make_job(13, "Otra tarea", stage="build")
+        self.spec(a, "calc.py")
+        self.spec(b, "otro.py")
+        rows = [{"action": "resume", "issue": n, "job": jid, "stage": "build", "reason": "x"}
+                for n, jid in ((12, a), (13, b))]
+
+        def next_cmd(rest):
+            if rest[1] == a:
+                time.sleep(0.3)
+                return nxt(WAIT)
+            return nxt(WAIT)
+
+        script = Script(queue=[work.Proc(0, json.dumps(rows), "")], next=[next_cmd])
+        with mock.patch.object(work, "run_spine", script), \
+                contextlib.redirect_stdout(io.StringIO()):
+            conductor = work.Conductor(self.root, self.store)
+            summary = conductor.run_pass()
+        self.assertEqual(conductor._deferred, [b], summary)   # no overlap: a keeps the only slot
+        self.assertTrue(summary[b].startswith("diferido"), summary)
 
     def test_worktrees_at_spec_do_not_start_the_higher_issue_with_one_slot(self):  # T14, A10
         self.write_config(concurrency=1)
