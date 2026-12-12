@@ -587,7 +587,9 @@ class MergeTests(MergeBase):
         self.assertEqual(err, f"La decisión de la Reina es vieja: decision.md de {JID} es "
                               "anterior a la etapa approve; hace falta una nueva.\n")
         self.assertEqual((self.store.job_dir(JID) / "job.json").read_bytes(), before)
-        self.assertEqual((len(self.gh_calls()), len(self.git_calls)), (gh_before, git_before))
+        # S2: the only thing asked is one read-only `gh pr view` (was the PR merged by hand?).
+        self.assertEqual([c[:2] for c in self.gh_calls()[gh_before:]], [["pr", "view"]])
+        self.assertEqual(len(self.git_calls), git_before)
         self.assertFalse((self.store.job_dir(JID) / "merge.md").exists())
 
     def test_escalation_retires_decision_so_a_new_approval_needs_a_fresh_one(self):

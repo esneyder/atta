@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="es" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B · Riel de filtros — El hormiguero</title>
+<style>
+:root{--fondo:#f7f1e6;--fondo-elevado:#efe5d3;--tinta:#24170f;--tinta-suave:#6b5444;--culona:#a0381a;--sobre-culona:#fff7ee;--hoja:#2f6b35;--chicamocha:#d39b2a;--linea:#dccdb5;
+--space-1:4px;--space-2:8px;--space-4:16px;--space-6:24px;--space-8:32px;--radius-sm:4px;--radius-md:10px;
+--font-sans:"IBM Plex Sans",system-ui,sans-serif;--font-mono:"IBM Plex Mono",ui-monospace,monospace;
+--text-titulo-2:600 22px/30px var(--font-sans);--text-cuerpo:400 16px/24px var(--font-sans);--text-pequeno:500 13px/18px var(--font-sans);
+--rail:232px;--ctl:32px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fondo);color:var(--tinta);font:var(--text-cuerpo);height:100dvh;display:grid;grid-template-columns:var(--rail) minmax(300px,380px) minmax(0,1fr);overflow:hidden}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--culona);outline-offset:2px}
+.btn{min-height:var(--ctl);padding:0 12px;border:1px solid var(--tinta-suave);border-radius:var(--radius-md);background:transparent;cursor:pointer;font:var(--text-pequeno);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.btn-main{background:var(--culona);color:var(--sobre-culona);border-color:var(--culona)}
+.chip{font:var(--text-pequeno);border:1px solid var(--tinta-suave);border-radius:var(--radius-sm);padding:1px 6px}
+.mono{font-family:var(--font-mono)}
+.meta{color:var(--tinta-suave);font:var(--text-pequeno)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--hoja);display:inline-block;flex:none}
+.dot.p{background:transparent;border:2px solid var(--tinta-suave)}
+
+/* ---------- Rail: brand, status, all filters stacked ---------- */
+.rail{background:var(--fondo-elevado);border-right:1px solid var(--linea);display:flex;flex-direction:column;min-height:0;overflow:auto}
+.rail .brand{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-4)}
+.rail h1{font:600 17px/22px var(--font-sans);margin:0}
+.rail h2{font:var(--text-pequeno);text-transform:uppercase;letter-spacing:.06em;color:var(--tinta-suave);margin:var(--space-4) var(--space-4) 4px}
+.opt{display:flex;align-items:center;gap:var(--space-2);width:100%;min-height:34px;padding:0 var(--space-4);border:0;background:none;cursor:pointer;font:var(--text-pequeno);text-align:left}
+.opt .lbl{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.opt[aria-current=true]{background:var(--fondo);box-shadow:inset 3px 0 var(--culona);font-weight:600}
+.opt:hover{background:var(--fondo)}
+.seg{display:flex;margin:0 var(--space-4);border:1px solid var(--tinta);border-radius:var(--radius-md);overflow:hidden}
+.seg button{flex:1;min-height:var(--ctl);border:0;background:none;cursor:pointer;font:var(--text-pequeno)}
+.seg [aria-pressed=true]{background:var(--tinta);color:var(--fondo)}
+.rail .foot{margin-top:auto;padding:var(--space-4);display:grid;gap:6px;border-top:1px solid var(--linea)}
+.live{color:var(--hoja);display:flex;align-items:center;gap:6px;font:var(--text-pequeno)}
+.warn{color:var(--culona);font:var(--text-pequeno)}
+.collapse{display:none}
+
+/* ---------- List ---------- */
+.pane{min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--linea)}
+.pane-h{flex:none;padding:var(--space-2) var(--space-4);border-bottom:1px solid var(--linea);display:grid;gap:6px}
+.stats{display:flex;gap:var(--space-4);flex-wrap:wrap;font:var(--text-pequeno);color:var(--tinta-suave)}
+.stats b{color:var(--tinta)}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+.tabs .btn{min-height:28px;padding:0 10px}
+.tabs .on{background:var(--tinta);color:var(--fondo)}
+.tabs .need{border-color:var(--culona);color:var(--culona)}
+.list{flex:1;overflow:auto}
+.grp{display:flex;justify-content:space-between;padding:10px var(--space-4);font:var(--text-pequeno);letter-spacing:.06em;text-transform:uppercase;color:var(--tinta-suave);border-bottom:1px solid var(--linea)}
+.row{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--linea);background:none;padding:10px var(--space-4);cursor:pointer}
+.row.sel{background:var(--fondo-elevado);box-shadow:inset 3px 0 var(--culona)}
+.row .t{font:600 14px/20px var(--font-sans);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.row .m{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.ok{color:var(--hoja)}
+
+/* ---------- Detail ---------- */
+.detail{min-height:0;overflow:auto}
+.d-head{padding:var(--space-4) var(--space-6);display:grid;gap:var(--space-2);border-bottom:1px solid var(--linea)}
+.d-head h2{font:var(--text-titulo-2);margin:0}
+.d-line{display:flex;gap:var(--space-2);flex-wrap:wrap;align-items:center}
+.badge{background:var(--hoja);color:var(--sobre-culona);border-radius:var(--radius-sm);padding:2px 8px;font:var(--text-pequeno)}
+.back{display:none}
+.d-body{padding:var(--space-4) var(--space-6);display:grid;gap:var(--space-6);grid-template-columns:minmax(0,1fr) 240px;align-items:start}
+.sec-h{font:var(--text-pequeno);letter-spacing:.06em;text-transform:uppercase;color:var(--tinta-suave);margin:0 0 var(--space-2)}
+.tl{display:grid;gap:var(--space-2)}
+.tl details{border:1px solid var(--linea);border-radius:var(--radius-md)}
+.tl summary{display:flex;justify-content:space-between;gap:var(--space-4);padding:10px var(--space-4);cursor:pointer;font:600 14px/20px var(--font-sans)}
+.tl summary span{font-weight:400;color:var(--tinta-suave)}
+.tl ul{margin:0;padding:0 var(--space-4) var(--space-2);list-style:none}
+.tl li{display:flex;justify-content:space-between;padding:6px 0;border-top:1px solid var(--linea);font:var(--text-pequeno)}
+dl{display:grid;grid-template-columns:auto 1fr;gap:6px var(--space-4);margin:0;font:var(--text-pequeno)}
+dt{color:var(--tinta-suave)}dd{margin:0}
+.tabbar{display:none}
+
+/* ---------- 13" (≤1439): rail collapses to icons, expands on demand ---------- */
+@media (max-width:1439.98px){
+  body{--rail:64px}
+  body.rail-open{--rail:232px}
+  body:not(.rail-open) .rail .lbl,body:not(.rail-open) .rail h1,body:not(.rail-open) .rail h2,body:not(.rail-open) .seg,body:not(.rail-open) .foot .txt,body:not(.rail-open) .persona{display:none}
+  body:not(.rail-open) .opt{justify-content:center;padding:0}
+  body:not(.rail-open) .brand{justify-content:center;padding:var(--space-4) 0}
+  .collapse{display:flex}
+  .d-body{grid-template-columns:1fr}
+}
+/* ---------- Tablet/phone: rail becomes a sheet, bottom tab bar ---------- */
+@media (max-width:899.98px){
+  body{display:block;overflow:auto;height:auto;padding-bottom:72px}
+  .rail{position:fixed;inset:0 0 64px 0;z-index:6;display:none}
+  body.sheet .rail{display:flex}
+  body.sheet .rail .lbl,body.sheet .rail h1,body.sheet .rail h2,body.sheet .seg,body.sheet .foot .txt,body.sheet .persona{display:revert}
+  body.sheet .opt{justify-content:flex-start;padding:0 var(--space-4)}
+  .collapse{display:none}
+  .opt{min-height:44px}
+  body[data-view=detail] .pane{display:none}
+  body:not([data-view=detail]) .detail{display:none}
+  .back{display:inline-flex}
+  .pane-h{position:sticky;top:0;background:var(--fondo);z-index:2}
+  .tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(90deg,#000 85%,transparent)}
+  .tabs .btn{min-height:36px;flex:none}
+  .btn{min-height:44px}
+  .row{min-height:56px}
+  .d-head,.d-body{padding-left:var(--space-4);padding-right:var(--space-4)}
+  .tabbar{display:flex;position:fixed;left:0;right:0;bottom:0;height:64px;z-index:7;background:var(--fondo);border-top:1px solid var(--linea);padding-bottom:env(safe-area-inset-bottom)}
+  .tabbar button{flex:1;border:0;background:none;cursor:pointer;font:var(--text-pequeno);display:grid;place-items:center;align-content:center;gap:2px}
+  .tabbar [aria-current=true]{color:var(--culona);font-weight:600}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<nav class="rail" aria-label="Filtros y estado">
+  <div class="brand">
+    <svg width="36" height="22" viewBox="0 0 40 24" aria-hidden="true"><ellipse cx="9" cy="15" rx="7" ry="5" fill="#a0381a"/><circle cx="19" cy="14" r="3.5" fill="#a0381a"/><circle cx="26" cy="12" r="4" fill="#a0381a"/><path d="M24 7 L33 1 L30 9 Z" fill="#2f6b35"/></svg>
+    <h1>El hormiguero</h1>
+  </div>
+  <button class="opt collapse" aria-label="Expandir filtros" onclick="document.body.classList.toggle('rail-open')">☰ <span class="lbl">Contraer</span></button>
+  <h2>Vista</h2>
+  <div class="seg" role="group" aria-label="Vista"><button aria-pressed="true">Mesa</button><button aria-pressed="false">Camino</button></div>
+  <h2>Proyecto · conductor</h2>
+  <button class="opt" title="Todos"><span aria-hidden="true">◎</span><span class="lbl">Todos</span><span class="meta">18</span></button>
+  <button class="opt" title="atta-video · en pausa"><i class="dot p"></i><span class="lbl">atta-video</span><span class="meta lbl">pausa</span></button>
+  <button class="opt" title="atta-sandbox · en pausa"><i class="dot p"></i><span class="lbl">atta-sandbox</span><span class="meta lbl">pausa</span></button>
+  <button class="opt" aria-current="true" title="clon-ai · en marcha"><i class="dot"></i><span class="lbl">clon-ai</span></button>
+  <button class="opt" title="clonai-soporte · en marcha"><i class="dot"></i><span class="lbl">clonai-soporte</span></button>
+  <button class="opt" title="clon-ai-integrations · en marcha"><i class="dot"></i><span class="lbl">clon-ai-integrations</span></button>
+  <h2>Persona</h2>
+  <div class="persona">
+    <button class="opt" aria-current="true"><span class="lbl">Todas</span></button>
+    <button class="opt"><span class="lbl">@esneyder</span></button>
+    <button class="opt"><span class="lbl">@esneyderclonai</span></button>
+  </div>
+  <div class="foot">
+    <span class="warn" title="Conductores 3 de 5 en marcha">⚠ <span class="txt">3 de 5 conductores</span></span>
+    <span class="live" role="status" title="En vivo · hace 2 s"><i class="dot"></i><span class="txt">En vivo · hace 2 s</span></span>
+    <button class="opt" style="padding:0" aria-label="Tema oscuro">☾ <span class="lbl">Tema oscuro</span></button>
+  </div>
+</nav>
+
+<section class="pane" aria-label="Jobs">
+  <div class="pane-h">
+    <div class="stats"><span>Activos <b>0</b></span><span>Merge <b>100 %</b></span><span>Costo <b class="mono">US$ 95.69</b></span></div>
+    <div class="tabs" role="group" aria-label="Filtrar por etapa">
+      <button class="btn on">Todos 18</button><button class="btn need">Te necesitan 0</button><button class="btn">Exploradora 0</button><button class="btn">Guía 0</button><button class="btn">Vigía 0</button><button class="btn">Obrera 0</button><button class="btn">Soldado 0</button>
+    </div>
+  </div>
+  <div class="list">
+    <div class="grp">Te necesitan <span class="chip">0</span></div>
+    <div class="grp">En el camino <span class="chip">0</span></div>
+    <div class="grp">Cerrados <span class="chip">18</span></div>
+    <button class="row sel" onclick="document.body.dataset.view='detail'"><span class="t">Enviar a la plataforma las elecciones de cada ranura de los combos</span><span class="m"><span class="chip mono">#715</span><span class="meta ok">✓ mergeado</span><span class="meta">US$ 3.81</span></span></button>
+    <button class="row" onclick="document.body.dataset.view='detail'"><span class="t">Validar el teléfono del cliente antes de crear el pedido</span><span class="m"><span class="chip mono">#709</span><span class="meta ok">✓ mergeado</span></span></button>
+    <button class="row" onclick="document.body.dataset.view='detail'"><span class="t">Mostrar el estado del domicilio en el panel de pedidos</span><span class="m"><span class="chip mono">#702</span><span class="meta ok">✓ mergeado</span></span></button>
+  </div>
+</section>
+
+<article class="detail" aria-labelledby="d-title">
+  <div class="d-head">
+    <div class="d-line"><button class="btn back" onclick="document.body.dataset.view=''">← Jobs</button><span class="chip mono">clon-ai</span><span class="chip mono">@esneyderclonai</span><span class="meta">#715 · PR #718 · <code class="mono">atta/715-enviar-a-la-plataforma</code></span></div>
+    <h2 id="d-title">Enviar a la plataforma las elecciones de cada ranura de los combos</h2>
+    <div class="d-line"><span class="badge">✓ mergeado a develop</span><button class="btn btn-main">Leer</button><button class="btn">Abrir PR #718</button><button class="btn">Abrir issue #715</button></div>
+  </div>
+  <div class="d-body">
+    <section>
+      <h3 class="sec-h">Línea de tiempo</h3>
+      <div class="tl">
+        <details><summary>Preparación · Exploradora, Guía, Vigía <span>4 archivos</span></summary></details>
+        <details open><summary>Ronda 1 · actual <span>6 archivos</span></summary><ul><li><span class="mono">plan.md</span><span class="meta">Guía · 09:12</span></li><li><span class="mono">diff.patch</span><span class="meta">Obrera · 09:40</span></li></ul></details>
+      </div>
+    </section>
+    <aside><h3 class="sec-h">Datos</h3><dl><dt>Riesgo</dt><dd>alto</dd><dt>Etapa</dt><dd class="mono">merged</dd><dt>Ronda</dt><dd>1 de 3</dd><dt>Costo</dt><dd class="mono">US$ 3.81</dd></dl></aside>
+  </div>
+</article>
+
+<nav class="tabbar" aria-label="Navegación">
+  <button aria-current="true" onclick="document.body.classList.remove('sheet');document.body.dataset.view=''"><span aria-hidden="true">☰</span>Jobs</button>
+  <button onclick="document.body.classList.remove('sheet')"><span aria-hidden="true">⋯</span>Camino</button>
+  <button onclick="document.body.classList.toggle('sheet')"><span aria-hidden="true">⚑</span>Filtros · clon-ai</button>
+</nav>
+</body>
+</html>

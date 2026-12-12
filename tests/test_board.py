@@ -701,6 +701,10 @@ class AwaitingMergeBoardTests(TempDirMixin, unittest.TestCase):
         stats = board.stats([waiting, running])
         self.assertEqual((stats["needs_human"], stats["active"]), (1, 1))
 
+    def test_board_js_tells_how_to_approve_without_changes(self):
+        js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
+        self.assertIn("Para fusionar sin cambios, responde solo `APPROVE`.", js)
+
     def test_board_js_labels_awaiting_merge(self):
         js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
         self.assertIn('case "awaiting-merge": return "te toca mergear";', js)
@@ -1068,6 +1072,33 @@ class ConductorNoteTests(ServerMixin, TempDirMixin, unittest.TestCase):
         note = self.notes()[ESCALATED]
         self.assertEqual((note["kind"], len(note["text"]), note["at"]),
                          ("stopped", board.NOTE_MAX, None))
+
+    def test_stopped_job_counts_as_needing_you_while_its_stage_holds(self):  # S3
+        self.write_status({"stopped": {GATE_FAILED: {
+            "text": "`atta gate x` salió con código 2: base_ref ya contiene HEAD",
+            "at": "2025-06-06T11:00:00Z", "stage": "build"}}})
+        payload = self.get_json("/api/jobs")
+        jobs = {j["id"]: j for j in payload["jobs"]}
+        self.assertEqual(jobs[GATE_FAILED]["conductor_note"]["kind"], "stopped")
+        self.assertIn("salió con código 2", jobs[GATE_FAILED]["conductor_note"]["text"])
+        # the fixture has one needs-human job; the stopped one makes two, and leaves «active»
+        self.assertEqual((payload["stats"]["needs_human"], payload["stats"]["active"]), (2, 1))
+
+    def test_stopped_note_vanishes_when_the_job_moved_to_another_stage(self):  # S3
+        self.write_status({"stopped": {GATE_FAILED: {
+            "text": "viejo", "at": "2025-06-06T11:00:00Z", "stage": "gate"}}})
+        payload = self.get_json("/api/jobs")
+        jobs = {j["id"]: j for j in payload["jobs"]}
+        self.assertNotIn("conductor_note", jobs[GATE_FAILED])
+        self.assertEqual((payload["stats"]["needs_human"], payload["stats"]["active"]), (1, 2))
+
+    def test_stopped_closed_job_is_not_counted(self):  # S3
+        self.write_status({"stopped": {MERGED: {"text": "x", "at": "t", "stage": "merged"}}})
+        self.assertEqual(self.get_json("/api/jobs")["stats"]["needs_human"], 1)
+
+    def test_view_counts_stopped_jobs_in_the_author_figures(self):  # S3
+        js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
+        self.assertIn('j.conductor_note.kind === "stopped")).length;', js)
 
     def test_reading_writes_nothing_and_adds_no_write_endpoint(self):
         self.write_status({"stopped": {ESCALATED: {"text": "x", "at": "t"}}})

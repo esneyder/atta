@@ -188,7 +188,8 @@
   function authorStats(jobs) {
     const merged = jobs.filter((j) => j.stage === "merged").length;
     const closed = jobs.filter((j) => j.stage === "merged" || j.stage === "rejected").length;
-    const human = jobs.filter((j) => j.stage === "needs-human" || j.stage === "awaiting-merge").length;
+    const human = jobs.filter((j) => j.stage === "needs-human" || j.stage === "awaiting-merge" ||
+      (j.stage !== "merged" && j.stage !== "rejected" && !!j.conductor_note && j.conductor_note.kind === "stopped")).length;
     const costs = jobs.filter((j) => typeof j.cost_usd === "number").map((j) => j.cost_usd);
     const median = (xs) => { const v = xs.slice().sort((a, b) => a - b), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
     const pick = (field) => {
@@ -489,6 +490,12 @@
     }
     return dl;
   }
+  // Franja «Datos»: pares etiqueta/valor que envuelven de a par.
+  function factsStrip(pairs) {
+    const dl = h("dl", { class: "facts-strip", "aria-label": "Datos" });
+    for (const [k, v, mono] of pairs) dl.appendChild(h("div", null, h("dt", null, k), h("dd", mono ? { class: "mono" } : null, v)));
+    return dl;
+  }
   function section(title, ...kids) { return h("div", { class: "sec" }, h("h3", null, title), ...kids); }
 
   function loadingRow(text) {
@@ -644,7 +651,8 @@
     body.appendChild(top);
 
     const side = h("div", { class: "d-side" });
-    side.appendChild(section("Datos", facts([
+    // «Datos» va como franja justo bajo la cabecera (fuera del cuerpo con scroll) y la línea de tiempo ocupa todo el ancho.
+    const strip = factsStrip([
       ["Riesgo", risk(j.risk)],
       ["Etapa", j.stage, true],
       ["Ronda", roundText(j).replace(/^R /, "")],
@@ -652,7 +660,7 @@
         (humanRounds ? " + " + humanRounds + " tuyas" : "")],
       ["Costo", money(j.cost_usd), true],
       ["Tiempo", dur(j.elapsed_s)]
-    ])));
+    ]);
     if (j.state === "retry") side.appendChild(h("p", { class: "meta note" }, "↻ La Cortadora retoma en la ronda " + (j.round + 1) + "."));
     const stages = Object.keys(j.durations);
     if (stages.length) {
@@ -671,6 +679,7 @@
     else { artsEl = h("div", { class: "tl", id: "arts" }); artsTag = key; loadArtifacts(j, artsEl); }
     body.appendChild(h("div", { class: "d-cols" },
       h("div", { class: "d-main" }, section("Línea de tiempo · atta/jobs/" + j.jid + "/", artsEl)), side));
+    body.factsEl = strip;
     return body;
   }
   const roundsList = (j) => h("ol", { class: "rounds" },
@@ -694,7 +703,7 @@
     const hadId = had && had.id ? had.id : null;
     const typing = replyFocus();
     const head = detailHead(j), body = detailBody(j);
-    el.replaceChildren(head, body);
+    el.replaceChildren(head, body.factsEl, body);
     detailFor = j.id;
     fillReplySlot(j, typing);
     body.scrollTop = scroll;
@@ -1327,14 +1336,15 @@
     const replyLabel = panel && j.human.reply ? j.human.reply.label : "Responder";
     const ta = h("textarea", { id: "reply-text", rows: 3, maxlength: 20000, "aria-describedby": "reply-q",
       "aria-label": replyLabel, placeholder: info ? "Tu respuesta se publica como comentario en el issue." : (panel && j.human.reply ? j.human.reply.label : "Tu respuesta vuelve a la colonia como feedback.") });
+    const hint = !info && canReply ? h("p", { class: "meta reply-hint", id: "reply-hint" }, "Para fusionar sin cambios, responde solo `APPROVE`.") : null;
     const btn = h("button", { class: "btn btn-main", type: "button", id: "reply-send" }, "Enviar");
     const msg = h("p", { class: "reply-msg", id: "reply-msg", role: "status", tabindex: "-1" });
     const row = h("div", { class: "reply-row" }, btn, h("span", { class: "meta" }, "Lo que escribes se conserva como borrador mientras esta página siga abierta."), msg);
     const kids = panel
       ? [...humanPanel(j, state), authorNote(j),
         canReply ? h("label", { class: "reply-l", for: "reply-text" }, replyLabel) : h("p", { class: "meta reply-guide", id: "reply-guide" }, replyLabel),
-        ...(canReply ? [ta, row] : [])]
-      : [lead, question, authorNote(j), h("label", { class: "sr", for: "reply-text" }, "Responder"), ta, row];
+        ...(canReply ? [...(hint ? [hint] : []), ta, row] : [])]
+      : [lead, question, authorNote(j), h("label", { class: "sr", for: "reply-text" }, "Responder"), ...(hint ? [hint] : []), ta, row];
     const el = h("div", { class: "reply-box" + (panel ? " need-box" : "") }, ...kids);
     Object.assign(state, { el, ta: canReply ? ta : null, btn: canReply ? btn : null, msg });
     if (canReply) {
@@ -1423,6 +1433,9 @@
     const all = data.projects;
     const running = all.filter((p) => p.ok && p.conductor && p.conductor.state === "running").length;
     chipEl.hidden = false;
+    $("menu-conductor").hidden = false;
+    $("conductor-line").hidden = true;
+    $("conductor-pop").appendChild(banner);   // en modo máquina las líneas por proyecto viven en el popover
     chipEl.textContent = "Conductores " + running + " de " + all.length + " en marcha";
     chipEl.className = "chip conductor" + (all.length && running === all.length ? " ok" : " warn");
     const label = { running: "● en marcha", paused: "⏸ en pausa" };
@@ -1439,26 +1452,65 @@
   // Filtro de proyecto: «Todos» y un botón por proyecto.
   function renderProjects() {
     const box = $("projects");
-    if (!machine()) { box.hidden = true; box.replaceChildren(); return; }
-    const mk = (name, label) => h("button", { class: "btn", type: "button", "data-act": "project", "data-project": name,
-      "data-fid": name ? "p-" + name : "p--todos", "aria-pressed": String(projFilter === name) }, label);
+    if (!machine()) { box.hidden = true; box.replaceChildren(); $("menu-projects").hidden = true; closeMenus(false); return; }
+    const keep = focusedFid(box);
+    // El punto lleva el estado del conductor (relleno: en marcha; hueco: en pausa o detenido); también va en title.
+    const mk = (name, label, state) => {
+      const text = { running: "en marcha", paused: "en pausa" };
+      const btn = h("button", { class: "btn", type: "button", "data-act": "project", "data-project": name,
+        "data-fid": name ? "p-" + name : "p--todos", "aria-pressed": String(projFilter === name) },
+        state ? h("span", { class: "dot " + (state === "running" ? "full" : "hollow"), "aria-hidden": "true" }) : null, label);
+      if (state) btn.title = name + " · conductor " + (lookup(text, state) || "detenido");
+      return btn;
+    };
     box.setAttribute("role", "group");
     box.setAttribute("aria-label", "Filtrar por proyecto");
-    box.replaceChildren(mk("", "Todos"), ...data.projects.map((p) => mk(p.name, p.name)));
+    box.replaceChildren(mk("", "Todos"), ...data.projects.map((p) => mk(p.name, p.name, p.ok && p.conductor && p.conductor.state ? p.conductor.state : "stopped")));
     box.hidden = false;
+    $("menu-projects").hidden = false;
+    $("projects-toggle").querySelector("b").textContent = projFilter || "Todos";
+    restoreFid(keep);
+  }
+
+  // Menús desplegables de la cabecera: un solo abierto a la vez.
+  function closeMenus(focusToggle) {
+    for (const m of document.querySelectorAll(".menu[data-open]")) {
+      m.removeAttribute("data-open");
+      const t = m.querySelector(".menu-t");
+      t.setAttribute("aria-expanded", "false");
+      if (focusToggle) t.focus({ preventScroll: true });
+    }
+  }
+  function toggleMenu(m) {
+    const was = m.hasAttribute("data-open");
+    closeMenus(false);
+    if (!was) { m.setAttribute("data-open", ""); m.querySelector(".menu-t").setAttribute("aria-expanded", "true"); }
+  }
+  function focusedFid(box) {
+    const ae = document.activeElement;
+    return ae && box.contains(ae) ? ae.getAttribute("data-fid") : null;
+  }
+  function restoreFid(fid) {
+    const again = fid ? document.querySelector('[data-fid="' + CSS.escape(fid) + '"]') : null;
+    if (again) again.focus({ preventScroll: true });
   }
 
   // Filtro de persona: «Todas» y un botón por autor; se oculta con menos de dos autores.
   function renderAuthors() {
     const box = $("authors");
     const names = authorList();
-    if (names.length < 2) { box.hidden = true; box.replaceChildren(); return; }
+    if (names.length < 2) { box.hidden = true; box.replaceChildren(); $("menu-authors").hidden = true; closeMenus(false); return; }
+    const keep = focusedFid(box);
     const mk = (key, label) => h("button", { class: "btn", type: "button", "data-act": "author", "data-author": key,
       "data-fid": key ? "a-" + key : "a--todas", "aria-pressed": String((data.author || "") === key) }, label);
     box.setAttribute("role", "group");
     box.setAttribute("aria-label", "Filtrar por persona");
-    box.replaceChildren(h("span", { class: "meta" }, "Persona"), mk("", "Todas"), ...names.map((a) => mk(a.key, "@" + a.login)));
+    box.replaceChildren(mk("", "Todas"), ...names.map((a) => mk(a.key, "@" + a.login)));
     box.hidden = false;
+    $("menu-authors").hidden = false;
+    const cur = names.find((a) => a.key === (data.author || ""));
+    $("authors-toggle").querySelector("b").textContent = cur ? "@" + cur.login : "Todas";
+    restoreFid(keep);
   }
 
   function renderConductor() {
@@ -1467,7 +1519,14 @@
     const chipEl = $("conductor-chip"), banner = $("conductor-banner");
     const label = { running: "● Conductor en marcha", paused: "⏸ Conductor en pausa" };
     chipEl.hidden = false;
+    $("menu-conductor").hidden = false;
+    // Modo simple: el aviso de detenido/en pausa se queda en #strips; el popover trae la línea de estado.
+    const strips = $("strips");
+    if (banner.parentNode !== strips) strips.insertBefore(banner, strips.firstChild);
     chipEl.textContent = lookup(label, c.state) || "■ Conductor detenido";
+    const lineEl = $("conductor-line");
+    lineEl.hidden = false;
+    lineEl.textContent = chipEl.textContent + (typeof c.last_pass_at === "string" ? " · última vuelta " + c.last_pass_at : "");
     chipEl.className = "chip conductor" + (c.state === "running" ? " ok" : c.state === "paused" ? "" : " warn");
     const waiting = data.jobs.some((j) => j.stage === "awaiting-merge");
     const stopped = c.state !== "running" && c.state !== "paused";
@@ -1625,6 +1684,7 @@
   });
   document.addEventListener("keydown", (e) => {
     if (reading) { readerKey(e); return; }
+    if (e.key === "Escape" && document.querySelector(".menu[data-open]")) { closeMenus(true); return; }
     if (e.key !== "Escape" || shell.dataset.detail !== "open") return;
     // Con la lista y el detalle a la vez (Mesa ancha) no hay nada que cerrar; y escribiendo no se descarta nada.
     if (view === "mesa" && wide.matches) return;
@@ -1643,7 +1703,8 @@
   function setTheme(dark) {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     themeBtn.setAttribute("aria-pressed", String(dark));
-    themeBtn.textContent = dark ? "Tema claro" : "Tema oscuro";
+    // Icono visible; el texto sigue siendo el nombre accesible.
+    themeBtn.replaceChildren(h("span", { "aria-hidden": "true", class: "ti" }, dark ? "☀" : "☾"), h("span", { class: "tt" }, dark ? "Tema claro" : "Tema oscuro"));
   }
   let stored = null;
   try { stored = localStorage.getItem("atta-theme"); } catch (err) { stored = null; }
@@ -1666,6 +1727,7 @@
     try { localStorage.setItem(PROJECT_KEY, projFilter); } catch (err) { /* sin almacenamiento */ }
     applyProject();
     render();
+    closeMenus(true);
   });
 
   // Filtro de persona: recordado entre visitas, como el de proyecto.
@@ -1677,9 +1739,10 @@
     try { localStorage.setItem(AUTHOR_KEY, authFilter); } catch (err) { /* sin almacenamiento */ }
     applyProject();
     render();
-    const back = document.querySelector('[data-fid="' + CSS.escape(b.getAttribute("data-fid")) + '"]');
-    if (back) back.focus({ preventScroll: true });
+    closeMenus(true);
   });
+  for (const m of document.querySelectorAll(".menu")) m.querySelector(".menu-t").addEventListener("click", () => toggleMenu(m));
+  document.addEventListener("click", (e) => { if (!e.target.closest(".menu")) closeMenus(false); });
 
   // Vista y riel recordados; el riel arranca plegado en pantallas estrechas.
   let storedView = null, storedRail = null;

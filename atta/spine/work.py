@@ -85,7 +85,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import fresh, machine, project, runner, stall, timeouts
+from . import fresh, machine, overlap, project, runner, stall, timeouts
 from . import lock
 from .lock import LOCK_NAME, LockTimeout, job_lock
 from .store import StoreError
@@ -457,7 +457,7 @@ class Conductor:
             stage = self._stage(jid)
             # A terminal or unreadable job never takes a slot: `next` reports done or the error.
             if (stage is not None and stage not in machine.TERMINAL
-                    and stage not in stall.WAITING):
+                    and not self._lazy_slot(jid, stage)):
                 if self.stop.is_set() or not slots.acquire(blocking=False):
                     kind, text = self._no_slot()
                     summary[jid] = f"{kind}: {text}"
@@ -466,7 +466,8 @@ class Conductor:
                         self.log(jid, "diferido", text)
                     continue
                 has_slot = True
-            elif jid in old_before and not self.stop.is_set():
+            elif (jid in old_before and not self.stop.is_set()
+                  and not self._overlap_blocked(jid, stage)):
                 has_slot = slots.acquire(blocking=False)   # B6; none free: lazy, as any waiter
             done = threading.Event()
             events.append(done)
@@ -519,7 +520,8 @@ class Conductor:
         status.update(last_pass_at=to_iso(utcnow()), passes=self.passes, summary=summary,
                       deferred=list(self._deferred),
                       pass_active=False,
-                      stopped={j: dict(n) for j, n in self.stop_notes.items() if j in self.stopped},
+                      stopped={j: {**n, "stage": self.stopped[j]} for j, n in self.stop_notes.items()
+                               if j in self.stopped},
                       guard={j: list(n) for j, n in self.guard_notes.items()},
                       fresh=self.fresh_note)
         try:
@@ -604,6 +606,29 @@ class Conductor:
             except (LockTimeout, OSError, ValueError, StoreError) as exc:
                 self.log(jid, "costo", f"no pude registrar el costo de {r.agent}: {exc}")
 
+    def _overlap_blocked(self, jid, stage) -> bool:
+        """S4: the job is in build and `scope.overlap` (mode `wait`) holds it behind a partner
+        with open work: `atta next` would only answer «espera a #n: comparte …». Same verdict
+        as `next._overlap` (overlap.verdicts, same jobs and specs), read without calling `next`.
+        Fail-open: any read error means "not blocked" (the job then takes its slot as before)."""
+        if stage != "build" or overlap.mode_of(self._cfg) != "wait":
+            return False
+        try:
+            everyone = []
+            for other in self.jobs.list_ids():
+                try:
+                    everyone.append(self.jobs.load(other))
+                except (StoreError, OSError, ValueError):   # an unreadable job is no partner
+                    continue
+            return jid in overlap.verdicts(self.jobs.root, everyone, self.root, only={jid})
+        except Exception:  # noqa: BLE001 - a read problem must never stop the hand-out
+            return False
+
+    def _lazy_slot(self, jid, stage) -> bool:
+        """A job that takes its slot only if `next` returns work: a waiting stage, or a job
+        held by overlap (S4: it would burn the only slot on a `wait`)."""
+        return stage in stall.WAITING or self._overlap_blocked(jid, stage)
+
     def _ensure_slot(self, jid) -> bool:
         """Hold one of the `concurrency` slots; False when none is free right now (S4) or the
         conductor is stopping. Never blocks: a job that finds no slot is deferred to the next
@@ -636,7 +661,7 @@ class Conductor:
             # reports `done`. An unreadable job (None) is not asked for one either: `next` fails
             # on it and reports the real error; any agent or command still takes its slot below.
             stage = self._stage(jid)
-            if (stage is not None and stage not in stall.WAITING
+            if (stage is not None and not self._lazy_slot(jid, stage)
                     and stage not in machine.TERMINAL and not self._ensure_slot(jid)):
                 return self._no_slot()
             got = self.spine(["next", jid])

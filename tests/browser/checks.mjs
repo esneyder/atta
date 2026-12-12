@@ -46,6 +46,9 @@ async function connect() {
     },
     async type(text) { await send('Input.insertText', { text }); },
     async click(sel) {
+      // A target inside a closed popover menu: open it through its toggle first, like a user would.
+      const tog = await api.ev(`const e=document.querySelector(${JSON.stringify(sel)}); const m=e&&!e.classList.contains('menu-t')&&e.closest('.menu:not([data-open])'); const t=m&&m.querySelector('.menu-t'); return t?'#'+t.id:null`);
+      if (tog) await api.click(tog);
       const r = await api.ev(`const e=document.querySelector(${JSON.stringify(sel)}); if(!e) return null; e.scrollIntoView({block:'center'}); const b=e.getBoundingClientRect(); return {x:b.x+b.width/2,y:b.y+b.height/2};`);
       if (!r) throw new Error('no element ' + sel);
       await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r.x, y: r.y });
@@ -109,6 +112,45 @@ async function run() {
   await c.click(sel(ID.info));
   a = await c.until(`const n=document.getElementById('who-note'); return n&&n.textContent.startsWith('@Zoe')?{t:n.textContent, reply:!!document.getElementById('reply-text')}:null`);
   check('needs-info detail also points to the issue', a && a.t === '@Zoe responde en el issue' && a.reply, a);
+  await fresh(1440, 900);
+
+  // 1c. S2 (header in one row, menus) at 13" and 15" laptops.
+  for (const [w, h] of [[1280, 800], [1440, 900]]) {
+    await fresh(w, h);
+    a = await c.ev(`const t=document.getElementById('top'); const kids=[...t.querySelectorAll('.logo-claro,.ctx,.hd-ctl')].map(e=>e.getBoundingClientRect().top); return {h:t.getBoundingClientRect().height, tops:Math.max(...kids)-Math.min(...kids), ovf:document.scrollingElement.scrollWidth-innerWidth}`);
+    check(`header is one row at ${w}x${h} (<= 64 px, no wrap)`, a && a.h <= 64 && a.ovf <= 0 && a.tops < 40, a);
+  }
+  await fresh(1280, 800);
+  a = await c.ev(`const t=document.getElementById('authors-toggle'); const p=document.getElementById('authors'); return t?{exp:t.getAttribute('aria-expanded'), ctl:t.getAttribute('aria-controls'), txt:t.textContent, shown:p.getBoundingClientRect().height>0}:null`);
+  check('author menu: toggle «Persona: Todas», closed, aria-controls the popover', a && a.exp === 'false' && a.ctl === 'authors' && /^Persona:\s*Todas/.test(a.txt) && !a.shown, a);
+  await c.click('#authors-toggle');
+  a = await c.ev(`const t=document.getElementById('authors-toggle'); return {exp:t.getAttribute('aria-expanded'), shown:document.getElementById('authors').getBoundingClientRect().height>0}`);
+  check('author menu opens on click', a.exp === 'true' && a.shown, a);
+  await c.press('Escape');
+  a = await c.ev(`return {exp:document.getElementById('authors-toggle').getAttribute('aria-expanded'), focus:document.activeElement.id}`);
+  check('Escape closes the menu and returns focus to its toggle', a.exp === 'false' && a.focus === 'authors-toggle', a);
+  await c.click('#authors-toggle');
+  await c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 600, y: 600, button: 'left', clickCount: 1 });
+  await c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 600, y: 600, button: 'left', clickCount: 1 });
+  a = await c.ev(`return document.getElementById('authors-toggle').getAttribute('aria-expanded')`);
+  check('outside click closes the menu', a === 'false', a);
+  await c.click('#authors [data-author="ana"]');
+  a = await c.until(`const t=document.getElementById('authors-toggle'); return t.getAttribute('aria-expanded')==='false'&&/@ana/.test(t.textContent)?t.textContent:null`);
+  check('selecting closes the menu and the toggle shows the person', a, a);
+  await c.click('#authors-toggle'); await c.click('#authors [data-author=""]');
+
+  // 1d. S3/S4: the conductor chip opens a popover; the theme button is an icon with its text as name.
+  a = await c.ev(`const t=document.getElementById('conductor-toggle'); const th=document.getElementById('theme'); return {t:!!t&&t.contains(document.getElementById('conductor-chip')), exp:t&&t.getAttribute('aria-expanded'), strip:!document.getElementById('conductor-banner').hidden && !!document.getElementById('conductor-banner').closest('#strips'), theme:th.textContent, icon:th.querySelector('[aria-hidden]')&&th.querySelector('[aria-hidden]').textContent}`);
+  check('conductor chip lives in a toggle; the stopped strip stays in #strips; theme has icon + name', a && a.t && a.exp === 'false' && a.strip && /Tema oscuro/.test(a.theme) && a.icon === '☾', a);
+  await c.click('#conductor-toggle');
+  a = await c.ev(`const p=document.getElementById('conductor-pop'); return {shown:p.getBoundingClientRect().height>0, txt:p.textContent}`);
+  check('conductor popover shows the single conductor state line', a.shown && /detenido/.test(a.txt), a);
+  await c.press('Escape');
+
+  // 1e. S7: Datos as a strip right under the head; the timeline takes the full width.
+  await c.click(sel(ID.merge));
+  a = await c.until(`const f=document.querySelector('#detail .facts-strip'); const hd=document.querySelector('#detail .d-head'); const tl=document.getElementById('arts'); if(!f||!hd||!tl) return null; const fb=f.getBoundingClientRect(), hb=hd.getBoundingClientRect(), bb=document.querySelector('#detail .d-body').getBoundingClientRect(), tb=tl.getBoundingClientRect(); return {gap:fb.top-hb.bottom, fh:fb.height, tlw:tb.width, bw:bb.width, pairs:f.querySelectorAll('dt').length}`);
+  check('detail: Datos strip right under the head, timeline full width', a && a.gap >= -1 && a.gap <= 2 && a.fh < 90 && a.pairs >= 5 && a.tlw / a.bw > 0.85, a);
   await fresh(1440, 900);
 
   // 2. Selection is shared across views; view choice persists.
@@ -182,10 +224,18 @@ async function run() {
 
   // 10. 390 px: list and detail are two screens with Volver.
   await fresh(390, 844, 'mesa');
+  a = await c.ev(`const bar=document.getElementById('mbar'); const r=bar&&bar.getBoundingClientRect(); const cs=bar&&getComputedStyle(bar); const last=document.querySelector('#v-mesa .row:last-child'); return {ovf:document.scrollingElement.scrollWidth-innerWidth, pos:cs&&cs.position, bottom:r&&Math.round(innerHeight-r.bottom), h:r&&r.height, pre:(document.querySelector('#authors-toggle .pre')||{}).offsetWidth, pb:parseFloat(getComputedStyle(document.body).paddingBottom), btn:Math.min(...[...bar.querySelectorAll('button')].filter(b=>b.offsetWidth).map(b=>b.getBoundingClientRect().height)), sw:!!bar.querySelector('#view-camino')}`);
+  check('390px list: no horizontal overflow, bottom bar with menus and Mesa/Camino, 44px targets', a && a.ovf <= 0 && a.pos === 'fixed' && a.bottom === 0 && a.pre === 0 && a.pb >= 56 && a.btn >= 44 && a.sw, a);
+  await c.click('#authors-toggle');
+  a = await c.ev(`const p=document.getElementById('authors').getBoundingClientRect(); const b=document.getElementById('mbar').getBoundingClientRect(); return {w:Math.round(p.width), iw:innerWidth, above:p.bottom<=b.top+1}`);
+  check('390px: menu opens upward, full width', a.w >= a.iw - 2 && a.above, a);
+  await c.press('Escape');
   await c.click(sel(ID.merge));
   a = await c.until(`return document.getElementById('d-title').textContent.startsWith('Corregir')?{list:document.getElementById('v-mesa').offsetParent===null,detail:getComputedStyle(document.getElementById('detail')).display,back:getComputedStyle(document.getElementById('d-back')).display,ovf:document.scrollingElement.scrollWidth-innerWidth}:null`);
   check('390px detail is its own screen with Volver', a && a.list && a.detail === 'flex' && /flex/.test(a.back) && a.ovf <= 0, a);
   await c.click('#d-back');
+  a = await c.ev(`const s=document.getElementById('stagebar'); return {oy:getComputedStyle(s).overflowX, wrap:getComputedStyle(s).flexWrap}`);
+  check('390px stage bar is one scrollable row', a.wrap === 'nowrap' && a.oy === 'auto', a);
   a = await c.until(`return document.getElementById('v-mesa').offsetParent!==null?{focus:(${D})(document.activeElement)}:null`);
   check('390px Volver returns to the list with focus on the row', a && a.focus === 'button[row-' + ID.merge + ']', a);
 
@@ -250,6 +300,14 @@ async function run() {
   const st2 = JSON.parse(fs.readFileSync(`${JOBS}/${ID.filtro}/job.json`, 'utf8')).stage;
   check('confirm: retry-gate sends the job back to gate and says who runs it', /conductor/.test(a || '') && st2 === 'gate', { a, st2 });
 
+  // 10c. Optional screenshots of the responsive layout (ATTA_SHOTS).
+  for (const [w, h, name] of [[1280, 800, '5-laptop-1280'], [1440, 900, '6-laptop-1440'], [390, 844, '7-phone']]) {
+    await fresh(w, h, 'mesa');
+    await shot(name + '-lista');
+    await c.click(sel(ID.merge)); await c.until(`return document.getElementById('d-title').textContent.startsWith('Corregir')`);
+    await shot(name + '-detalle');
+  }
+
   // 11. Offline chip + draft kept (last: kills the server).
   await fresh(1440, 900, 'mesa');
   await c.click(sel(ID.human2));
@@ -278,6 +336,8 @@ async function runMachine() {
   const count = (n) => (a ? a.chips.filter((x) => x === n).length : -1);
   check('machine: every card shows its project', a && a.chips.length > 9 && count('alfa') > 0 && count('alfa') === count('beta') && count('beta') === count('all'), a);
   check('machine: one conductor line per project', a && a.lines.length === 3 && /^alfa/.test(a.lines[0]) && /^beta/.test(a.lines[1]) && !/null/.test(a.lines.join()) && /Conductores 0 de 3/.test(a.chip), a);
+  a = await c.ev(`const t=document.getElementById('projects-toggle'); const dots=[...document.querySelectorAll('#projects button[data-project] .dot')].map(d=>d.parentElement.dataset.project+':'+d.className+':'+d.parentElement.title); return {txt:t&&t.textContent, exp:t&&t.getAttribute('aria-expanded'), ctl:t&&t.getAttribute('aria-controls'), dots, popShown:document.getElementById('projects').getBoundingClientRect().height>0, lines:document.getElementById('conductor-banner').closest('#conductor-pop')?1:0, bannerShown:document.getElementById('conductor-banner').getBoundingClientRect().height>0}`);
+  check('machine: project menu toggle, state dots with title, conductor lines in the popover', a && /^Proyecto:\s*Todos/.test(a.txt) && a.exp === 'false' && a.ctl === 'projects' && !a.popShown && a.dots.length === 3 && a.dots.every((d) => /hollow/.test(d) && /detenido/.test(d)) && a.lines === 1 && !a.bannerShown, a);
   const activeAll = await c.ev(`return Number(document.getElementById('s-active').textContent)`);
 
   await c.click('#projects [data-project="beta"]');

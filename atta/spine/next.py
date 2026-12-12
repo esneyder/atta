@@ -816,6 +816,9 @@ def plan(job: dict, job_dir: str | Path, root: str | Path, cfg: dict,
     handler = _HANDLERS.get(stage)
     if handler is None:
         return {"action": "wait", "reason": _WAIT.get(stage, f"Etapa {stage}: nada que hacer.")}
+    if stage in _MERGED_ANYWHERE and _pr_merged(c):
+        # S2: a person merged the PR by hand while the job was active; close it, spend no agent.
+        return _run("merge", c.jid)
     action = _with_fallbacks(c, handler(c))
     if c.injected and action["action"] in ("spawn", "spawn-group"):
         spawned = {a["agent"] for a in (action["agents"] if action["action"] == "spawn-group"
@@ -1445,6 +1448,11 @@ def _needs_human(c: _Ctx) -> dict:
     if retry is not None:
         return retry
     return {"action": "wait", "reason": _WAIT["needs-human"]}
+
+
+# S2: active stages where a hand merge of the job's PR is looked for (flow.MERGED_ANYWHERE; the
+# merging stages and needs-human already ask GitHub in their own handlers).
+_MERGED_ANYWHERE = ("spec", "spec-review", "build", "gate", "review", "approve")
 
 
 def _pr_merged(c: _Ctx) -> bool:
