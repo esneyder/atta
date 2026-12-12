@@ -188,7 +188,8 @@
   function authorStats(jobs) {
     const merged = jobs.filter((j) => j.stage === "merged").length;
     const closed = jobs.filter((j) => j.stage === "merged" || j.stage === "rejected").length;
-    const human = jobs.filter((j) => j.stage === "needs-human" || j.stage === "awaiting-merge").length;
+    const human = jobs.filter((j) => j.stage === "needs-human" || j.stage === "awaiting-merge" ||
+      (j.stage !== "merged" && j.stage !== "rejected" && !!j.conductor_note && j.conductor_note.kind === "stopped")).length;
     const costs = jobs.filter((j) => typeof j.cost_usd === "number").map((j) => j.cost_usd);
     const median = (xs) => { const v = xs.slice().sort((a, b) => a - b), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
     const pick = (field) => {
