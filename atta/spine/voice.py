@@ -142,7 +142,8 @@ def needs_human_reply() -> str:
     """S5: how the person answers a needs-human job; appended to the Reina's escalation comment."""
     return ("Para responder: comenta aquí o en el issue con la cuenta que opera Atta (cuenta solo "
             "un comentario posterior a este aviso), o usa el cuadro «Responder» del hormiguero o "
-            "`atta feedback <job> \"<texto>\"`.")
+            "`atta feedback <job> \"<texto>\"`. "
+            "Para fusionar sin cambios, responde solo `APPROVE`.")
 
 
 def merged(pr: int, branch: str) -> str:

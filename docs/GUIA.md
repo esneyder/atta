@@ -190,7 +190,7 @@ approve ──► merging ──► merged  (gh pr merge contra develop)
    │            └──► review | build  (el sync cambió el diff del job: review; conflicto: build; sección 8.3)
    ├──► awaiting-merge ──► merged  (riesgo sobre delivery.auto_merge_up_to: tú mergeas; sección 8.2)
    │            └──► build  (GitHub marca el PR CONFLICTING; sección 8.3)
-   └──► needs-human ──► build (con feedback) | rejected
+   └──► needs-human ──► build (con feedback) | approve (aprobación sin cambios) | rejected
                     ├──► awaiting-merge  (atta handoff retoma un handoff escalado; sección 8.2)
                     └──► merged  (el PR ya está fusionado en GitHub: atta next lanza atta merge; sección 8.2)
 ```
@@ -693,6 +693,41 @@ los agentes hasta reiniciar el conductor. Un trabajo que se fusiona o se rechaza
 next`) aunque no haya ninguno libre. La lista de diferidos se guarda en `status.json` (`deferred`),
 así que reiniciar el conductor o usar `--once` no hace que un trabajo se quede sin turno. Un
 trabajo diferido puede esperar varias vueltas.
+
+**Aprobar sin pedir cambios.** Si el job está en `needs-human` y lo que quieres es que se fusione
+tal como está, responde **solo** `APPROVE` (en mayúsculas o minúsculas, con espacios o saltos de
+línea alrededor; las líneas `PREVENTION:` no cuentan). Es la única señal: ninguna frase («aprobado»,
+«fusiónalo así», «ok, merge»…), ni `APPROVE: nota`, ni `APPROVE` seguido de más texto aprueba; todo lo
+demás es un pedido de cambios y va a `build`, igual que una aprobación de un job que escaló desde
+build, gate o spec-review. Si el job escaló desde review, approve, merging o awaiting-merge y tiene
+PR, la respuesta `APPROVE` lo pasa a `approve` con una `decision.md` firmada por ti y Atta lo fusiona
+(o lo deja en `awaiting-merge` si el riesgo supera `delivery.auto_merge_up_to`) sin gastar otra ronda
+de la Cortadora. Lo mismo vale para un comentario del operador en GitHub. El aviso de la Reina, el
+cuadro «Responder» del hormiguero y `atta feedback --help` lo recuerdan: «Para fusionar sin cambios,
+responde solo `APPROVE`.»
+
+Si fusionas el PR a mano, `atta advance <job> merged` sigue negado desde spec, spec-review, build,
+gate, review y approve («Transición ilegal»): solo `atta merge`, `atta next` y el Filtro cierran el
+job como `merged`, y únicamente después de que GitHub confirme que el PR (de este repositorio, de la
+rama del job, contra la rama de integración) está fusionado; un fast-forward a mano («la base apunta
+al mismo commit que HEAD») con el PR fusionado también cierra el job.
+
+**Fusión a mano en cualquier etapa.** Si fusionas el PR de un job mientras está en spec,
+spec-review, build, gate, review o approve, `atta next` lo detecta (misma identidad que en
+`needs-human`: rama, base, sin fork y commit legible) y `atta merge` lo cierra como `merged` sin
+gastar agentes. Si `atta gate` encuentra que «la base ya contiene HEAD» y el PR ya está fusionado,
+cierra el job como `merged` en vez de detenerse con el error; si no está fusionado, el error sigue
+igual.
+
+**Trabajo detenido.** Si el conductor detiene un trabajo (por ejemplo, `atta gate` sale con código
+2), el tablero lo muestra en «Te necesitan» con el motivo y la marca «detenido», y cuenta en la
+cifra de «te necesitan». Desaparece cuando el trabajo cambia de etapa (porque tú actuaste o porque
+se movió) o cuando reinicias `atta work` y la siguiente vuelta ya no lo detiene.
+
+**Cupos y solapamiento.** Con `concurrency` bajo, un trabajo en build que espera a otro por archivos
+compartidos (`espera a #n: comparte …`) no recibe cupo por adelantado: se trata como una etapa de
+espera y solo toma cupo si, al preguntar, hay que construir. Así el cupo es para quien puede
+avanzar.
 
 **Jobs que comparten archivos (C3).** Un job que va a empezar a construir compara el `FILES:` de su
 `spec.md` con el de los jobs que ya tienen trabajo abierto (`build`, `gate`, `review`, `approve`,

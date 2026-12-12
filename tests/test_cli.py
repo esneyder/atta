@@ -177,6 +177,19 @@ class AdvanceTest(CliBase):
                               "Desde spec solo se puede ir a: spec-review, build.\n")
         self.assertEqual(self.files(), before)
 
+    def test_cli_advance_never_closes_an_active_job_as_merged(self):
+        self.ok("advance", JID, "spec")
+        path = self.jobs / JID / "job.json"
+        job = json.loads(path.read_text(encoding="utf-8"))
+        for stage in ("spec", "spec-review", "build", "gate", "review", "approve"):
+            job.update(stage=stage, pr=41)
+            path.write_text(json.dumps(job), encoding="utf-8")
+            before = self.files()
+            code, out, err = self.atta("advance", JID, "merged")
+            self.assertEqual((code, out), (2, ""), stage)
+            self.assertTrue(err.startswith(f"Transición ilegal en {JID}: {stage} → merged. "), err)
+            self.assertEqual(self.files(), before, stage)
+
     def test_illegal_from_fresh_job_leaves_no_events_file(self):
         before = self.files()
         code, out, err = self.atta("advance", JID, "build")
