@@ -1,0 +1,12 @@
+{
+  "title": "Hormiguero responsive",
+  "brief": "Adaptar El hormiguero (atta/board) a todas las pantallas: en un portátil de 13\" los filtros ocupan dos filas, el recuadro de conductores y las métricas empujan los jobs fuera de la vista y la fila de etapas se recorta; en teléfono los botones de proyecto desbordan horizontalmente. Cada dirección es una página responsiva real; las versiones -movil son la misma página vista a 390 px.",
+  "artboards": [
+    { "file": "01-cabecera-compacta.html", "title": "A · Cabecera compacta (13\")", "tradeoff": "Una sola fila: proyecto y persona pasan a menús, conductores a una píldora con popover. Recupera ~200 px verticales con el menor cambio estructural; cambiar de proyecto cuesta un clic más.", "width": 1280, "height": 800 },
+    { "file": "01-cabecera-compacta-movil.html", "title": "A · Cabecera compacta (teléfono)", "tradeoff": "Filtros en una barra inferior al alcance del pulgar; etapas en fila deslizable con desvanecido. Barra fija resta 64 px de lista.", "width": 390, "height": 844 },
+    { "file": "02-riel-de-filtros.html", "title": "B · Riel de filtros (13\")", "tradeoff": "Todos los filtros en un riel lateral; el estado del conductor va como punto en cada proyecto, eliminando el recuadro. A ≤1439 px el riel se colapsa a íconos (64 px). Muy escalable con más repos; más ancho horizontal consumido y cambio de navegación mayor.", "width": 1280, "height": 800 },
+    { "file": "02-riel-de-filtros-movil.html", "title": "B · Riel de filtros (teléfono)", "tradeoff": "Barra de pestañas inferior (Jobs · Camino · Filtros) y riel como hoja completa. Patrón de app nativa; filtros a dos toques.", "width": 390, "height": 844 },
+    { "file": "03-detalle-protagonista.html", "title": "C · Detalle protagonista (13\")", "tradeoff": "Barra superior de 48 px; filtros resumidos en una línea dentro de la lista que se despliega; etapa como select; Datos como franja bajo el título y línea de tiempo a todo el ancho. Máximo espacio para el job; los filtros activos son menos visibles cuando están plegados.", "width": 1280, "height": 800 },
+    { "file": "03-detalle-protagonista-movil.html", "title": "C · Detalle protagonista (teléfono)", "tradeoff": "Lista ⇄ detalle con barra de acciones fija abajo (Leer · PR · Issue). El orden visual de las acciones difiere del DOM en teléfono.", "width": 390, "height": 844 }
+  ]
+}

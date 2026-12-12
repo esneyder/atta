@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="es" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C · Detalle protagonista — El hormiguero</title>
+<style>
+:root{--fondo:#f7f1e6;--fondo-elevado:#efe5d3;--tinta:#24170f;--tinta-suave:#6b5444;--culona:#a0381a;--sobre-culona:#fff7ee;--hoja:#2f6b35;--chicamocha:#d39b2a;--linea:#dccdb5;
+--space-1:4px;--space-2:8px;--space-4:16px;--space-6:24px;--space-8:32px;--radius-sm:4px;--radius-md:10px;
+--font-sans:"IBM Plex Sans",system-ui,sans-serif;--font-mono:"IBM Plex Mono",ui-monospace,monospace;
+--text-titulo-2:600 22px/30px var(--font-sans);--text-cuerpo:400 16px/24px var(--font-sans);--text-pequeno:500 13px/18px var(--font-sans);
+--ctl:32px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fondo);color:var(--tinta);font:var(--text-cuerpo);height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+button,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--culona);outline-offset:2px}
+.btn{min-height:var(--ctl);padding:0 12px;border:1px solid var(--tinta-suave);border-radius:var(--radius-md);background:transparent;cursor:pointer;font:var(--text-pequeno);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.btn-main{background:var(--culona);color:var(--sobre-culona);border-color:var(--culona)}
+.chip{font:var(--text-pequeno);border:1px solid var(--tinta-suave);border-radius:var(--radius-sm);padding:1px 6px}
+.mono{font-family:var(--font-mono)}
+.meta{color:var(--tinta-suave);font:var(--text-pequeno)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--hoja);display:inline-block;flex:none}
+.dot.p{background:transparent;border:2px solid var(--tinta-suave)}
+.ok{color:var(--hoja)}
+
+/* ---------- Thin top bar: identity + state only ---------- */
+header{flex:none;display:flex;align-items:center;gap:var(--space-4);height:48px;padding:0 var(--space-6);border-bottom:1px solid var(--linea)}
+header h1{font:600 16px/22px var(--font-sans);margin:0;white-space:nowrap}
+header .grow{flex:1}
+.stats{display:flex;gap:var(--space-4);font:var(--text-pequeno);color:var(--tinta-suave);white-space:nowrap;overflow:hidden}
+.stats b{color:var(--tinta)}
+.live{color:var(--hoja);display:inline-flex;align-items:center;gap:6px;font:var(--text-pequeno);white-space:nowrap}
+.seg{display:inline-flex;border:1px solid var(--tinta);border-radius:var(--radius-md);overflow:hidden}
+.seg button{border:0;background:none;min-height:30px;padding:0 12px;cursor:pointer;font:var(--text-pequeno)}
+.seg [aria-pressed=true]{background:var(--tinta);color:var(--fondo)}
+
+/* ---------- Shell: narrow list, wide detail ---------- */
+.shell{flex:1;min-height:0;display:grid;grid-template-columns:minmax(280px,340px) minmax(0,1fr)}
+.pane{min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--linea)}
+
+/* Filter summary that expands in place; conductor state rides on each repo chip */
+.fbar{flex:none;border-bottom:1px solid var(--linea)}
+.fsum{display:flex;width:100%;align-items:center;gap:var(--space-2);padding:10px var(--space-4);border:0;background:none;cursor:pointer;text-align:left;font:var(--text-pequeno)}
+.fsum b{font-weight:600;white-space:nowrap}
+.fsum .who{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.fsum .warn{margin-left:auto;color:var(--culona);white-space:nowrap}
+.fpanel{padding:0 var(--space-4) var(--space-4);display:none;gap:var(--space-2)}
+.fbar.open .fpanel{display:grid}
+.fpanel h3{margin:6px 0 0;font:var(--text-pequeno);text-transform:uppercase;letter-spacing:.06em;color:var(--tinta-suave)}
+.wrap{display:flex;flex-wrap:wrap;gap:6px}
+.wrap .btn{min-height:28px;padding:0 10px;max-width:100%}
+.wrap .btn span{overflow:hidden;text-overflow:ellipsis}
+.wrap [aria-pressed=true]{background:var(--tinta);color:var(--fondo)}
+.stage{display:flex;gap:var(--space-2);padding:var(--space-2) var(--space-4);border-bottom:1px solid var(--linea);align-items:center}
+.stage select{flex:1;min-width:0;min-height:var(--ctl);border:1px solid var(--tinta-suave);border-radius:var(--radius-md);background:var(--fondo);padding:0 8px;font:var(--text-pequeno)}
+.stage .need{border-color:var(--culona);color:var(--culona)}
+.list{flex:1;overflow:auto}
+.grp{display:flex;justify-content:space-between;padding:10px var(--space-4);font:var(--text-pequeno);letter-spacing:.06em;text-transform:uppercase;color:var(--tinta-suave);border-bottom:1px solid var(--linea)}
+.row{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--linea);background:none;padding:10px var(--space-4);cursor:pointer}
+.row.sel{background:var(--fondo-elevado);box-shadow:inset 3px 0 var(--culona)}
+.row .t{font:600 14px/20px var(--font-sans);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.row .m{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+
+/* Detail: facts as a strip under the title, timeline full width */
+.detail{min-height:0;overflow:auto;display:flex;flex-direction:column}
+.d-head{padding:var(--space-4) var(--space-8) var(--space-2);display:grid;gap:var(--space-2)}
+.d-head h2{font:var(--text-titulo-2);margin:0;max-width:60ch}
+.d-line{display:flex;gap:var(--space-2);flex-wrap:wrap;align-items:center}
+.badge{background:var(--hoja);color:var(--sobre-culona);border-radius:var(--radius-sm);padding:2px 8px;font:var(--text-pequeno)}
+.facts{display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-6);padding:var(--space-2) var(--space-8);margin:0;border-top:1px solid var(--linea);border-bottom:1px solid var(--linea);background:var(--fondo-elevado);font:var(--text-pequeno)}
+.facts div{display:flex;gap:6px}.facts dt{color:var(--tinta-suave)}.facts dd{margin:0;font-weight:600}
+.d-body{padding:var(--space-4) var(--space-8);flex:1}
+.sec-h{font:var(--text-pequeno);letter-spacing:.06em;text-transform:uppercase;color:var(--tinta-suave);margin:0 0 var(--space-2)}
+.tl{display:grid;gap:var(--space-2);max-width:920px}
+.tl details{border:1px solid var(--linea);border-radius:var(--radius-md)}
+.tl summary{display:flex;justify-content:space-between;gap:var(--space-4);padding:10px var(--space-4);cursor:pointer;font:600 14px/20px var(--font-sans)}
+.tl summary span{font-weight:400;color:var(--tinta-suave)}
+.tl ul{margin:0;padding:0 var(--space-4) var(--space-2);list-style:none}
+.tl li{display:flex;justify-content:space-between;padding:6px 0;border-top:1px solid var(--linea);font:var(--text-pequeno)}
+.acts{display:flex;gap:var(--space-2);flex-wrap:wrap}
+.back{display:none}
+
+/* ---------- 13": hide secondary stats first ---------- */
+@media (max-width:1279.98px){.stats .opt{display:none}.d-head,.facts,.d-body{padding-left:var(--space-6);padding-right:var(--space-6)}}
+/* ---------- Tablet/phone: list ⇄ detail, sticky action bar ---------- */
+@media (max-width:899.98px){
+  :root{--ctl:44px}
+  header{padding:0 var(--space-4);height:52px}
+  .stats{display:none}
+  .shell{grid-template-columns:minmax(0,1fr)}
+  body[data-view=detail] .pane{display:none}
+  body:not([data-view=detail]) .detail{display:none}
+  .back{display:inline-flex}
+  .wrap .btn{min-height:40px}
+  .row{min-height:56px}
+  .d-head,.facts,.d-body{padding-left:var(--space-4);padding-right:var(--space-4)}
+  .d-body{display:flex;flex-direction:column}
+  .acts{position:sticky;bottom:0;order:9;margin:var(--space-4) calc(-1*var(--space-4)) 0!important;background:var(--fondo);border-top:1px solid var(--linea);padding:var(--space-2) var(--space-4) calc(var(--space-2) + env(safe-area-inset-bottom));flex-wrap:nowrap}
+  .acts .btn{flex:1;justify-content:center;min-width:0}
+  .acts .btn span{overflow:hidden;text-overflow:ellipsis}
+}
+@media (max-width:479.98px){header{gap:var(--space-2)}header h1{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}.live .txt{display:none}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <svg width="36" height="22" viewBox="0 0 40 24" aria-hidden="true"><ellipse cx="9" cy="15" rx="7" ry="5" fill="#a0381a"/><circle cx="19" cy="14" r="3.5" fill="#a0381a"/><circle cx="26" cy="12" r="4" fill="#a0381a"/><path d="M24 7 L33 1 L30 9 Z" fill="#2f6b35"/></svg>
+  <h1>El hormiguero</h1>
+  <div class="stats" aria-label="Métricas"><span>Activos <b>0</b></span><span>Merge <b>100 %</b></span><span class="opt">Costo <b class="mono">US$ 95.69</b></span><span class="opt">p50 ▸</span></div>
+  <span class="grow"></span>
+  <div class="seg" role="group" aria-label="Vista"><button aria-pressed="true">Mesa</button><button aria-pressed="false">Camino</button></div>
+  <span class="live" role="status" title="En vivo · hace 2 s"><i class="dot"></i><span class="txt">hace 2 s</span></span>
+  <button class="btn" aria-label="Tema oscuro" style="width:var(--ctl);padding:0;justify-content:center">☾</button>
+</header>
+
+<main class="shell">
+  <section class="pane" aria-label="Jobs">
+    <div class="fbar" id="fbar">
+      <button class="fsum" aria-expanded="false" aria-controls="fpanel" onclick="const f=document.getElementById('fbar');f.classList.toggle('open');this.setAttribute('aria-expanded',f.classList.contains('open'))">
+        ⚑ <b>clon-ai</b> <span class="who">· Todas</span> <span class="warn" title="Conductores 3 de 5 en marcha">⚠ 3/5 ▾</span>
+      </button>
+      <div class="fpanel" id="fpanel">
+        <h3>Proyecto</h3>
+        <div class="wrap" role="group" aria-label="Proyecto">
+          <button class="btn" aria-pressed="false"><span>Todos</span></button>
+          <button class="btn" aria-pressed="false" title="en pausa"><i class="dot p"></i><span>atta-video</span></button>
+          <button class="btn" aria-pressed="false" title="en pausa"><i class="dot p"></i><span>atta-sandbox</span></button>
+          <button class="btn" aria-pressed="true" title="en marcha"><i class="dot"></i><span>clon-ai</span></button>
+          <button class="btn" aria-pressed="false" title="en marcha"><i class="dot"></i><span>clonai-soporte</span></button>
+          <button class="btn" aria-pressed="false" title="en marcha"><i class="dot"></i><span>clon-ai-integrations</span></button>
+        </div>
+        <p class="meta" style="margin:0"><i class="dot"></i> conductor en marcha · <i class="dot p"></i> en pausa</p>
+        <h3>Persona</h3>
+        <div class="wrap" role="group" aria-label="Persona">
+          <button class="btn" aria-pressed="true">Todas</button><button class="btn" aria-pressed="false">@esneyder</button><button class="btn" aria-pressed="false">@esneyderclonai</button>
+        </div>
+      </div>
+    </div>
+    <div class="stage">
+      <label class="meta" for="etapa">Etapa</label>
+      <select id="etapa"><option>Todas · 18</option><option>Exploradora · 0</option><option>Guía · 0</option><option>Vigía · 0</option><option>Obrera · 0</option><option>Soldado · 0</option></select>
+      <button class="btn need" aria-pressed="false">Te necesitan 0</button>
+    </div>
+    <div class="list">
+      <div class="grp">Te necesitan <span class="chip">0</span></div>
+      <div class="grp">En el camino <span class="chip">0</span></div>
+      <div class="grp">Cerrados <span class="chip">18</span></div>
+      <button class="row sel" onclick="document.body.dataset.view='detail'"><span class="t">Enviar a la plataforma las elecciones de cada ranura de los combos</span><span class="m"><span class="chip mono">#715</span><span class="meta ok">✓ mergeado</span></span></button>
+      <button class="row" onclick="document.body.dataset.view='detail'"><span class="t">Validar el teléfono del cliente antes de crear el pedido</span><span class="m"><span class="chip mono">#709</span><span class="meta ok">✓ mergeado</span></span></button>
+    </div>
+  </section>
+
+  <article class="detail" aria-labelledby="d-title">
+    <div class="d-head">
+      <div class="d-line"><button class="btn back" onclick="document.body.dataset.view=''">← Jobs</button><span class="chip mono">clon-ai</span><span class="chip mono">@esneyderclonai</span><span class="meta">#715 · PR #718 · <code class="mono">atta/715-enviar-a-la-plataforma</code></span></div>
+      <h2 id="d-title">Enviar a la plataforma las elecciones de cada ranura de los combos</h2>
+      <div class="d-line"><span class="badge">✓ mergeado a develop</span></div>
+    </div>
+    <dl class="facts" aria-label="Datos">
+      <div><dt>Riesgo</dt><dd>alto</dd></div><div><dt>Etapa</dt><dd class="mono">merged</dd></div><div><dt>Ronda</dt><dd>1 de 3</dd></div><div><dt>Rondas totales</dt><dd>0 de 6</dd></div><div><dt>Costo</dt><dd class="mono">US$ 3.81</dd></div>
+    </dl>
+    <div class="d-body">
+      <div class="acts" style="margin-bottom:var(--space-4)"><button class="btn btn-main"><span>Leer</span></button><button class="btn"><span>Abrir PR #718</span></button><button class="btn"><span>Abrir issue #715</span></button></div>
+      <h3 class="sec-h">Línea de tiempo · atta/jobs/715-enviar-a-la-plataforma/</h3>
+      <div class="tl">
+        <details><summary>Preparación · Exploradora, Guía, Vigía <span>4 archivos</span></summary></details>
+        <details open><summary>Ronda 1 · actual <span>6 archivos</span></summary><ul><li><span class="mono">plan.md</span><span class="meta">Guía · 09:12</span></li><li><span class="mono">diff.patch</span><span class="meta">Obrera · 09:40</span></li><li><span class="mono">veredicto.md</span><span class="meta">Soldado · 10:02</span></li></ul></details>
+      </div>
+    </div>
+  </article>
+</main>
+</body>
+</html>
