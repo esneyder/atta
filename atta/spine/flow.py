@@ -2022,7 +2022,7 @@ def _finish_merge(args, cfg, jobs: JobStore, job: dict, wt: Path | None, sha: st
     warnings = list(warnings or []) + _take_spine_warnings()
     line = line or voice.merged(job["pr"], cfg["integration_branch"])
     _write_merge_md(jobs.job_dir(jid), "DONE", line, sha, warnings)
-    job = machine.advance(jobs, jid, "merged")
+    job = machine.advance(jobs, jid, "merged", by_hand=True)  # GitHub confirmed the merge
     print(line)
 
     def tail() -> int:

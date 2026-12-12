@@ -66,12 +66,28 @@ class BaseContainsHeadMergedTests(BypassFixture, unittest.TestCase):
                 self.run_gate(job, base_ref="atta/2-y")
             self.assertEqual(str(ctx.exception), CONTAINS)
 
-    def test_other_empty_diff_errors_are_untouched(self):
-        with mock.patch.object(github, "merge_state") as view, \
-                self.assertRaises(gate.GateError) as ctx:
-            self.run_gate(base_ref="HEAD")
-        self.assertIn("apunta al mismo commit que HEAD", str(ctx.exception))
-        view.assert_not_called()
+    def test_fast_forward_hand_merge_closes_the_job_like_base_contains_head(self):
+        with mock.patch.object(github, "merge_state", return_value=self.pr()), \
+                mock.patch.object(flow, "_finish_human_merge", return_value=0) as finish:
+            result = self.run_gate(base_ref="HEAD")
+        finish.assert_called_once()
+        self.assertEqual((result.passed, result.kind), (False, "merged"))
+        self.assertIn("El PR #41 ya está fusionado", result.summary)
+
+    def test_same_commit_without_a_merged_pr_keeps_the_error(self):
+        message = "base_ref «HEAD» apunta al mismo commit que HEAD: el diff quedaría vacío."
+        for job, patch in (
+                (self.job, mock.patch.object(github, "merge_state", return_value=self.pr("OPEN"))),
+                (self.job, mock.patch.object(github, "merge_state",
+                                             side_effect=github.GhError("sin red"))),
+                ({**self.job, "pr": None}, mock.patch.object(github, "merge_state")),
+                ({**self.job, "stage": "merging"}, mock.patch.object(github, "merge_state")),
+                ("12-job", mock.patch.object(github, "merge_state"))):
+            with patch, mock.patch.object(flow, "_finish_human_merge") as finish, \
+                    self.assertRaises(gate.GateError) as ctx:
+                self.run_gate(job, base_ref="HEAD")
+            self.assertEqual(str(ctx.exception), message)
+            finish.assert_not_called()
 
     def test_merge_time_gate_does_not_close(self):
         job = {**self.job, "stage": "merging"}

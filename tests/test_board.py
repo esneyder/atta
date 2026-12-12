@@ -701,6 +701,10 @@ class AwaitingMergeBoardTests(TempDirMixin, unittest.TestCase):
         stats = board.stats([waiting, running])
         self.assertEqual((stats["needs_human"], stats["active"]), (1, 1))
 
+    def test_board_js_tells_how_to_approve_without_changes(self):
+        js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
+        self.assertIn("Para fusionar sin cambios, responde solo `APPROVE`.", js)
+
     def test_board_js_labels_awaiting_merge(self):
         js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
         self.assertIn('case "awaiting-merge": return "te toca mergear";', js)

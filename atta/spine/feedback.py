@@ -9,9 +9,8 @@ S1 (approval): an answer that approves without changes does not go back to build
 `needs-human → approve` when it escalated from review, approve, merging or awaiting-merge and has a
 PR (machine.human_approvable); `decision.md` is written as `APPROVE` (by a person, with the answer),
 so the usual delivery follows (`atta merge`, or `atta handoff` above `delivery.auto_merge_up_to`).
-What counts as approval is `is_approval`: an explicit first line `APPROVE`, or a clear approval
-phrase with no change request (see there). Anything else, and any other escalation point, is a
-change request: build, as before.
+What counts as approval is `is_approval`: an answer that is exactly `APPROVE` (L7: explicit signal,
+nothing else approves). Anything else, and any other escalation point, is a change request: build.
 
 The text is stored byte for byte: no newline is added or removed (a heredoc on stdin already
 ends with one). The text is read as UTF-8; anything else is refused.
@@ -29,7 +28,6 @@ import json
 import os
 import re
 import sys
-import unicodedata
 from pathlib import Path
 
 from . import events, github, machine
@@ -54,85 +52,20 @@ _INSTEAD = {
 }
 
 
-# S1 — what counts as «apruebo, fusiónalo sin cambios». Matching is on the answer lowercased, without
-# accents, minus its `PREVENTION:` lines. Conservative: any doubt is a change request (build).
+# S1 (L7) — what counts as «apruebo, fusiónalo sin cambios»: only an explicit signal. Guessing the
+# intent of free text always loses (a false approval merges code nobody approved; a false change
+# request only costs a round), so any doubt is a change request (build).
 _PREVENTION_LINE = re.compile(r"^\s*PREVENTION:.*$", re.IGNORECASE | re.MULTILINE)
-# The explicit command: the first non-blank line is `APPROVE` (any case), alone or `APPROVE: nota`.
-_COMMAND = re.compile(r"\s*approve\s*(?::.*)?\Z", re.IGNORECASE)
-# «No hace falta otra ronda», «sin cambios»…: they say no change is wanted, so they are not requests.
-_NO_CHANGE = re.compile(
-    r"\bno (?:hace|hacen|hay) falta (?:otra ronda|otra vuelta|mas rondas|mas vueltas|cambios|"
-    r"ajustes|nada mas)\b|\bsin (?:mas )?(?:cambios|ajustes|correcciones)\b|"
-    r"\bno (?:requiere|necesita|pide|hay)\w* (?:mas )?(?:cambios|ajustes|correcciones)\b")
-# Strong phrases: enough on their own, whatever the length.
-_APPROVAL = re.compile(
-    r"\b(?:confirmo|apruebo|aprobad[oa]|apruebalo|lgtm|tal cual|(?:fusionalo|fusionala|mergealo)"
-    r"(?: asi)?)\b")
-# Weak: an «ok/sí/listo» with a merge word, only in an answer of at most _SHORT characters.
-_OK = re.compile(r"\b(?:ok|okay|si|dale|listo|vale|perfecto|bien)\b")
-_MERGE = re.compile(r"\b(?:merge|mergea\w*|fusion\w*)\b")
-_SHORT = 60
-# An explicit «merge it as it is» («se fusiona tal cual», «fusiónalo así»…). With it, change words
-# that only describe what happens later («se les quita la marca», «deben pasar») are not requests.
-_DECISIVE = re.compile(
-    r"\b(?:se (?:fusiona|mergea)|fusionalo|fusionala|mergealo)\s+(?:tal cual|asi|como esta)\b")
-# …unless the answer also refuses or delays the merge.
-_REFUSE_MERGE = re.compile(
-    r"\b(?:no|nunca|todavia no|aun no)\s+(?:lo |la |se )?(?:fusion|merge)\w*|"
-    r"\bantes de (?:fusion|merge)\w*")
-_DESCRIPTIVE_MODAL = frozenset({"debe", "deben", "deberia", "deberian"})
-# Any of these is a change request, a doubt or a refusal: never an approval.
-_CHANGE = re.compile(
-    r"\b(?:cambi\w*|corrig\w*|ajust\w*|agreg\w*|anad\w*|quit\w*|elimin\w*|borr\w*|"
-    r"arregl\w*|modific\w*|renombr\w*|rehaz\w*|reescrib\w*|falta\w*|pero|aunque|"
-    r"sin embargo|antes de|todavia|aun no|no|nunca|rechaz\w*|deten\w*|espera\w*|"
-    r"bloque\w*|error\w*|fall[ao]\w*|roto|rota|rojo|roja|bug|problema\w*|revis\w*|"
-    r"otra|vuelve|haz|necesit\w*|debe\w*|deberia\w*|por favor|ademas|tambien|falla\w*)\b")
-
-
-def _plain(text: str) -> str:
-    lowered = unicodedata.normalize("NFD", text.lower())
-    # Accents and box-drawing glyphs out: answers pasted from a terminal carry «│» line wraps.
-    stripped = "".join(ch for ch in lowered if unicodedata.category(ch) not in ("Mn", "So"))
-    return " ".join(stripped.split())
+APPROVE_HINT = "Para fusionar sin cambios, responde solo `APPROVE`."
 
 
 def is_approval(text: str) -> bool:
-    """S1: True when a person's answer approves the job as it is (merge it, no changes).
-
-    Recognised, and nothing else:
-    - the explicit command: the first non-blank line is `APPROVE` or `APPROVE: <nota>` (any case);
-      what follows is a note, never a request;
-    - a clear approval phrase («confirmo», «apruebo», «aprobado/a», «apruébalo», «lgtm», «tal
-      cual», «fusiónalo», «fusiónalo así», «mergéalo») in an answer with no change request
-      and no question; or, in an answer of at most 60 characters, «ok/sí/dale/listo/vale/
-      perfecto/bien» plus «merge/fusiona…» (e.g. «ok, merge»).
-    A change request is any of: cambia, corrige, ajusta, agrega, quita, falta, pero, aunque, antes
-    de, no, otra, haz, por favor, error, falla, un «?»… («no hace falta otra ronda», «sin cambios»
-    do not count as one). `PREVENTION:` lines are ignored. When unsure it is not an approval."""
-    body = _PREVENTION_LINE.sub("", text)
-    first = next((line for line in body.splitlines() if line.strip()), "")
-    if _COMMAND.match(first):
-        return True
-    if "?" in body or "¿" in body:
+    """S1: True only when the whole answer, once its `PREVENTION:` lines are ignored and the
+    surrounding whitespace stripped, is exactly `APPROVE` (any case). Nothing else approves: no
+    phrase, no `APPROVE: nota`, no trailing text. Everything else is a change request (build)."""
+    if not isinstance(text, str):
         return False
-    plain = _NO_CHANGE.sub(" ", _plain(body))
-    if _DECISIVE.search(plain) and not _REFUSE_MERGE.search(plain):
-        return not any(_imperative(plain, m) for m in _CHANGE.finditer(plain))
-    if _CHANGE.search(plain):
-        return False
-    if _APPROVAL.search(plain):
-        return True
-    return len(plain) <= _SHORT and bool(_OK.search(plain) and _MERGE.search(plain))
-
-
-def _imperative(plain: str, match) -> bool:
-    """A change word that asks for something: not a modal («deben pasar») nor a reflexive
-    description of what happens later («se les quita la marca»)."""
-    if match.group(0) in _DESCRIPTIVE_MODAL:
-        return False
-    before = plain[:match.start()]
-    return not (before.endswith("se ") or before.endswith("les "))
+    return _PREVENTION_LINE.sub("", text).strip().casefold() == "approve"
 
 
 def _decision_text(text: str, who) -> str:
@@ -387,7 +320,7 @@ def register(subparsers) -> None:
         "feedback", help="Responde a un job que espera a una persona (needs-human).",
         description="Guarda el texto, sin cambios, en atta/jobs/<job>/feedback-<k>.md (k es el "
                     "siguiente número libre) y mueve el job a build, igual que "
-                    "`atta advance <job> build`; si la respuesta aprueba sin cambios (primera línea `APPROVE`, o una frase clara como «aprobado», «fusiónalo así», «ok, merge», sin pedir nada) y el job escaló desde review, approve, merging o awaiting-merge con un PR, va a approve para fusionar (o entregar, según el riesgo) en vez de a build. Solo vale para jobs en needs-human, también con un "
+                    "`atta advance <job> build`; si la respuesta es exactamente `APPROVE` (ningún otro texto aprueba; las líneas `PREVENTION:` no cuentan) y el job escaló desde review, approve, merging o awaiting-merge con un PR, va a approve para fusionar (o entregar, según el riesgo) en vez de a build. Para fusionar sin cambios, responde solo `APPROVE`. Solo vale para jobs en needs-human, también con un "
                     "conductor `atta work` en marcha (toma el candado del job); needs-info "
                     "se responde en el issue. El texto va como argumento, con `-` (stdin) o con "
                     "--from-file <archivo>; debe ser UTF-8 y no estar vacío. Si quieres que tu "

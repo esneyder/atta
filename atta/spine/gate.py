@@ -262,6 +262,11 @@ class BaseContainsHead(GateError):
     by hand looks like from the worktree)."""
 
 
+class BaseSameAsHead(BaseContainsHead):
+    """The base points at the very same commit as HEAD (what a fast-forward hand merge looks like);
+    it closes the job like BaseContainsHead when the PR is merged, else it is a plain GateError."""
+
+
 @dataclass
 class GateResult:
     passed: bool
@@ -815,7 +820,7 @@ def resolve_base(worktree: Path, base_ref, head: str) -> str:
     if proc.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
         raise GateError(f"base_ref «{base_ref}» no existe como commit en {worktree}.")
     if base == head:
-        raise GateError(f"base_ref «{base_ref}» apunta al mismo commit que HEAD: "
+        raise BaseSameAsHead(f"base_ref «{base_ref}» apunta al mismo commit que HEAD: "
                         "el diff quedaría vacío.")
     proc = _git_run(worktree, "merge-base", "--end-of-options", base, head)
     merge_base = _sha(proc.stdout)

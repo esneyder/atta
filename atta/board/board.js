@@ -1328,14 +1328,15 @@
     const replyLabel = panel && j.human.reply ? j.human.reply.label : "Responder";
     const ta = h("textarea", { id: "reply-text", rows: 3, maxlength: 20000, "aria-describedby": "reply-q",
       "aria-label": replyLabel, placeholder: info ? "Tu respuesta se publica como comentario en el issue." : (panel && j.human.reply ? j.human.reply.label : "Tu respuesta vuelve a la colonia como feedback.") });
+    const hint = !info && canReply ? h("p", { class: "meta reply-hint", id: "reply-hint" }, "Para fusionar sin cambios, responde solo `APPROVE`.") : null;
     const btn = h("button", { class: "btn btn-main", type: "button", id: "reply-send" }, "Enviar");
     const msg = h("p", { class: "reply-msg", id: "reply-msg", role: "status", tabindex: "-1" });
     const row = h("div", { class: "reply-row" }, btn, h("span", { class: "meta" }, "Lo que escribes se conserva como borrador mientras esta página siga abierta."), msg);
     const kids = panel
       ? [...humanPanel(j, state), authorNote(j),
         canReply ? h("label", { class: "reply-l", for: "reply-text" }, replyLabel) : h("p", { class: "meta reply-guide", id: "reply-guide" }, replyLabel),
-        ...(canReply ? [ta, row] : [])]
-      : [lead, question, authorNote(j), h("label", { class: "sr", for: "reply-text" }, "Responder"), ta, row];
+        ...(canReply ? [...(hint ? [hint] : []), ta, row] : [])]
+      : [lead, question, authorNote(j), h("label", { class: "sr", for: "reply-text" }, "Responder"), ...(hint ? [hint] : []), ta, row];
     const el = h("div", { class: "reply-box" + (panel ? " need-box" : "") }, ...kids);
     Object.assign(state, { el, ta: canReply ? ta : null, btn: canReply ? btn : null, msg });
     if (canReply) {

@@ -695,15 +695,22 @@ así que reiniciar el conductor o usar `--once` no hace que un trabajo se quede 
 trabajo diferido puede esperar varias vueltas.
 
 **Aprobar sin pedir cambios.** Si el job está en `needs-human` y lo que quieres es que se fusione
-tal como está, responde con `APPROVE` en la primera línea (por ejemplo `APPROVE: todo bien`) o con
-una frase clara como «aprobado», «fusiónalo así», «ok, merge» o «se fusiona tal cual». Si el job
-escaló desde review, approve, merging o awaiting-merge y tiene PR, pasa a `approve` con una
-`decision.md` firmada por ti y Atta lo fusiona (o lo deja en `awaiting-merge` si el riesgo supera
-`delivery.auto_merge_up_to`) sin gastar otra ronda de la Cortadora. Cualquier respuesta con una
-petición («pero cambia…», «agrega…», «no lo fusiones», «antes de fusionar…», una pregunta con `?`) o
-con duda sigue yendo a `build` como antes, igual que una aprobación de un job que escaló desde
-build, gate o spec-review. Con «se fusiona tal cual» las frases que solo describen lo que pasará
-después («se les quita la marca», «deben pasar») no cuentan como pedido.
+tal como está, responde **solo** `APPROVE` (en mayúsculas o minúsculas, con espacios o saltos de
+línea alrededor; las líneas `PREVENTION:` no cuentan). Es la única señal: ninguna frase («aprobado»,
+«fusiónalo así», «ok, merge»…), ni `APPROVE: nota`, ni `APPROVE` seguido de más texto aprueba; todo lo
+demás es un pedido de cambios y va a `build`, igual que una aprobación de un job que escaló desde
+build, gate o spec-review. Si el job escaló desde review, approve, merging o awaiting-merge y tiene
+PR, la respuesta `APPROVE` lo pasa a `approve` con una `decision.md` firmada por ti y Atta lo fusiona
+(o lo deja en `awaiting-merge` si el riesgo supera `delivery.auto_merge_up_to`) sin gastar otra ronda
+de la Cortadora. Lo mismo vale para un comentario del operador en GitHub. El aviso de la Reina, el
+cuadro «Responder» del hormiguero y `atta feedback --help` lo recuerdan: «Para fusionar sin cambios,
+responde solo `APPROVE`.»
+
+Si fusionas el PR a mano, `atta advance <job> merged` sigue negado desde spec, spec-review, build,
+gate, review y approve («Transición ilegal»): solo `atta merge`, `atta next` y el Filtro cierran el
+job como `merged`, y únicamente después de que GitHub confirme que el PR (de este repositorio, de la
+rama del job, contra la rama de integración) está fusionado; un fast-forward a mano («la base apunta
+al mismo commit que HEAD») con el PR fusionado también cierra el job.
 
 **Fusión a mano en cualquier etapa.** Si fusionas el PR de un job mientras está en spec,
 spec-review, build, gate, review o approve, `atta next` lo detecta (misma identidad que en

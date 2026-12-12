@@ -57,3 +57,21 @@ class MergedFromAnyStageTests(MergeBase):
         self.assertEqual((code, err), (0, ""), out)
         self.assertEqual(self.stages()[-1], ("approve", "merged"))
         self.assertEqual(self.gh_by("pr", "merge"), [])
+
+    def test_foreign_or_unmerged_pr_never_closes(self):
+        sha = git(self.wt(), "rev-parse", "HEAD")
+        cases = {"open": {"state": "OPEN"}, "closed": {"state": "CLOSED"},
+                 "other base": {"baseRefName": "main"},
+                 "other head": {"headRefName": "atta/otro"},
+                 "fork": {"isCrossRepository": True},
+                 "non-sha head": {"headRefOid": "no-es-un-sha"}}
+        for stage in ("spec", "spec-review", "build", "gate", "review"):
+            for name, fields in cases.items():
+                self.set_job(stage=stage)
+                self.set_pr(**{"state": "MERGED", "headRefOid": sha, **fields})
+                before = (self.store.job_dir(JID) / "job.json").read_bytes()
+                code, out, err = self.merge()
+                self.assertEqual(code, 2, (stage, name, out, err))
+                self.assertEqual(err, f"El job {JID} está en {stage}; merge exige la etapa approve.\n")
+                self.assertEqual((self.store.job_dir(JID) / "job.json").read_bytes(), before,
+                                 (stage, name))
