@@ -6,6 +6,16 @@ like the stages that wait for a person, does not hold a `concurrency` slot (flow
 
 `needs-human → merged` (S5): a person merged the PR while the job waited; `atta merge` checks GitHub
 before it moves (the machine only allows the edge).
+`<active stage> → merged` (S2, hallazgos del monitoreo): a person merged the PR while the job was in
+spec, spec-review, build, gate, review or approve (MERGED_BY_HAND_FROM; legal only for a job with a
+PR; the merging and waiting stages already allowed it). `atta next` notices it (`flow.merged_pr_state`, the same identity check as S5) and runs
+`atta merge`, which only closes the job; no agent runs. intake and needs-info have no PR.
+
+`needs-human → approve` (S1): a person's answer that approves without changes (feedback.is_approval)
+to a job that escalated from review, approve, merging or awaiting-merge and has a PR; feedback.submit
+writes a decision.md `APPROVE` and the usual delivery (merge or handoff by risk) follows. Any other
+needs-human job answered that way still goes to build.
+
 `needs-human → awaiting-merge` (L31): `atta handoff` retakes a job that a handoff escalated when
 the Reina's archived APPROVE still holds, the PR is open against the integration branch and
 HEAD is still the commit that passed merge-checks (flow.cmd_handoff checks all of it).
@@ -65,10 +75,14 @@ TRANSITIONS = {
     "approve": ("merging", "awaiting-merge", "review", "build", "needs-human"),
     "merging": ("merged", "review", "build", "needs-human"),
     "awaiting-merge": ("merged", "build", "needs-human"),
-    "needs-human": ("build", "rejected", "awaiting-merge", "gate", "merged"),
+    "needs-human": ("build", "rejected", "awaiting-merge", "gate", "merged", "approve"),
     "merged": (),
     "rejected": (),
 }
+
+# S2: stages from which `→ merged` is also legal when the job has a PR (a person merged it by hand).
+# Kept apart from TRANSITIONS so the «solo se puede ir a» lists of these stages do not change.
+MERGED_BY_HAND_FROM = frozenset({"spec", "spec-review", "build", "gate", "review", "approve"})
 
 TERMINAL = frozenset(s for s, exits in TRANSITIONS.items() if not exits)
 
@@ -81,6 +95,9 @@ ROUND_COUNTERS = {"gate": "gate_rounds", "review": "review_rounds"}
 HUMAN_ROUNDS = "human_rounds"
 ESCALATED_FROM = "escalated_from"
 HUMAN_ROUND_FROM = frozenset({"build", "gate", "review", "approve", "merging", "awaiting-merge"})
+# S1: stages after the Reina's review; a job that escalated from one of them (and has a PR) can be
+# approved by a person straight to delivery (`needs-human → approve`).
+APPROVE_FROM = frozenset({"review", "approve", "merging", "awaiting-merge"})
 
 # Sync rework: stages whose move back to review/build is itself the sync attempt (F3.x).
 SYNC_REWORK_FROM = frozenset({"approve", "awaiting-merge"})
@@ -137,6 +154,12 @@ def human_round(job: dict, to: str) -> bool:
             and job.get(ESCALATED_FROM, "build") in HUMAN_ROUND_FROM)
 
 
+def human_approvable(job: dict) -> bool:
+    """True when `needs-human → approve` is legal (S1): the job has a PR and escalated from a
+    stage after the review. A job without `escalated_from` is not."""
+    return bool(job.get("pr")) and job.get(ESCALATED_FROM) in APPROVE_FROM
+
+
 def spec_reviews(job: dict) -> int:
     """REVISE verdicts of the Vigía the spine already acted on (0 for older jobs)."""
     value = job.get(SPEC_REVIEWS)
@@ -175,6 +198,8 @@ def check(job: dict, to: str) -> None:
             f"El job {job['id']} está en {frm}, una etapa final; no admite transiciones."
         )
     exits = TRANSITIONS.get(frm, ())
+    if to == "merged" and frm in MERGED_BY_HAND_FROM and job.get("pr"):
+        exits = exits + ("merged",)
     if to not in exits:
         raise Refused(
             f"Transición ilegal en {job['id']}: {frm} → {to}. "
@@ -185,6 +210,12 @@ def check(job: dict, to: str) -> None:
             f"El job {job['id']} no vuelve de needs-human a gate: el Filtro solo se retoma "
             "cuando lo detuvo una falla de configuración, una base en rojo o el entorno. Si el Filtro ya "
             f"pasó a mano, sigue con `atta advance {job['id']} build`."
+        )
+    if frm == "needs-human" and to == "approve" and not human_approvable(job):
+        raise Refused(
+            f"El job {job['id']} no pasa de needs-human a approve: solo vale con un PR y si "
+            "escaló desde review, approve, merging o awaiting-merge. Si no, sigue con "
+            f"`atta advance {job['id']} build`."
         )
     if frm == "spec-review" and to == "spec" and spec_revise_capped(job):
         raise Refused(

@@ -257,6 +257,11 @@ class GateError(RuntimeError):
     """The gate is misconfigured (never raised for a failing check)."""
 
 
+class BaseContainsHead(GateError):
+    """The base already contains HEAD, so the diff would be empty (S2: it is also what a PR merged
+    by hand looks like from the worktree)."""
+
+
 @dataclass
 class GateResult:
     passed: bool
@@ -817,7 +822,7 @@ def resolve_base(worktree: Path, base_ref, head: str) -> str:
     if proc.returncode != 0 or not merge_base:
         raise GateError(f"base_ref «{base_ref}» no comparte historia con HEAD (no hay merge-base).")
     if merge_base == head:
-        raise GateError(f"base_ref «{base_ref}» ya contiene HEAD: el diff quedaría vacío.")
+        raise BaseContainsHead(f"base_ref «{base_ref}» ya contiene HEAD: el diff quedaría vacío.")
     return base
 
 
@@ -1900,6 +1905,25 @@ def _effective_risk(assessed: dict | None) -> str | None:
     return assessed["outcome"]["effective"] if assessed is not None else None
 
 
+def _closed_as_merged(main_checkout: Path, job, round_dir: Path, kind: str, commit: str,
+                      config: dict) -> "GateResult | None":
+    """S2: the base already contains HEAD. If the job's PR is merged (flow.merged_pr_state, the
+    S5 identity check) and the job is in build, gate or review, close it as merged and return a
+    non-passing result that says so; None (the caller keeps raising) otherwise. Never in the
+    merge steps: only the stages where `atta gate` runs for a job."""
+    if not isinstance(job, dict) or job.get("stage") not in ("build", "gate", "review"):
+        return None
+    from . import flow  # lazy: flow imports this module
+    from .store import JobStore
+    closed = flow.close_if_merged(main_checkout, config, JobStore(round_dir.parent.parent), job)
+    if not closed:
+        return None
+    summary = (f"El PR #{job['pr']} ya está fusionado en {config.get('integration_branch', 'develop')}: "
+               "la base ya contiene HEAD y el job se cerró como merged.")
+    return GateResult(False, commit, None, 0.0, summary, round_dir / f"{kind}.md",
+                      round_dir / f"{kind}.log", kind="merged")
+
+
 def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_ref: str,
              config: dict, kind: str = "checks") -> GateResult:
     """Run El Filtro on `worktree` and write `<round_dir>/<kind>.md` and `.log`.
@@ -1915,7 +1939,13 @@ def run_gate(main_checkout: Path, worktree: Path, job, round_dir: Path, *, base_
         raise GateError("config.json: protected_paths debe ser una lista de textos.")
     globs = list(globs) + [g for g in PROTECTED_SPINE if g not in globs]  # J2: never narrowed away
     commit = _sha(_git(worktree, "rev-parse", "--verify", "HEAD^{commit}"))
-    base = resolve_base(worktree, base_ref, commit)
+    try:
+        base = resolve_base(worktree, base_ref, commit)
+    except BaseContainsHead:
+        merged = _closed_as_merged(main_checkout, job, round_dir, kind, commit, config)
+        if merged is None:
+            raise
+        return merged
     # T9: configuration first; a config FAIL is for a person and runs nothing else.
     jobs_root = round_dir.parent.parent  # the conductor's jobs folder (A8 pin, S3 slots)
     problems, spec = _preflight(main_checkout, config, worktree, jobs_root)

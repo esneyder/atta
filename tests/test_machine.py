@@ -56,7 +56,7 @@ class TableTests(unittest.TestCase):
             "approve": ("merging", "awaiting-merge", "review", "build", "needs-human"),
             "merging": ("merged", "review", "build", "needs-human"),
             "awaiting-merge": ("merged", "build", "needs-human"),
-            "needs-human": ("build", "rejected", "awaiting-merge", "gate", "merged"),
+            "needs-human": ("build", "rejected", "awaiting-merge", "gate", "merged", "approve"),
             "merged": (),
             "rejected": (),
         })
@@ -285,7 +285,7 @@ class AdvanceTests(MachineTestBase):
         self.assertRefused(
             "merging",
             "Transición ilegal en 12-exportar-csv: needs-human → merging. "
-            "Desde needs-human solo se puede ir a: build, rejected, awaiting-merge, gate, merged.")
+            "Desde needs-human solo se puede ir a: build, rejected, awaiting-merge, gate, merged, approve.")
 
     def test_needs_human_to_merged_is_legal_s5(self):
         self.walk("spec", "build", "needs-human")

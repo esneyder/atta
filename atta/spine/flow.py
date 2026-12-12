@@ -93,6 +93,7 @@ no `concurrency` slot; `atta queue` lists it as `resume` so `/atta run` checks i
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import contextlib
@@ -792,7 +793,7 @@ def _apply_operator_answers(jobs: JobStore, job_list: list[dict], issue_data=Non
             if pick is None:
                 continue
             where = next((k, n) for k, n, c in found if c is pick)
-            path, _, _ = feedback.submit_comment(jobs, jid, pick)
+            path, _, new = feedback.submit_comment(jobs, jid, pick)
         except (GhError, feedback.NotWaiting, machine.Refused, StoreError, LockTimeout,
                 OSError) as exc:
             who = f"de @{github.login_of(pick.get('author'))} " if pick else "de respuesta "
@@ -800,7 +801,7 @@ def _apply_operator_answers(jobs: JobStore, job_list: list[dict], issue_data=Non
             continue
         who = github.login_of(pick.get("author"))
         print(f"Aviso: el comentario de @{who} en el {where[0]} #{where[1]} es la respuesta de {jid}: "
-              f"guardado en {path.name}; el job vuelve a build.", file=stream)
+              f"guardado en {path.name}; el job {'va a approve para fusionar' if new['stage'] == 'approve' else 'vuelve a build'}.", file=stream)
 
 
 def cmd_queue(args, cfg, jobs: JobStore) -> int:
@@ -2255,9 +2256,37 @@ def merged_pr_state(job: dict, cfg: dict) -> dict | None:
     return state
 
 
+# S2 (hallazgos del monitoreo): the stages, besides needs-human (S5) and the merge stages, where a
+# person may merge the PR by hand and `atta next` runs `atta merge` to close the job as merged.
+MERGED_ANYWHERE = ("spec", "spec-review", "build", "gate", "review", "approve")
+
+
+def close_if_merged(root, cfg: dict, jobs: JobStore, job: dict) -> bool:
+    """S2: finish `job` as merged when its PR is already merged (`merged_pr_state`: same identity
+    check as S5), from any stage of MERGED_ANYWHERE or needs-human. True when it did (the output
+    and the post-merge steps are those of `atta merge`); False, job untouched, otherwise. Used by
+    `atta gate` when the base already contains HEAD."""
+    if job.get("stage") not in MERGED_ANYWHERE + ("needs-human",):
+        return False
+    state = merged_pr_state(job, cfg)
+    if state is None:
+        return False
+    args = argparse.Namespace(root=Path(root), job=job["id"])
+    _post.deferred = []
+    _post.warnings = []
+    try:
+        _finish_human_merge(args, cfg, jobs, job, state)
+        pending = _post.deferred
+    finally:
+        _post.deferred = None
+    if pending:
+        pending[0]()
+    return True
+
+
 def _merged_while_stopped(args, cfg, jobs: JobStore, job: dict) -> int | None:
-    """S5: a needs-human job whose PR a person already merged finishes as merged; None (job
-    untouched) when `merged_pr_state` finds nothing."""
+    """S5/S2: a needs-human job (or one in MERGED_ANYWHERE) whose PR a person already merged
+    finishes as merged; None (job untouched) when `merged_pr_state` finds nothing."""
     state = merged_pr_state(job, cfg)
     if state is None:
         return None
@@ -2452,7 +2481,7 @@ def cmd_merge(args, cfg, jobs: JobStore) -> int:
         return OK
     if job["stage"] == AWAITING_MERGE:
         return _await_merge(args, cfg, jobs, job)
-    if job["stage"] == "needs-human":
+    if job["stage"] == "needs-human" or job["stage"] in MERGED_ANYWHERE:
         _post.deferred = []
         _post.warnings = []
         try:
@@ -2462,6 +2491,7 @@ def cmd_merge(args, cfg, jobs: JobStore) -> int:
             _post.deferred = None
         if code is not None:
             return pending[0]() if pending else code
+    if job["stage"] == "needs-human":
         raise FlowError(f"El job {jid} está en needs-human y su PR no está fusionado en "
                         f"{cfg['integration_branch']} (o no se pudo comprobar en GitHub); `atta merge` "
                         "solo cierra un PR que una persona ya fusionó. Deja tu feedback con /atta.")
