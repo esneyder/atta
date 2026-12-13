@@ -302,8 +302,8 @@ def push_after_gate(cfg: dict, jobs: JobStore, job: dict, wt, commit: str) -> st
 
     def failed(reason: str) -> str:
         message = f"Aviso: no pude subir la rama {branch} al PR #{job['pr']}: {reason}"
-        append_event(job_dir, {"ts": to_iso(utcnow()), "job": jid, "event": "gate_push_failed",
-                               "branch": branch, "sha": commit, "reason": reason})
+        _safe_event(job_dir, {"ts": to_iso(utcnow()), "job": jid, "event": "gate_push_failed",
+                              "branch": branch, "sha": commit, "reason": reason})
         return message
 
     try:
