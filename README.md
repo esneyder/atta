@@ -232,6 +232,7 @@ atta watch status
 | `atta reopen <issue>` | Relanzar un job rechazado |
 | `atta-board` | El hormiguero de un proyecto (`--machine`: todos) |
 | `atta doctor` | Diagnóstico de la instalación del proyecto |
+| `atta account link claude` | Darle a la fábrica su propia cuenta de Claude (por defecto usa tu sesión activa) |
 
 **En equipo:** una sola fábrica por repositorio. Cualquiera con permiso de escritura crea tickets; cada
 job guarda su autor (label `by:@login`), la cola alterna turnos entre personas y el autor puede
