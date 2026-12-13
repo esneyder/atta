@@ -124,6 +124,70 @@ class ReviewLoopTest(LoopBase):
         self.assertEqual(self.at(4), self.build() | {"refute": {"refute": "UPHELD", "round": 4}})
 
 
+class ReplayTest(LoopBase):
+    def test_rerun_after_the_note_is_written_escalates_again_not_build(self):
+        # `atta next` wrote the note, then label/comment failed: the job is still in review.
+        for n, line in ((1, 40), (2, 44), (3, 50)):
+            self.round(n, f"{FILE}:{line}")
+        first = self.at(3)
+        self.write("round-3/bucle-revision.md", first["write_note"]["text"])
+        again = self.at(3)
+        self.assertEqual(again["argv"], first["argv"])
+        self.assertEqual(again["then"], first["then"])
+        self.assertEqual(again["write_note"], first["write_note"])
+        self.assertNotEqual(again["argv"], ["atta", "advance", JID, "build"])
+
+    def test_a_note_in_an_earlier_round_is_still_seen(self):
+        for n, line in ((1, 40), (2, 44), (3, 50)):
+            self.round(n, f"{FILE}:{line}")
+        self.write("round-3/bucle-revision.md", "x\n")
+        self.round(4, f"{FILE}:51")
+        self.assertEqual(self.at(4), self.build() | {"refute": {"refute": "UPHELD", "round": 4}})
+
+
+class BoundaryTest(LoopBase):
+    def lines(self, a, b, c):
+        for n, line in ((1, a), (2, b), (3, c)):
+            self.round(n, f"{FILE}:{line}", text=f"problema {n}")
+
+    def test_window_boundary(self):
+        self.lines(10, 50, 90)  # exactly 40 apart: the same area
+        self.assertIn("write_note", self.at(3))
+        self.write("round-3/bucle-revision.md", "x\n")
+        self.lines(10, 51, 92)  # 41 apart: not
+        (self.dir / "round-3" / "bucle-revision.md").unlink()
+        action = self.at(3)
+        self.assertEqual({k: v for k, v in action.items() if k != "refute"}, self.build())
+
+    def test_upheld_for_another_reviewer_does_not_count(self):
+        self.round(1)
+        self.round(2)
+        self.round(3)
+        self.write("round-2/refute.md", refute(
+            "UPHELD", f"UPHELD security {FILE}:40 — otro revisor"))
+        action = self.at(3)
+        self.assertEqual({k: v for k, v in action.items() if k != "refute"}, self.build())
+
+
+class SymbolTest(LoopBase):
+    def far(self, text):
+        for n, line in ((1, 10), (2, 300), (3, 900)):
+            self.round(n, f"{FILE}:{line}", text=text.format(n=n))
+
+    def test_literals_and_punctuation_are_not_shared_symbols(self):
+        for shared in ("`false`", "`,`", "`true`", "`null`", "`none`", "`undefined`", "`-`"):
+            with self.subTest(shared=shared):
+                self.far("problema {n} con " + shared)
+                action = self.at(3)
+                self.assertEqual({k: v for k, v in action.items() if k != "refute"}, self.build())
+
+    def test_identifier_shaped_symbols_still_match(self):
+        for shared in ("`withoutGreeting`", "`understood_sentence()`", "`this.#x`", "`$el`"):
+            with self.subTest(shared=shared):
+                self.far("problema {n} con " + shared)
+                self.assertIn("write_note", self.at(3))
+
+
 class NoLoopTest(LoopBase):
     """PRESERVE: whatever is not a loop goes back to build as before."""
 

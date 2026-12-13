@@ -311,7 +311,13 @@ def push_after_gate(cfg: dict, jobs: JobStore, job: dict, wt, commit: str) -> st
             return None
         state = github.merge_state(job["pr"])
         _check_pr(state, branch, cfg)
-    except (_MergeFailure, GhError, branches.BranchRefused):
+    except GhError as exc:  # A4: not silent, the PR on GitHub may be behind
+        reason = (str(exc).strip().splitlines() or ["gh falló"])[0]
+        message = f"Aviso: no pude comprobar el PR #{job['pr']}: {reason}; la rama no se subió."
+        _safe_event(job_dir, {"ts": to_iso(utcnow()), "job": jid, "event": "gate_push_failed",
+                              "branch": branch, "sha": commit, "reason": message})
+        return message
+    except (_MergeFailure, branches.BranchRefused):
         return None  # not an open PR of this job's branch (merged, closed, other): no push
     try:
         tip = git(wt, "rev-parse", "--verify", "-q", f"refs/heads/{branch}",
@@ -322,12 +328,34 @@ def push_after_gate(cfg: dict, jobs: JobStore, job: dict, wt, commit: str) -> st
     except FlowError as exc:
         return failed(str(exc))
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip().splitlines()
-        return failed(detail[-1] if detail else f"git push salió con {proc.returncode}")
-    _record_pushed(jobs, jid, commit)
-    append_event(job_dir, {"ts": to_iso(utcnow()), "job": jid, "event": "gate_push",
-                           "branch": branch, "sha": commit})
+        return failed(_push_reason(proc))
+    # A5: the branch is already on GitHub; a failure recording it is a warning, never a failed gate.
+    try:
+        _record_pushed(jobs, jid, commit)
+        append_event(job_dir, {"ts": to_iso(utcnow()), "job": jid, "event": "gate_push",
+                               "branch": branch, "sha": commit})
+    except (LockTimeout, OSError, StoreError) as exc:
+        return (f"Aviso: la rama {branch} se subió al PR #{job['pr']}, pero no pude registrarlo "
+                f"({exc}).")
     return None
+
+
+def _safe_event(job_dir, event: dict) -> None:
+    try:
+        append_event(job_dir, event)
+    except (LockTimeout, OSError):
+        pass
+
+
+def _push_reason(proc) -> str:
+    """The line of git's output that says why the push failed: `! [rejected]`, `error:` or
+    `fatal:` before any hint; the last line when none of them is there."""
+    lines = [ln.strip() for ln in (proc.stderr or proc.stdout or "").splitlines() if ln.strip()]
+    for prefix in ("! [", "error:", "fatal:"):
+        for line in lines:
+            if line.startswith(prefix):
+                return line
+    return lines[-1] if lines else f"git push salió con {proc.returncode}"
 
 
 def delete_remote_branch(cwd, jid: str, branch: str, cfg: dict) -> None:

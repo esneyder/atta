@@ -231,6 +231,8 @@ REVIEW_LOOP_WINDOW = 40  # lines: findings this close in one file count as the s
 _FINDING_FULL = re.compile(r"^- \[(blocker|major)\] `?([^\s`]+)`?[ \t]*(.*)$", re.M)
 _WHERE = re.compile(r"^(.*?)(?::(\d+)(?:[-–](\d+))?)?[,;.:]*$")
 _SYMBOL = re.compile(r"`([^`\s]+)`|\b([A-Za-z_][\w.]*)\(\)")
+_IDENT = re.compile(r"[\w$.#]*[A-Za-z][\w$.#]*(?:\(\))?")
+_LITERALS = frozenset({"false", "true", "null", "none", "nil", "undefined", "nan"})
 _PREVENTION = re.compile(r"^PREVENTION:", re.M)
 BUILD_FILE = "build.md"
 BUILD_MISSING_FILE = "build-missing.md"
@@ -577,6 +579,20 @@ def _serious_findings(path: Path) -> list[tuple[str, str]]:
             if m.group(1) in SERIOUS]
 
 
+def _symbols(text: str) -> set[str]:
+    """The identifier-shaped names a finding mentions (backticked or `name()`): a literal such
+    as `false` or punctuation such as `,` is not a code point and never links two findings."""
+    found = set()
+    for a, b in _SYMBOL.findall(text):
+        token = a or b
+        if not _IDENT.fullmatch(token):
+            continue
+        name = token.removesuffix("()")
+        if name.lower() not in _LITERALS:
+            found.add(name)
+    return found
+
+
 def _upheld_findings(rd: Path) -> list[dict]:
     """The blocker/major findings of a round's reviews that the Refutador upheld (any refute file).
 
@@ -598,7 +614,7 @@ def _upheld_findings(rd: Path) -> list[dict]:
             where = _WHERE.match(m.group(2))
             start = int(where.group(2)) if where.group(2) else None
             end = int(where.group(3)) if where.group(3) else start
-            symbols = {a or b for a, b in _SYMBOL.findall(m.group(3))}
+            symbols = _symbols(m.group(3))
             found.append({"file": where.group(1), "start": start, "end": end,
                           "symbols": symbols, "line": m.group(0)[2:].strip()})
     return found
@@ -626,7 +642,10 @@ def _review_loop(c: _Ctx) -> list[tuple[int, dict]] | None:
         if n.isdigit() and int(n) <= c.round and rd.is_dir() and any(rd.glob("review-*.md")):
             rounds.append((int(n), rd))
     rounds.sort(key=lambda item: item[0])
-    seen = max((n for n, rd in rounds if (rd / REVIEW_LOOP_FILE).is_file()), default=0)
+    # Seen = a note of an EARLIER round. A note of the current round with the job still in review
+    # means the escalation did not finish (label/comment failed): `atta next` emits it again.
+    seen = max((n for n, rd in rounds if n < c.round and (rd / REVIEW_LOOP_FILE).is_file()),
+               default=0)
     rounds = [item for item in rounds if item[0] > seen][-k:]
     if len(rounds) < k or rounds[-1][0] != c.round:
         return None
