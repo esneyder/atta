@@ -1149,6 +1149,7 @@ def cmd_worktree(args, cfg, jobs: JobStore) -> int:
     job = jobs.load(args.job)
     jid = job["id"]
     if job.get("worktree") and Path(job["worktree"]).is_dir():
+        gate.ensure_scratch(Path(job["worktree"]))
         print(f"El worktree ya existe: {job['worktree']}.")
         return OK
     branch = branches.work_branch(jid, cfg)
@@ -1159,6 +1160,7 @@ def cmd_worktree(args, cfg, jobs: JobStore) -> int:
         git(args.root, "fetch", "origin")
         git(args.root, "worktree", "add", "--no-track", "-b", branch, str(path),
             f"origin/{integration}")
+    gate.ensure_scratch(path)  # borrador de los agentes: fuera de git y de los controles
     _update(jobs, jid, worktree=str(path), branch=branch)
     print(f"Worktree listo en {path} (rama {branch}, desde origin/{integration}).")
     return OK

@@ -308,6 +308,9 @@ WRITE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_pat
 SHELL_TOOLS = ("Bash", "PowerShell")
 SIGNATURE = "«Atta»"
 WORKTREES_DIR = ".worktrees"
+# Agents' scratch folder inside the job worktree (gate.SCRATCH_DIR): a normal worktree path.
+SCRATCH_HINT = ("escribe el script en `.atta-tmp/x.py` dentro del worktree y córrelo con "
+                "`python3 .atta-tmp/x.py`")
 MAX_DEPTH = 8
 IS_WINDOWS = sys.platform.startswith("win")
 CASE_INSENSITIVE = IS_WINDOWS or sys.platform == "darwin"
@@ -792,7 +795,8 @@ def check_write(raw, root: Path, base: Path, cfg: dict, environ=None) -> None:
         if any(_relparts(target, t) is not None for t in temp_roots(environ)):
             return
         raise Deny(f"Atta solo deja escribir dentro del worktree del job; «{raw}» queda fuera "
-                   "del proyecto y de la carpeta temporal del sistema.")
+                   "del proyecto y de la carpeta temporal del sistema; "
+                   f"{SCRATCH_HINT}.")
     keys = [_key(p) for p in rel]
     if len(rel) >= 3 and keys[0] == _key(WORKTREES_DIR):
         _check_worktree_rel(rel, root, cfg, environ)
@@ -1180,7 +1184,7 @@ def _feeding(line: str, powershell: bool) -> bool:
                 return True
             if _is_interpreter(name) and _interpreter_fed(args):
                 raise Deny(f"Atta no deja pasar código a {name} por un heredoc: no puede "
-                           "verificarlo. Escribe el script en un archivo y ejecútalo.")
+                           f"verificarlo. Escribe el script en un archivo y ejecútalo: {SCRATCH_HINT}.")
             if name in STDIN_RUNNERS:
                 raise Deny(f"Atta no deja pasar un heredoc a {name}: ejecutaría su contenido "
                            "como comandos sin que Atta pueda verificarlos.")
@@ -1498,7 +1502,7 @@ def _raw_words(command: str, powershell: bool):
 def _raw_target_error(raw: str) -> Deny:
     return Deny(f"No se puede verificar el destino «{raw}» de la escritura: llaves, comillas "
                 "invertidas y $(...) pueden apuntar fuera de la carpeta permitida; usa una "
-                "ruta literal.")
+                f"ruta literal, por ejemplo {SCRATCH_HINT}.")
 
 
 def _unquote_raw(text: str) -> str:
@@ -2062,7 +2066,7 @@ def _check_shell_target(raw: str, ctx: _Ctx, directory: bool = False) -> None:
         return
     if any(c in text for c in "$`%"):
         raise Deny(f"No se puede verificar el destino «{raw}» de la escritura; usa una ruta "
-                   "literal.")
+                   f"literal, por ejemplo {SCRATCH_HINT}.")
     if text.startswith("~"):
         text = os.path.expanduser(text)
     if ctx.cwd is None and not Path(text).is_absolute():
@@ -2074,7 +2078,8 @@ def _check_shell_target(raw: str, ctx: _Ctx, directory: bool = False) -> None:
             return
         raise Deny(f"Atta solo deja escribir desde la terminal dentro del worktree de un job "
                    f"activo o en la carpeta temporal del sistema; «{raw}» queda fuera del "
-                   "proyecto y de la carpeta temporal.")
+                   "proyecto y de la carpeta temporal; "
+                   f"{SCRATCH_HINT}.")
     if any(_key(p) == _key(".git") for p in rel):
         raise Deny(f"Atta no deja escribir dentro de .git desde la terminal («{raw}»).")
     in_worktree = len(rel) >= (2 if directory else 3) and _key(rel[0]) == _key(WORKTREES_DIR)
@@ -2085,7 +2090,7 @@ def _check_shell_target(raw: str, ctx: _Ctx, directory: bool = False) -> None:
     if not in_worktree:
         raise Deny(f"Atta solo deja escribir desde la terminal dentro del worktree de un job "
                    f"activo (.worktrees/<id>/) o en la carpeta temporal del sistema; «{raw}» "
-                   "queda en el proyecto.")
+                   f"queda en el proyecto; {SCRATCH_HINT}.")
     if len(rel) == 2:
         # The worktree root as a directory destination: only the job's own (C5) active worktree.
         _check_bound(_job_from_part(rel[1]), ctx.environ)
@@ -2098,7 +2103,7 @@ def _check_shell_target(raw: str, ctx: _Ctx, directory: bool = False) -> None:
         if not in_worktree:
             raise Deny(f"Atta solo deja escribir desde la terminal dentro del worktree de un job "
                        f"activo (.worktrees/<id>/) o en la carpeta temporal del sistema; «{raw}» "
-                       "queda en el proyecto.")
+                       f"queda en el proyecto; {SCRATCH_HINT}.")
     _check_worktree_rel(rel, ctx.root, ctx.cfg, ctx.environ)
 
 

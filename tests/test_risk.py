@@ -126,6 +126,34 @@ class CategoryTest(RepoBase):
         self.assertEqual(found["categories"], ["concurrency"])
         self.assertCategory(found, "concurrency", "high", "src/app.py")
 
+    def test_plain_await_is_not_concurrency(self):
+        for line in ("  if (onlyNoSource && triageEnabled) return await this.run(a);",
+                     "  const label = await this.#findLabel(signal, name);",
+                     "async def load():\n    return 1"):
+            with self.subTest(line=line):
+                self.base_with({"src/a.ts": "const a = 1;\n"})
+                self.change(self.with_test({"src/a.ts": f"const a = 1;\n{line}\n"}))
+                self.assertNotIn("concurrency", self.classify()["categories"])
+
+    def test_real_parallelism_is_concurrency(self):
+        for line in ("  const [products, categories, combos] = await Promise.all([a(), b()]);",
+                     "  await Promise.allSettled(jobs)", "  Promise.race([a, b])",
+                     "  Promise.any(list)", "  const w = new Worker(file)",
+                     "const { Worker } = require('worker_threads')", "  setInterval(tick, 1)",
+                     "  queueMicrotask(f)", "    res = await asyncio.gather(a(), b())",
+                     "    asyncio.create_task(run())", "  await prisma.$transaction([a])",
+                     "SELECT * FROM t FOR UPDATE"):
+            with self.subTest(line=line):
+                self.base_with({"src/a.ts": "const a = 1;\n"})
+                self.change(self.with_test({"src/a.ts": f"const a = 1;\n{line}\n"}))
+                self.assertIn("concurrency", self.classify()["categories"])
+
+    def test_project_rules_still_replace_the_factory_table(self):  # PRESERVE
+        rules = {"source": ["**/*.ts"], "tests": ["tests/**"], "categories": {
+            "concurrency": {"risk": "high", "added": [r"await\s"]}}}
+        self.change(self.with_test({"src/a.ts": "const a = await b();\n"}))
+        self.assertEqual(self.classify(rules)["categories"], ["concurrency"])
+
     def test_concurrency_scheduler_path(self):
         self.change(self.with_test({"src/scheduler.py": "JOBS = []\n"}))
         self.assertCategory(self.classify(), "concurrency", "high", "src/scheduler.py")
