@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from . import feedback
+
 # Tokens of the artifact contracts (arquitectura §3). Never translated.
 CONTRACT_TOKENS = frozenset({
     "ACCEPT", "REJECT", "NEEDS-INFO", "READY", "REVISE", "DONE", "BLOCKED",
@@ -142,8 +144,7 @@ def needs_human_reply() -> str:
     """S5: how the person answers a needs-human job; appended to the Reina's escalation comment."""
     return ("Para responder: comenta aquí o en el issue con la cuenta que opera Atta (cuenta solo "
             "un comentario posterior a este aviso), o usa el cuadro «Responder» del hormiguero o "
-            "`atta feedback <job> \"<texto>\"`. "
-            "Para fusionar sin cambios, responde solo `APPROVE`.")
+            "`atta feedback <job> \"<texto>\"`. " + feedback.APPROVE_HINT)
 
 
 def merged(pr: int, branch: str) -> str:

@@ -703,7 +703,9 @@ class AwaitingMergeBoardTests(TempDirMixin, unittest.TestCase):
 
     def test_board_js_tells_how_to_approve_without_changes(self):
         js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
-        self.assertIn("Para fusionar sin cambios, responde solo `APPROVE`.", js)
+        # S1 (monitoreo 2): the text comes from the payload (feedback.APPROVE_HINT), no JS copy.
+        self.assertIn("data.approve_hint", js)
+        self.assertNotIn("responde solo `APPROVE`", js)
 
     def test_board_js_labels_awaiting_merge(self):
         js = (BOARD_DIR / "board.js").read_text(encoding="utf-8")
@@ -777,7 +779,7 @@ class StalledBoardTests(ServerMixin, TempDirMixin, unittest.TestCase):
         self.assertEqual(list(j), [
             "id", "issue", "title", "pr", "pr_url", "issue_url", "author", "branch", "stage", "stage_since",
             "from_stage", "started", "ended", "column", "state", "risk", "surfaces", "intake_decision", "decision",
-            "human_reason", "human", "gate_failure", "counters", "escalated_from", "human_round", "round", "rounds", "latest", "durations", "blocked",
+            "human_reason", "human", "gate_failure", "counters", "escalated_from", "approvable", "human_round", "round", "rounds", "latest", "durations", "blocked",
             "elapsed_s", "cost_usd", "tier", "models", "warnings"])
 
     def test_board_is_read_only_when_stalled(self):

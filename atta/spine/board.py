@@ -823,6 +823,9 @@ def build_job(jid: str, job_dir: Path, raw: dict, now: datetime, cfg: dict | Non
                                                    "max_total_rounds")}
                     | {"human_rounds": machine.human_rounds(raw)},
         "escalated_from": _str(raw.get(machine.ESCALATED_FROM)),
+        # S1: `APPROVE` as the reply goes to approve (not build) only for this job; the reply
+        # box shows the hint (feedback.APPROVE_HINT, in the payload) only when it is true.
+        "approvable": stage == "needs-human" and machine.human_approvable(raw),
         "human_round": machine.human_round({"stage": "needs-human", **raw}, "build"),
         "round": rounds[-1]["n"] if rounds else 0,
         "rounds": rounds,
@@ -1055,6 +1058,7 @@ def jobs_payload(root: Path, now: datetime, config_file: str | Path | None = Non
         "generated": to_iso(now),
         "integration_branch": branch if isinstance(branch, str) and branch else "develop",
         "max_rounds": max_rounds if max_rounds and max_rounds > 0 else 3,
+        "approve_hint": feedback.APPROVE_HINT,
         "jobs": jobs,
         "stats": stats(jobs),
         "conductor": conductor(root),
@@ -1112,11 +1116,63 @@ def machine_payload(now: datetime) -> dict:
         warnings.extend(f"[{name}] {w}" for w in payload["warnings"])
     return {
         "generated": to_iso(now),
+        "approve_hint": feedback.APPROVE_HINT,
         "jobs": jobs,
         "stats": stats(jobs),
         "projects": projects,
         "warnings": warnings,
     }
+
+
+JOBS_BUDGET_S = 4.0   # S3: how long /api/jobs waits for the payload before answering from cache
+
+
+class _PayloadCache:
+    """S3: the last good /api/jobs payload and the computation in flight. A request waits at most
+    JOBS_BUDGET_S for the payload; on a timeout (a slow disk, gh or git under load) it gets the
+    last good one, marked `stale` with its age, or a «sin datos» one when there is none. The slow
+    computation keeps running in its own thread (one at a time) and refreshes the cache when it
+    ends, so the next request is fresh again."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.value: dict | None = None
+        self.at = 0.0
+        self.running: tuple[threading.Event, list] | None = None
+
+    def _start(self, compute: Callable[[], dict]) -> tuple[threading.Event, list]:
+        with self.lock:
+            if self.running is not None and not self.running[0].is_set():
+                return self.running
+            done, box = threading.Event(), []
+
+            def work_() -> None:
+                try:
+                    payload = compute()
+                    with self.lock:
+                        self.value, self.at = payload, time.monotonic()
+                    box.append(payload)
+                except Exception as exc:  # the board answers; the reason goes in a warning
+                    box.append(exc)
+                finally:
+                    done.set()
+            self.running = (done, box)
+            threading.Thread(target=work_, daemon=True, name="atta-board-jobs").start()
+            return self.running
+
+    def get(self, compute: Callable[[], dict], now: datetime) -> dict:
+        done, box = self._start(compute)
+        if done.wait(JOBS_BUDGET_S) and box and isinstance(box[0], dict):
+            return dict(box[0], stale=False, age_s=0)
+        with self.lock:
+            value, at = self.value, self.at
+        if value is not None:
+            return dict(value, stale=True, age_s=round(time.monotonic() - at, 1))
+        reason = ("La lectura de los jobs falló" if done.is_set()
+                  else "La lectura de los jobs tarda demasiado")
+        return {"generated": to_iso(now), "approve_hint": feedback.APPROVE_HINT, "jobs": [],
+                "stats": stats([]), "projects": [], "stale": True, "age_s": None,
+                "warnings": [f"{reason}: sin datos todavía; reintento en la próxima vuelta."]}
 
 
 def files_payload(job_dir: Path) -> dict:
@@ -1607,11 +1663,13 @@ class BoardHandler(BaseHTTPRequestHandler):
         if raw in ("/", "/index.html"):
             self._static("index.html", inject_token=True)
         elif raw == "/api/jobs":
+            now = self.now()
             if self.machine:
-                self._json(200, machine_payload(self.now()))
+                compute = lambda: machine_payload(now)  # noqa: E731
             else:
-                self._json(200, jobs_payload(self.jobs_dir, self.now(), self.config_file,
-                                             self.project_root))
+                compute = lambda: jobs_payload(self.jobs_dir, now, self.config_file,  # noqa: E731
+                                               self.project_root)
+            self._json(200, self.payloads.get(compute, now))
         elif raw.startswith("/api/"):
             self._api(raw, parts.query)
         elif raw.startswith("/") and raw[1:] in self.static:
@@ -1679,6 +1737,7 @@ def make_server(jobs_dir: str | Path = DEFAULT_JOBS_DIR, host: str = DEFAULT_HOS
         "config_file": Path(config_file) if config_file else None,
         "project_root": Path(project_root) if project_root else None,
         "machine": machine,
+        "payloads": _PayloadCache(),
         "static": static_files(Path(static_dir)),
         "now": staticmethod(now or utcnow),
         "quiet": quiet,
