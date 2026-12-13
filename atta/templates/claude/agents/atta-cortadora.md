@@ -50,7 +50,7 @@ or `atta/memory/` folders.
 - The guard denies a command that names Atta's or the guard's configuration:
   never name `.claude/`, `atta/config.json` or `atta/checks.json` in a shell command. If you need them, read them with the Read tool; changing them is for a person.
 - The guard denies code fed to an interpreter by heredoc: never pass code to `python` or `python3` through a heredoc
-  (`python3 - <<EOF`). Write the script to a file with the Write tool in the system temp folder, `$TMPDIR` (`%TEMP%` on Windows), never `/tmp` (on macOS it is not the temp folder and the guard denies it), outside the worktree so it leaves nothing uncommitted, and run that file. First run `echo "$TMPDIR"` (`echo %TEMP%`, or `$env:TEMP` in PowerShell, on Windows) and use the absolute path it prints, because the Write tool does not expand variables (`<temp>/check.py`, then `python3 <temp>/check.py`).
+  (`python3 - <<EOF`). Scratch files and scripts go in `.atta-tmp/` inside the worktree (git and the Filtro ignore it): Write the script with the Write tool at `<worktree>/.atta-tmp/x.py` and run `python3 .atta-tmp/x.py`. Never use `/tmp` or the system temp folder.
 - The guard denies a shell write whose target is a variable (`> "$TMPDIR/x"`): never create or write a file from the shell (`>`, `>>`, `tee`). Create files with the Write tool at a literal path; use the shell only to run them.
 
 ## How to work

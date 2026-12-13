@@ -187,6 +187,39 @@ class PublishTests(FlowBase):
         self.assertIsNone(self.job()["pr"])
 
 
+class ScratchFolderTests(FlowBase):
+    """S2: each job worktree gets Atta's scratch folder, excluded from git once."""
+
+    def exclude_lines(self):
+        path = self.root / ".git" / "info" / "exclude"
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        return [ln for ln in text.splitlines() if ln == "/.atta-tmp/"]
+
+    def test_worktree_creates_scratch_excluded_from_git_once(self):
+        self.ok("start", "12")
+        self.ok("worktree", JID)
+        scratch = self.wt() / ".atta-tmp"
+        self.assertTrue(scratch.is_dir())
+        write(scratch / "x.py", "print(1)\n")
+        self.assertEqual(git(self.wt(), "status", "--porcelain"), "")
+        self.assertEqual(self.exclude_lines(), ["/.atta-tmp/"])
+        self.ok("worktree", JID)  # already there: idempotent
+        self.assertEqual(self.exclude_lines(), ["/.atta-tmp/"])
+        self.assertNotIn(".atta-tmp", git(self.wt(), "ls-files"))
+
+    def test_a_tracked_file_named_like_the_folder_is_skipped_and_said(self):  # A4
+        self.ok("start", "12")
+        self.ok("worktree", JID)
+        (self.wt() / ".atta-tmp").rmdir()
+        write(self.wt() / ".atta-tmp", "x\n")
+        git(self.wt(), "add", "-f", ".atta-tmp")
+        out = self.ok("worktree", JID)
+        self.assertIn(f"El worktree ya existe: {self.wt()}.", out)
+        self.assertIn("Aviso: el proyecto tiene un archivo `.atta-tmp`; no creo la carpeta de "
+                      "borrador.", out)
+        self.assertTrue((self.wt() / ".atta-tmp").is_file())
+
+
 class CommentLabelTests(FlowBase):
     def setUp(self):
         super().setUp()

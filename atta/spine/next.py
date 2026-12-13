@@ -194,7 +194,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import branches, config, decide as rule, fallback, fresh, gate, intake, journal, machine, memory, overlap, scope
+from . import branches, config, decide as rule, fallback, feedback, fresh, gate, intake, journal, machine, memory, overlap, scope
 from . import timeouts
 from . import models as mdl
 from .events import append_event, read_events
@@ -230,6 +230,7 @@ _PREVENTION = re.compile(r"^PREVENTION:", re.M)
 BUILD_FILE = "build.md"
 BUILD_MISSING_FILE = "build-missing.md"
 REVIEW_MISSING_FILE = "review-missing.md"
+REINA_COMMENT_FILE = "reina-comment.md"  # S1: decision.md + the APPROVE hint, for the comment
 BUILD_SECTIONS = ("Summary", "Changes", "Tests", "Acceptance", "Risks")
 _HEADING = re.compile(r"^##[ \t]+(.+?)[ \t]*$")
 _ACCEPT_MARK = re.compile(r"^(?:[-*][ \t]+)?([✓✗])")
@@ -1328,9 +1329,20 @@ def _approve(c: _Ctx) -> dict:
         return action
     if _first_line(decision) == "APPROVE":
         return _deliver(c)
-    return _run("label", c.jid, "add", c.cfg["labels"]["needs_human"], then=[
-        ["atta", "comment", c.jid, "--role", "reina", "--file", str(decision)],
-        ["atta", "advance", c.jid, "needs-human"]])
+    comment = decision
+    extra = {}
+    # S1: once in needs-human this job is approvable (PR, escalated from approve): the comment the
+    # person reads says how. decision.md stays as the Reina wrote it; the comment is its copy plus
+    # the hint, written by `atta next` before printing (write_note, stripped by _public).
+    if machine.human_approvable(dict(c.job, **{machine.ESCALATED_FROM: "approve"})):
+        text = _read_text(decision)
+        if text.strip():
+            comment = c.dir / REINA_COMMENT_FILE
+            extra["write_note"] = {"path": str(comment),
+                                   "text": f"{text.rstrip()}\n\n{feedback.APPROVE_HINT}\n"}
+    return dict(_run("label", c.jid, "add", c.cfg["labels"]["needs_human"], then=[
+        ["atta", "comment", c.jid, "--role", "reina", "--file", str(comment)],
+        ["atta", "advance", c.jid, "needs-human"]]), **extra)
 
 
 # ---------------------------------------------------------------- handoff recovery (L31)

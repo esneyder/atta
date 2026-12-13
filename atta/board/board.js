@@ -1336,7 +1336,8 @@
     const replyLabel = panel && j.human.reply ? j.human.reply.label : "Responder";
     const ta = h("textarea", { id: "reply-text", rows: 3, maxlength: 20000, "aria-describedby": "reply-q",
       "aria-label": replyLabel, placeholder: info ? "Tu respuesta se publica como comentario en el issue." : (panel && j.human.reply ? j.human.reply.label : "Tu respuesta vuelve a la colonia como feedback.") });
-    const hint = !info && canReply ? h("p", { class: "meta reply-hint", id: "reply-hint" }, "Para fusionar sin cambios, responde solo `APPROVE`.") : null;
+    // S1: el aviso (texto de feedback.APPROVE_HINT, viene en el payload) solo en jobs donde APPROVE fusiona.
+    const hint = !info && canReply && j.approvable === true && data && typeof data.approve_hint === "string" && data.approve_hint ? h("p", { class: "meta reply-hint", id: "reply-hint" }, data.approve_hint) : null;
     const btn = h("button", { class: "btn btn-main", type: "button", id: "reply-send" }, "Enviar");
     const msg = h("p", { class: "reply-msg", id: "reply-msg", role: "status", tabindex: "-1" });
     const row = h("div", { class: "reply-row" }, btn, h("span", { class: "meta" }, "Lo que escribes se conserva como borrador mientras esta página siga abierta."), msg);
@@ -1547,8 +1548,11 @@
 
   function renderWarnings() {
     const el = $("warnings");
-    if (data.warnings.length) {
-      el.textContent = "Avisos: " + data.warnings.join(" · ");
+    // S3: la espina tardó en leer y el servidor mandó el último resultado bueno, marcado como viejo.
+    const old = data.stale && typeof data.age_s === "number" ? ["Datos de hace " + Math.round(data.age_s) + " s: la lectura tarda."] : [];
+    const all = [...old, ...data.warnings];
+    if (all.length) {
+      el.textContent = "Avisos: " + all.join(" · ");
       el.hidden = false;
     } else el.hidden = true;
   }

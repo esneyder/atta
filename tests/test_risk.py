@@ -126,6 +126,79 @@ class CategoryTest(RepoBase):
         self.assertEqual(found["categories"], ["concurrency"])
         self.assertCategory(found, "concurrency", "high", "src/app.py")
 
+    def test_plain_await_is_not_concurrency(self):
+        for line in ("  if (onlyNoSource && triageEnabled) return await this.run(a);",
+                     "  const label = await this.#findLabel(signal, name);",
+                     "async def load():\n    return 1"):
+            with self.subTest(line=line):
+                self.base_with({"src/a.ts": "const a = 1;\n"})
+                self.change(self.with_test({"src/a.ts": f"const a = 1;\n{line}\n"}))
+                self.assertNotIn("concurrency", self.classify()["categories"])
+
+    def test_real_parallelism_is_concurrency(self):
+        for line in ("  const [products, categories, combos] = await Promise.all([a(), b()]);",
+                     "  await Promise.allSettled(jobs)", "  Promise.race([a, b])",
+                     "  Promise.any(list)", "  const w = new Worker(file)",
+                     "const { Worker } = require('worker_threads')", "  setInterval(tick, 1)",
+                     "  queueMicrotask(f)", "    res = await asyncio.gather(a(), b())",
+                     "    asyncio.create_task(run())", "  await prisma.$transaction([a])",
+                     "SELECT * FROM t FOR UPDATE"):
+            with self.subTest(line=line):
+                self.base_with({"src/a.ts": "const a = 1;\n"})
+                self.change(self.with_test({"src/a.ts": f"const a = 1;\n{line}\n"}))
+                self.assertIn("concurrency", self.classify()["categories"])
+
+    def test_imported_asyncio_parallelism_is_concurrency(self):
+        # B2 (S4): the names imported from asyncio count too; a lone `gather(` / `create_task(`
+        # does not (too common a name in other code), only `await gather(` and loop/task-group
+        # `.create_task(`.
+        for line in ("from asyncio import gather", "from asyncio import sleep, create_task",
+                     "from asyncio import (TaskGroup)", "    res = await gather(a(), b())",
+                     "    loop.create_task(run())", "    tg.create_task(run())",
+                     "    asyncio.wait({t1, t2})", "    asyncio.run_in_executor(None, f)"):
+            with self.subTest(line=line):
+                self.base_with({"src/a.py": "a = 1\n"})
+                self.change(self.with_test({"src/a.py": f"a = 1\n{line}\n"}))
+                self.assertIn("concurrency", self.classify()["categories"])
+
+    def test_lookalikes_are_not_concurrency(self):  # A3
+        for line in ("    await asyncio.wait_for(fetch(), 3)", "from asyncio import sleep, run",
+                     "    gather(stats)", "    x = create_task(title)", "    t.transaction(1)",
+                     "    return self.transaction(a)", "    asyncio.waiter()"):
+            with self.subTest(line=line):
+                self.base_with({"src/a.py": "a = 1\n"})
+                self.change(self.with_test({"src/a.py": f"a = 1\n{line}\n"}))
+                self.assertNotIn("concurrency", self.classify()["categories"])
+
+    def test_orm_transactions_are_concurrency(self):  # S4, verifier B4
+        for line in ("  await this.dataSource.transaction(async (m) => {});",
+                     "  await manager.transaction(fn)", "  await dataSource.transaction(fn)"):
+            with self.subTest(line=line):
+                self.base_with({"src/a.ts": "const a = 1;\n"})
+                self.change(self.with_test({"src/a.ts": f"const a = 1;\n{line}\n"}))
+                self.assertIn("concurrency", self.classify()["categories"])
+
+    def test_multiline_asyncio_import_is_concurrency(self):  # S4, verifier B2 residual
+        body = ("from asyncio import (\n    create_task,\n    wait,\n)\n\n"
+                "async def f():\n    t = create_task(a())\n    await wait([t])\n")
+        self.base_with({"src/a.py": "a = 1\n"})
+        self.change(self.with_test({"src/a.py": body}))
+        self.assertIn("concurrency", self.classify()["categories"])
+
+    def test_database_transactions_are_concurrency(self):  # PRESERVE for the narrowed rule
+        for line in ("  await db.transaction(async (tx) => {})", "  conn.transaction(fn)",
+                     "  sequelize.transaction()", "  await prisma.$transaction([a])"):
+            with self.subTest(line=line):
+                self.base_with({"src/a.ts": "const a = 1;\n"})
+                self.change(self.with_test({"src/a.ts": f"const a = 1;\n{line}\n"}))
+                self.assertIn("concurrency", self.classify()["categories"])
+
+    def test_project_rules_still_replace_the_factory_table(self):  # PRESERVE
+        rules = {"source": ["**/*.ts"], "tests": ["tests/**"], "categories": {
+            "concurrency": {"risk": "high", "added": [r"await\s"]}}}
+        self.change(self.with_test({"src/a.ts": "const a = await b();\n"}))
+        self.assertEqual(self.classify(rules)["categories"], ["concurrency"])
+
     def test_concurrency_scheduler_path(self):
         self.change(self.with_test({"src/scheduler.py": "JOBS = []\n"}))
         self.assertCategory(self.classify(), "concurrency", "high", "src/scheduler.py")

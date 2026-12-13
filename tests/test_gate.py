@@ -755,6 +755,74 @@ class FailureKindTests(GateFixture, unittest.TestCase):
         self.commit_wt()
         self.assertEqual(self.run_gate().kind, "code")
 
+    def test_scratch_folder_is_ignored_by_dirty_scope_and_untracked(self):
+        # S2: .atta-tmp/ is neither dirty nor untracked, even without the git exclusion.
+        write(self.wt / ".atta-tmp" / "x.py", "print(1)\n")
+        self.assertEqual(gate.dirty_entries(self.wt), [])
+        self.assertEqual(gate.untracked_paths(self.wt), [])
+        gate.ensure_scratch(self.wt)  # what `atta worktree` does; `git add -A` then skips it
+        self.set_checks([check("ok", OK)])
+        write(self.wt / "src" / "app.py", "print('chao')\n")
+        self.commit_wt()
+        result = self.run_gate()
+        self.assertTrue(result.passed, self.report())
+        self.assertIn("Tamaño: 2 de", self.report())  # feature.py + app.py, no scratch
+        self.assertNotIn(".atta-tmp", self.report())
+
+    def test_ensure_scratch_excludes_once_and_hides_the_folder(self):
+        gate.ensure_scratch(self.wt)
+        gate.ensure_scratch(self.wt)
+        exclude = self.main / ".git" / "info" / "exclude"
+        self.assertEqual(exclude.read_text(encoding="utf-8").splitlines().count("/.atta-tmp/"), 1)
+        write(self.wt / ".atta-tmp" / "x.py", "print(1)\n")
+        self.assertEqual(git(self.wt, "status", "--porcelain"), "")
+
+    def test_tracked_or_staged_scratch_changes_are_still_dirty(self):
+        # B1 (S2): only UNTRACKED entries under .atta-tmp/ are hidden; any tracked state counts.
+        self.set_checks([check("ok", OK)])
+        write(self.wt / ".atta-tmp" / "x.py", "print(1)\n")
+        git(self.wt, "add", "-f", ".atta-tmp/x.py")
+        self.assertEqual(gate.dirty_entries(self.wt), ["A  .atta-tmp/x.py"])
+        self.assertEqual(self.run_gate().kind, "code")
+        self.assertFalse(self.run_gate().passed)
+        git(self.wt, "commit", "-q", "-m", "scratch")
+        self.assertEqual(gate.dirty_entries(self.wt), [])
+        span = f"{git(self.wt, 'rev-parse', 'HEAD~1')}..{git(self.wt, 'rev-parse', 'HEAD')}"
+        self.assertIn(".atta-tmp/x.py", [p for _, paths in gate.changed_entries(self.wt, span)
+                                         for p in paths])
+        write(self.wt / ".atta-tmp" / "x.py", "print(2)\n")
+        self.assertEqual(gate.dirty_entries(self.wt), [" M .atta-tmp/x.py"])
+        git(self.wt, "checkout", "--", ".atta-tmp/x.py")
+        (self.wt / "src").mkdir(exist_ok=True)
+        git(self.wt, "mv", ".atta-tmp/x.py", "src/evil.py")
+        self.assertEqual(gate.dirty_entries(self.wt), ["R  .atta-tmp/x.py -> src/evil.py"])
+        result = self.run_gate()
+        self.assertFalse(result.passed, self.report())
+
+    def test_nested_and_lookalike_scratch_names_count(self):
+        write(self.wt / "src" / ".atta-tmp" / "y.py", "1\n")
+        write(self.wt / ".atta-tmp-notes" / "n.txt", "1\n")
+        self.assertEqual(sorted(gate.dirty_entries(self.wt)),
+                         ["?? .atta-tmp-notes/", "?? src/.atta-tmp/"])
+        self.assertEqual(sorted(gate.untracked_paths(self.wt)),
+                         [".atta-tmp-notes/", "src/.atta-tmp/"])
+
+    def test_ensure_scratch_with_a_tracked_file_named_like_the_folder_does_not_crash(self):
+        # A4: the project tracks a FILE called .atta-tmp: skip the folder, say so.
+        write(self.wt / ".atta-tmp", "x\n")
+        git(self.wt, "add", "-f", ".atta-tmp")
+        git(self.wt, "commit", "-q", "-m", "file")
+        got = gate.ensure_scratch(self.wt)
+        self.assertIsNone(got)
+        self.assertTrue((self.wt / ".atta-tmp").is_file())
+        self.assertEqual(gate.dirty_entries(self.wt), [])
+
+    def test_other_untracked_files_still_dirty(self):  # PRESERVE
+        write(self.wt / ".atta-tmp" / "x.py", "1\n")
+        write(self.wt / "otro.txt", "x\n")
+        self.assertEqual(gate.dirty_entries(self.wt), ["?? otro.txt"])
+        self.assertEqual(gate.untracked_paths(self.wt), ["otro.txt"])
+
     def test_report_kind_reads_the_header_and_legacy_fail_is_code(self):
         path = self.tmp / "checks.md"
         cases = [("GATE: FAIL\nCOMMIT: abc\nKIND: config\n\n## Summary\n", "config"),

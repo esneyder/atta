@@ -15,7 +15,7 @@ from unittest import mock
 import support  # noqa: F401
 from support import TempDirMixin
 
-from atta.spine import config, events, gate, github, machine, memory, store
+from atta.spine import config, events, feedback, gate, github, machine, memory, store
 from atta.spine import next as nxt
 from atta.spine.timeutil import from_iso
 
@@ -1483,14 +1483,46 @@ class ApproveTest(NextBase):
         self.cfg = config.with_defaults({"delivery": {"auto_merge_up_to": "none"}})
         decision = self.write("decision.md", "ESCALATE\n\n## Question\n\n- ¿Seguro?\n")
         self.assertEqual(self.decide()["argv"], ["atta", "label", JID, "add", "atta:needs-human"])
-        self.assertIn(str(decision), self.decide()["then"][0])
+        self.assertIn(str(self.dir / "reina-comment.md"), self.decide()["then"][0])
+        self.assertEqual(decision.read_text(encoding="utf-8")[:8], "ESCALATE")
 
-    def test_escalate_labels_comments_and_goes_to_needs_human(self):
+    def escalate(self):
+        """Run `atta next` (public entry) on the approve stage; the parsed action."""
+        parser = argparse.ArgumentParser(prog="atta")
+        nxt.register(parser.add_subparsers(dest="command"))
+        args = parser.parse_args(["next", JID])
+        args.root = self.root
+        out = io.StringIO()
+        self.jobs.save(self.job)
+        with contextlib.redirect_stdout(out):
+            args.func(args, self.cfg, self.jobs)
+        return json.loads(out.getvalue())
+
+    def test_escalate_comment_ends_with_the_approve_hint_when_approvable(self):
+        # S1: PR + approve stage = approvable once in needs-human; decision.md stays as written.
+        body = "ESCALATE\n\n## Question\n\n- ¿Seguro?\n"
+        decision = self.write("decision.md", body)
+        note = self.dir / "reina-comment.md"
+        action = self.escalate()
+        self.assertEqual(action, self.run_action(
+            "label", JID, "add", "atta:needs-human",
+            then=[["atta", "comment", JID, "--role", "reina", "--file", str(note)],
+                  ["atta", "advance", JID, "needs-human"]]))
+        text = note.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith(body.rstrip()), text)
+        self.assertTrue(text.rstrip().endswith(feedback.APPROVE_HINT), text)
+        self.assertEqual(decision.read_text(encoding="utf-8"), body)
+
+    def test_escalate_without_a_pr_keeps_the_plain_decision_comment(self):
+        # PRESERVE: not approvable (no PR) -> the comment is decision.md, no hint, no extra file.
+        self.job["pr"] = None
         decision = self.write("decision.md", "ESCALATE\n\n## Question\n\n- ¿Seguro?\n")
-        self.assertEqual(self.decide(), self.run_action(
+        action = self.escalate()
+        self.assertEqual(action, self.run_action(
             "label", JID, "add", "atta:needs-human",
             then=[["atta", "comment", JID, "--role", "reina", "--file", str(decision)],
                   ["atta", "advance", JID, "needs-human"]]))
+        self.assertFalse((self.dir / "reina-comment.md").exists())
 
 
 class RestingStagesTest(NextBase):
