@@ -1160,19 +1160,33 @@ class _PayloadCache:
             threading.Thread(target=work_, daemon=True, name="atta-board-jobs").start()
             return self.running
 
-    def get(self, compute: Callable[[], dict], now: datetime) -> dict:
+    def get(self, compute: Callable[[], dict], now: datetime, machine: bool = False) -> dict:
         done, box = self._start(compute)
         if done.wait(JOBS_BUDGET_S) and box and isinstance(box[0], dict):
             return dict(box[0], stale=False, age_s=0)
+        failure = box[0] if done.is_set() and box and isinstance(box[0], Exception) else None
         with self.lock:
             value, at = self.value, self.at
         if value is not None:
-            return dict(value, stale=True, age_s=round(time.monotonic() - at, 1))
-        reason = ("La lectura de los jobs falló" if done.is_set()
-                  else "La lectura de los jobs tarda demasiado")
-        return {"generated": to_iso(now), "approve_hint": feedback.APPROVE_HINT, "jobs": [],
-                "stats": stats([]), "projects": [], "stale": True, "age_s": None,
-                "warnings": [f"{reason}: sin datos todavía; reintento en la próxima vuelta."]}
+            out = dict(value, stale=True, age_s=round(time.monotonic() - at, 1))
+            if failure is not None:  # A7: the cache hides the error; say it (never mutate the cache)
+                out["warnings"] = [*value.get("warnings", []),
+                                   f"La lectura de los jobs falló ({type(failure).__name__}: "
+                                   f"{failure}); muestro el último resultado bueno."]
+            return out
+        if failure is not None:
+            reason = f"La lectura de los jobs falló ({type(failure).__name__}: {failure})"
+        else:
+            reason = "La lectura de los jobs tarda demasiado"
+        out = {"generated": to_iso(now), "approve_hint": feedback.APPROVE_HINT, "jobs": [],
+               "stats": stats([]), "stale": True, "age_s": None,
+               "warnings": [f"{reason}: sin datos todavía; reintento en la próxima vuelta."]}
+        if machine:
+            out["projects"] = []
+        else:  # the project-mode shape of jobs_payload, with neutral values (no "projects" key)
+            out.update(integration_branch="develop", max_rounds=3,
+                       conductor={"state": "stopped", "last_pass_at": None})
+        return out
 
 
 def files_payload(job_dir: Path) -> dict:
@@ -1669,7 +1683,7 @@ class BoardHandler(BaseHTTPRequestHandler):
             else:
                 compute = lambda: jobs_payload(self.jobs_dir, now, self.config_file,  # noqa: E731
                                                self.project_root)
-            self._json(200, self.payloads.get(compute, now))
+            self._json(200, self.payloads.get(compute, now, self.machine))
         elif raw.startswith("/api/"):
             self._api(raw, parts.query)
         elif raw.startswith("/") and raw[1:] in self.static:

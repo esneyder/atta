@@ -107,6 +107,64 @@ class ApiHintTests(_Server, unittest.TestCase):
         self.assertTrue(all(isinstance(j["approvable"], bool) for j in data["jobs"]))
 
 
+class PayloadCacheTests(unittest.TestCase):
+    """B3 (S3, A7): the fallback payload keeps the mode's shape; one computation serves many
+    requests; a failing worker with a cache says why."""
+
+    def test_sin_datos_payload_keeps_the_project_mode_shape(self):
+        stuck = threading.Event()
+        self.addCleanup(stuck.set)
+        with mock.patch.object(board, "JOBS_BUDGET_S", 0.05):
+            cache = board._PayloadCache()
+            project = cache.get(lambda: stuck.wait(5) or {}, NOW)
+            machine_ = board._PayloadCache().get(lambda: stuck.wait(5) or {}, NOW, machine=True)
+        self.assertNotIn("projects", project)
+        self.assertEqual((project["integration_branch"], project["max_rounds"]), ("develop", 3))
+        self.assertEqual(project["conductor"]["state"], "stopped")
+        self.assertEqual((project["jobs"], project["stale"], project["age_s"]), ([], True, None))
+        self.assertTrue(any("sin datos" in w.lower() for w in project["warnings"]))
+        self.assertEqual(machine_["projects"], [])
+        self.assertNotIn("integration_branch", machine_)
+        self.assertIs(machine_["stale"], True)
+
+    def test_one_computation_for_many_requests(self):
+        calls, gate_, results = [], threading.Event(), []
+
+        def compute():
+            calls.append(1)
+            gate_.wait(5)
+            return {"generated": "x", "jobs": [], "stats": {}, "warnings": []}
+        cache = board._PayloadCache()
+        with mock.patch.object(board, "JOBS_BUDGET_S", 5):
+            threads = [threading.Thread(target=lambda: results.append(cache.get(compute, NOW)))
+                       for _ in range(20)]
+            for t in threads:
+                t.start()
+            time.sleep(0.3)
+            gate_.set()
+            for t in threads:
+                t.join(10)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(results), 20)
+        self.assertTrue(all(r["stale"] is False for r in results))
+
+    def test_a_failing_worker_with_a_cache_says_why(self):  # A7
+        cache = board._PayloadCache()
+        good = {"generated": "x", "jobs": [], "stats": {}, "warnings": ["previo"]}
+        self.assertEqual(cache.get(lambda: good, NOW)["warnings"], ["previo"])
+
+        def boom():
+            raise OSError("disco roto")
+        got = cache.get(boom, NOW)
+        self.assertIs(got["stale"], True)
+        self.assertEqual(got["warnings"][0], "previo")
+        self.assertTrue(any("OSError" in w and "disco roto" in w for w in got["warnings"]),
+                        got["warnings"])
+        self.assertEqual(good["warnings"], ["previo"])  # the cached payload is not mutated
+        again = cache.get(lambda: good, NOW)
+        self.assertEqual((again["stale"], again["warnings"]), (False, ["previo"]))
+
+
 class SlowCallTests(TempDirMixin, _Server, unittest.TestCase):
     """S3: a slow call inside the payload (here `collect`, standing in for a slow gh/git) must not
     hold /api/jobs: it answers within the budget with the last good payload, marked stale."""

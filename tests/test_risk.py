@@ -148,6 +148,36 @@ class CategoryTest(RepoBase):
                 self.change(self.with_test({"src/a.ts": f"const a = 1;\n{line}\n"}))
                 self.assertIn("concurrency", self.classify()["categories"])
 
+    def test_imported_asyncio_parallelism_is_concurrency(self):
+        # B2 (S4): the names imported from asyncio count too; a lone `gather(` / `create_task(`
+        # does not (too common a name in other code), only `await gather(` and loop/task-group
+        # `.create_task(`.
+        for line in ("from asyncio import gather", "from asyncio import sleep, create_task",
+                     "from asyncio import (TaskGroup)", "    res = await gather(a(), b())",
+                     "    loop.create_task(run())", "    tg.create_task(run())",
+                     "    asyncio.wait({t1, t2})", "    asyncio.run_in_executor(None, f)"):
+            with self.subTest(line=line):
+                self.base_with({"src/a.py": "a = 1\n"})
+                self.change(self.with_test({"src/a.py": f"a = 1\n{line}\n"}))
+                self.assertIn("concurrency", self.classify()["categories"])
+
+    def test_lookalikes_are_not_concurrency(self):  # A3
+        for line in ("    await asyncio.wait_for(fetch(), 3)", "from asyncio import sleep, run",
+                     "    gather(stats)", "    x = create_task(title)", "    t.transaction(1)",
+                     "    return self.transaction(a)", "    asyncio.waiter()"):
+            with self.subTest(line=line):
+                self.base_with({"src/a.py": "a = 1\n"})
+                self.change(self.with_test({"src/a.py": f"a = 1\n{line}\n"}))
+                self.assertNotIn("concurrency", self.classify()["categories"])
+
+    def test_database_transactions_are_concurrency(self):  # PRESERVE for the narrowed rule
+        for line in ("  await db.transaction(async (tx) => {})", "  conn.transaction(fn)",
+                     "  sequelize.transaction()", "  await prisma.$transaction([a])"):
+            with self.subTest(line=line):
+                self.base_with({"src/a.ts": "const a = 1;\n"})
+                self.change(self.with_test({"src/a.ts": f"const a = 1;\n{line}\n"}))
+                self.assertIn("concurrency", self.classify()["categories"])
+
     def test_project_rules_still_replace_the_factory_table(self):  # PRESERVE
         rules = {"source": ["**/*.ts"], "tests": ["tests/**"], "categories": {
             "concurrency": {"risk": "high", "added": [r"await\s"]}}}

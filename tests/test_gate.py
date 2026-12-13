@@ -777,6 +777,46 @@ class FailureKindTests(GateFixture, unittest.TestCase):
         write(self.wt / ".atta-tmp" / "x.py", "print(1)\n")
         self.assertEqual(git(self.wt, "status", "--porcelain"), "")
 
+    def test_tracked_or_staged_scratch_changes_are_still_dirty(self):
+        # B1 (S2): only UNTRACKED entries under .atta-tmp/ are hidden; any tracked state counts.
+        self.set_checks([check("ok", OK)])
+        write(self.wt / ".atta-tmp" / "x.py", "print(1)\n")
+        git(self.wt, "add", "-f", ".atta-tmp/x.py")
+        self.assertEqual(gate.dirty_entries(self.wt), ["A  .atta-tmp/x.py"])
+        self.assertEqual(self.run_gate().kind, "code")
+        self.assertFalse(self.run_gate().passed)
+        git(self.wt, "commit", "-q", "-m", "scratch")
+        self.assertEqual(gate.dirty_entries(self.wt), [])
+        span = f"{git(self.wt, 'rev-parse', 'HEAD~1')}..{git(self.wt, 'rev-parse', 'HEAD')}"
+        self.assertIn(".atta-tmp/x.py", [p for _, paths in gate.changed_entries(self.wt, span)
+                                         for p in paths])
+        write(self.wt / ".atta-tmp" / "x.py", "print(2)\n")
+        self.assertEqual(gate.dirty_entries(self.wt), [" M .atta-tmp/x.py"])
+        git(self.wt, "checkout", "--", ".atta-tmp/x.py")
+        (self.wt / "src").mkdir(exist_ok=True)
+        git(self.wt, "mv", ".atta-tmp/x.py", "src/evil.py")
+        self.assertEqual(gate.dirty_entries(self.wt), ["R  .atta-tmp/x.py -> src/evil.py"])
+        result = self.run_gate()
+        self.assertFalse(result.passed, self.report())
+
+    def test_nested_and_lookalike_scratch_names_count(self):
+        write(self.wt / "src" / ".atta-tmp" / "y.py", "1\n")
+        write(self.wt / ".atta-tmp-notes" / "n.txt", "1\n")
+        self.assertEqual(sorted(gate.dirty_entries(self.wt)),
+                         ["?? .atta-tmp-notes/", "?? src/.atta-tmp/"])
+        self.assertEqual(sorted(gate.untracked_paths(self.wt)),
+                         [".atta-tmp-notes/", "src/.atta-tmp/"])
+
+    def test_ensure_scratch_with_a_tracked_file_named_like_the_folder_does_not_crash(self):
+        # A4: the project tracks a FILE called .atta-tmp: skip the folder, say so.
+        write(self.wt / ".atta-tmp", "x\n")
+        git(self.wt, "add", "-f", ".atta-tmp")
+        git(self.wt, "commit", "-q", "-m", "file")
+        got = gate.ensure_scratch(self.wt)
+        self.assertIsNone(got)
+        self.assertTrue((self.wt / ".atta-tmp").is_file())
+        self.assertEqual(gate.dirty_entries(self.wt), [])
+
     def test_other_untracked_files_still_dirty(self):  # PRESERVE
         write(self.wt / ".atta-tmp" / "x.py", "1\n")
         write(self.wt / "otro.txt", "x\n")

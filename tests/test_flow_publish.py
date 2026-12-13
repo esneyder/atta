@@ -207,6 +207,18 @@ class ScratchFolderTests(FlowBase):
         self.assertEqual(self.exclude_lines(), ["/.atta-tmp/"])
         self.assertNotIn(".atta-tmp", git(self.wt(), "ls-files"))
 
+    def test_a_tracked_file_named_like_the_folder_is_skipped_and_said(self):  # A4
+        self.ok("start", "12")
+        self.ok("worktree", JID)
+        (self.wt() / ".atta-tmp").rmdir()
+        write(self.wt() / ".atta-tmp", "x\n")
+        git(self.wt(), "add", "-f", ".atta-tmp")
+        out = self.ok("worktree", JID)
+        self.assertIn(f"El worktree ya existe: {self.wt()}.", out)
+        self.assertIn("Aviso: el proyecto tiene un archivo `.atta-tmp`; no creo la carpeta de "
+                      "borrador.", out)
+        self.assertTrue((self.wt() / ".atta-tmp").is_file())
+
 
 class CommentLabelTests(FlowBase):
     def setUp(self):

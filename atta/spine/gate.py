@@ -965,7 +965,8 @@ def pure_renames(worktree: Path, span: str) -> set[str]:
 
 # Agents' scratch folder inside each job worktree (scripts, temp files). Atta owns the name and
 # excludes it from git through the common `.git/info/exclude`, so no tracked file changes; the
-# checks below also skip it for worktrees created before the exclusion existed.
+# checks below also skip its UNTRACKED entries for worktrees created before the exclusion existed.
+# Anything tracked, staged, modified, renamed or deleted under it still counts as a change.
 SCRATCH_DIR = ".atta-tmp"
 _SCRATCH_EXCLUDE = f"/{SCRATCH_DIR}/"
 
@@ -974,9 +975,10 @@ def _is_scratch(path: str) -> bool:
     return path == SCRATCH_DIR or path.startswith(SCRATCH_DIR + "/")
 
 
-def ensure_scratch(worktree: Path) -> Path:
+def ensure_scratch(worktree: Path) -> Path | None:
     """Create the scratch folder in `worktree` and add it to the common `info/exclude` once
-    (idempotent). Returns the folder."""
+    (idempotent). Returns the folder, or None when the project tracks a file with that name
+    (nothing is created; the caller says so)."""
     wt = Path(worktree)
     common = _git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir"
                   ).decode("utf-8", "replace").strip()
@@ -987,6 +989,8 @@ def ensure_scratch(worktree: Path) -> Path:
         with open(exclude, "a", encoding="utf-8") as fh:
             fh.write(("" if not text or text.endswith("\n") else "\n") + _SCRATCH_EXCLUDE + "\n")
     scratch = wt / SCRATCH_DIR
+    if scratch.exists() and not scratch.is_dir():
+        return None
     scratch.mkdir(exist_ok=True)
     return scratch
 
@@ -996,7 +1000,7 @@ def dirty_entries(worktree: Path) -> list[str]:
     status = _git(worktree, "status", "--porcelain=v1", "--untracked-files=normal",
                   "--ignore-submodules=none").decode("utf-8", "replace")
     out = [line for line in status.splitlines()
-           if line.strip() and not _is_scratch(line[3:].strip('"'))]
+           if line.strip() and not (line.startswith("?? ") and _is_scratch(line[3:].strip('"')))]
     # `ls-files -v`: lowercase tag = assume-unchanged, `S` = skip-worktree; both hide edits.
     listing = _git(worktree, "ls-files", "-v", "-z").decode("utf-8", "replace")
     for entry in listing.split("\0"):
