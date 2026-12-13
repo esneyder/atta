@@ -4,7 +4,8 @@
 --permission-mode acceptEdits --no-session-persistence <prompt>` in `root` (stdin closed, with a
 timeout; never `--bare`, which skips the hooks and with them the guard). `claude` is
 `$ATTA_CLAUDE` when set (a path; a `.py` runs with this Python, how tests inject a fake) or
-`claude` from the PATH. `run_group` runs several in parallel and returns the results in order.
+`claude` from the PATH; with `atta account link` it runs with the factory's own account
+(accounts.py). `run_group` runs several in parallel and returns the results in order.
 
 The outcome is one of STATUSES, read from the JSON `claude` prints (spike L4: `result`, `is_error`,
 `subtype`, `terminal_reason`, `api_error_status`, `permission_denials`, `total_cost_usd`), the exit
@@ -48,7 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from . import guard
+from . import accounts, guard
 
 ENV_VAR = "ATTA_CLAUDE"
 STATUSES = ("ok", "model-failed", "guard-deny", "timeout", "error")
@@ -261,6 +262,12 @@ def run_agent(root, agent: str, model: str, prompt: str, timeout_s: float,
     env.pop(guard.JOB_ENV, None)
     if job_id:
         env[guard.JOB_ENV] = str(job_id)
+    # The factory's own account (`atta account link`); without a link the env is unchanged. An
+    # accounts.json that cannot be read fails the run instead of falling back to your session.
+    try:
+        env = accounts.factory_env(env, "claude")
+    except accounts.AccountsError as exc:
+        return Result(agent, "error", detail=f"Cuenta de la fábrica: {exc}")
     try:
         proc = subprocess.Popen(argv, cwd=str(Path(root)), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

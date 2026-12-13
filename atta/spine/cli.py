@@ -12,7 +12,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import (baseline, branches, config, events, gate, intake, issue, machine, project, router, stall,
+from . import (accounts, baseline, branches, config, events, gate, intake, issue, machine, project, router, stall,
                store, term, voice)
 from .ids import InvalidId, sanitize_id
 from .lock import BUSY_EXIT, LockBusy, LockTimeout, job_lock
@@ -302,7 +302,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="atta",
         description="Atta, tu colonia de agentes: espina determinista y flujo con GitHub (init, "
                     "doctor, baseline, queue, start, refresh, worktree, next, model-failed, publish, comment, "
-                    "label, guard, models, profiles, settings, memory, journal y merge seguro a develop).",
+                    "label, guard, models, profiles, settings, account, memory, journal y merge seguro a develop).",
         epilog="Códigos de salida: 0 ok, 1 veredicto negativo, 2 rechazado o error de uso.",
     )
     p.add_argument("--project", metavar="<carpeta>",
@@ -402,6 +402,7 @@ def build_parser() -> argparse.ArgumentParser:
     from . import (baseline, doctor, fallback, feedback, flow, guard, initcmd, journal, memory, models,
                    next as next_cmd, profiles, settings, watch, work)
     initcmd.register(sub)
+    accounts.register(sub)
     baseline.register(sub)
     doctor.register(sub)
     next_cmd.register(sub)
