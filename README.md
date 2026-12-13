@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="#instalación">Instalar</a> ·
+  <a href="#primeros-pasos">Primeros pasos</a> ·
   <a href="#arquitectura">Arquitectura</a> ·
   <a href="#el-camino-de-un-issue">Flujo</a> ·
   <a href="#uso-diario">Uso diario</a> ·
@@ -209,6 +210,72 @@ Filtro siempre falla; opcional por check: `junit`, `heavy`), y commitea `atta/`,
 atta watch install   # servicio de usuario: un atta work por proyecto y el hormiguero en http://127.0.0.1:8765/
 atta watch status
 ```
+
+---
+
+## Primeros pasos
+
+La secuencia de punta a punta, de una máquina sin Atta a tu primer PR mergeado. Cada paso
+explica lo siguiente; los detalles están en la [guía](docs/GUIA.md).
+
+1. **Instala Atta** (una vez por máquina) y comprueba que `atta` está en el `PATH`:
+   ```bash
+   pipx install "git+https://github.com/esneyder/atta@develop"
+   ```
+2. **Prepara el proyecto** (desde su raíz, en `develop`): `atta init` copia los agentes, el guard y
+   la config, crea las labels y registra el proyecto en la máquina.
+   ```bash
+   atta init
+   ```
+3. **Llena `atta/checks.json`** con los checks reales del proyecto y commitea `atta/`, `.claude/` y
+   `.gitignore` en `develop` (sin checks el Filtro siempre falla).
+4. **Verifica** que todo quedó bien:
+   ```bash
+   atta doctor
+   ```
+5. **(Opcional) Dale a la fábrica su propia cuenta de Claude**, para no gastar tu sesión personal
+   (ver [«Cuenta de la fábrica»](#cuenta-de-la-fábrica)). Sin este paso, la fábrica usa tu sesión activa.
+   ```bash
+   atta account link claude                        # método login (por defecto): abre el login con carpeta propia
+   atta account link claude --method token         # token de larga duración de `claude setup-token`
+   atta account link claude --method api-key       # API key de Anthropic Console
+   atta account status                             # comprueba qué cuenta usa y si tiene sesión
+   ```
+6. **Activa la fábrica** (una vez por máquina): instala el servicio de usuario, que corre un
+   `atta work` por proyecto y el hormiguero en <http://127.0.0.1:8765/>.
+   ```bash
+   atta watch install
+   atta watch status
+   ```
+   Para **más proyectos**, solo `atta init` en cada uno (o `atta watch add` en uno que ya tenía Atta);
+   no hace falta reinstalar ni reiniciar: `atta watch list` los muestra.
+7. **Crea issues**: a mano o con la skill [`atta-ticket`](https://github.com/esneyder/atta-skills), y
+   ponles la label `atta` (esa label es la que autoriza a la fábrica a trabajar).
+8. **Sigue los jobs** en el hormiguero (`atta-board`, o el del servicio) o en la terminal:
+   ```bash
+   atta status
+   atta queue --plan
+   ```
+9. **Responde cuando un job te necesita** (`needs-human`): desde el hormiguero, comentando el issue o
+   el PR, o con `atta feedback <job> <texto>` (solo `APPROVE` para aprobar sin cambios).
+10. **Merge**: en riesgo bajo Atta mergea a `develop`; por encima de `delivery.auto_merge_up_to`, el PR
+    queda aprobado y lo mergeas tú. El release a `main` siempre es tuyo.
+
+### Cuenta de la fábrica
+
+Por defecto la fábrica usa la sesión activa de Claude Code. `atta account link claude` la enlaza a
+otra cuenta (`atta account unlink claude` vuelve a la tuya):
+
+- **El enlace es de la máquina, no del proyecto**: vive en `$ATTA_HOME/accounts.json`. No hay nada
+  que configurar por proyecto ni hace falta `atta init`; rige para todos los proyectos registrados.
+- **Se lee al lanzar cada agente**: aplica desde el siguiente agente, sin reiniciar el servicio.
+- **Requisitos con el servicio ya instalado**: (1) el servicio debe correr el Atta actualizado:
+  actualiza la instalación y reinicia el servicio una vez (`atta watch install`); (2) debe usar el
+  mismo `ATTA_HOME` que guardó `atta watch install` (sin definirlo, ambos usan `~/.config/atta`;
+  `%APPDATA%\atta` en Windows).
+- **Una sola cuenta por máquina** y por proveedor (hoy, solo `claude`).
+
+Detalle, métodos y advertencias en la [guía, §7.4](docs/GUIA.md#account).
 
 ---
 
