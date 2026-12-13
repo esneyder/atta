@@ -1,0 +1,27 @@
+# Hallazgos del monitoreo, segunda parte
+
+Pendientes vistos al seguir clonai-soporte y clon-ai después del PR #146.
+Rama: `fix/monitoreo-2`, apilada sobre `fix/hallazgos-monitoreo` (PR #146, aún abierto). PR contra `develop`; el usuario pidió mandarlo. Mientras #146 no se fusione, el PR muestra también sus commits.
+
+## Specs
+
+- **S1** Problema (L10 de `odd/tasks/hallazgos-monitoreo.md`): «el comentario de la Reina al escalar (`next.py:1332`, publica `decision.md`) no lleva el aviso de `APPROVE`»; «el aviso del tablero aparece también en jobs donde `APPROVE` va a build»; «`feedback.APPROVE_HINT` no se usa (el texto se repite)». Solución: el comentario que Atta publica al escalar a una persona por la Reina incluye el aviso cuando el job es aprobable (PR y escalado desde review, approve, merging o awaiting-merge); el tablero lo muestra solo en esos jobs; un único texto (`feedback.APPROVE_HINT`) en voz, ayuda y tablero.
+- **S2** Problema: «Falló escribir un script Python en el temporal del sistema con la herramienta Write … «Claude requested permissions to write to … but you haven't granted it yet.»» (#97 y #100), mientras el guard le dice a la Cortadora «Escribe el script en un archivo y ejecútalo» y permite la carpeta temporal. Más bloqueos repetidos del guard: heredoc a `python3` (3 jobs), destinos con `$TMPDIR` y con llaves. Solución: Atta da a los agentes una carpeta de borrador dentro del worktree, ignorada por git y por los controles del gate, y el aviso del guard y los prompts de los agentes la nombran (ruta literal, script en archivo, sin heredoc a intérpretes); no se amplían permisos de Claude Code. Risk: item 2 (guard) → verify.
+- **S3** Problema: «Con la máquina cargada (load 42 …), el tablero servía `/` en 0,15 s pero `/api/jobs` no respondió durante ~3 min.» Solución: `/api/jobs` no queda bloqueado por llamadas externas lentas (`gh`, git de red): tiempo límite corto y caché del último resultado bueno, marcado como viejo.
+- **S4** Problema: el Filtro subió el riesgo a alto por «concurrencia» en 4 jobs por un `await` nuevo (#94, #714, #102, #100: «agrega «if (onlyNoSource && triageEnabled) return await this…»»), lo que paga las 6 lentes de revisión y evita la fusión automática. Solución: la categoría `concurrency` de la tabla de fábrica (`risk.py`) sube solo con paralelismo o sincronización real (por ejemplo `Promise.all/allSettled/race/any`, workers, hilos, locks, `setTimeout`/`setInterval` que compiten, transacciones), no con cualquier `await`; la tabla del proyecto puede seguir reemplazándola. Risk: item 3 (regla compartida) → verify.
+- **S5** Documentación al día: GUIA, ayuda y `docs/PLAN.md`.
+
+## Tasks
+
+- [x] T1 — S1, S3: aviso APPROVE en el comentario de la Reina y solo en jobs aprobables; `/api/jobs` con tiempo límite y caché. Route: gentle-ai-worker W1. Commit: 2a746db
+- [x] T2 — S2, S4: carpeta de borrador en el worktree y guía de rutas; regla de concurrencia sin `await` suelto. Route: gentle-ai-worker W2, en paralelo con W1. Commit: 1cb09d2
+- [ ] T3 — S2, S4 (+S1, S3 de pasada): verificación independiente. Route: gentle-ai-verify. Commit: —
+- [ ] T4 — S5: docs. Route: padre, con el texto de los workers. Commit: —
+
+## Log
+
+- **L1** (propuesta del agente, verbatim) «¿Quieres que mientras tanto empiece el siguiente PR? Juntaría cuatro cosas: 1. el aviso de `APPROVE` en el comentario de la Reina; 2. que la Cortadora escriba sus scripts en `logs/` del worktree; 3. que el tablero no se cuelgue cuando la máquina está cargada; 4. una regla de concurrencia que suba el riesgo solo con paralelismo real, no con cualquier `await`.»
+- **L2** (pedido del usuario, verbatim) «manda pr a develop».
+- **L3** (decisión técnica del agente) `logs/` estaba ignorado por git en clonai-soporte pero no en todo proyecto: la carpeta de borrador la define Atta (nombre y exclusión propios) en vez de depender de un `.gitignore` del proyecto. Rama apilada sobre #146 porque S1 usa `feedback.APPROVE_HINT` y el aviso que trae #146.
+- **L4** (evidencia W2, T2) Carpeta `.atta-tmp/` por worktree (`gate.ensure_scratch`, exclusión en `.git/info/exclude` común, una sola vez; `dirty_entries` y `_untracked_files` la saltan). Avisos del guard con «escribe el script en `.atta-tmp/x.py` dentro del worktree y córrelo con `python3 .atta-tmp/x.py`»; la Cortadora dice lo mismo en una línea. `risk.py`: `concurrency` deja de saltar con `await`, `async def` o `asyncio` suelto; salta con `Promise.all|allSettled|race|any`, workers, hilos, `asyncio.gather/create_task/…`, locks, `setInterval`, transacciones y `FOR UPDATE`; `setTimeout` fuera. El worker escribió el código antes que los tests; el padre observó el RED corriendo los tests nuevos contra un `git archive HEAD`: `test_risk` 9 fallos, `test_guard_scratch` 6, `test_gate` 2 fallos y 1 error, `test_flow_publish` 1. La skill del conductor (`atta-exploradora`, `$TMPDIR` en la raíz del proyecto) queda igual. Commit 1cb09d2.
+- **L5** (evidencia W1, T1) Comentario de la Reina: `reina-comment.md` = `decision.md` + `APPROVE_HINT` solo con PR; `decision.md` intacto. `approvable` y `approve_hint` en `/api/jobs`; el tablero muestra el aviso solo si `approvable`. Hallazgo S3: el camino de `/api/jobs` no llama a `gh` ni a git de red (el `gh api rate_limit` visto venía de otro proceso); se acotó todo el cálculo: hilo con tope `JOBS_BUDGET_S` = 4 s, y si se pasa devuelve el último resultado bueno con `stale` y `age_s` (o «sin datos todavía»). RED observado en `test_next` y `test_board_budget`. Suite completa del padre: OK (skipped=9). Commit 2a746db.

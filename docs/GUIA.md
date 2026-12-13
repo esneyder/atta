@@ -729,6 +729,30 @@ compartidos (`espera a #n: comparte …`) no recibe cupo por adelantado: se trat
 espera y solo toma cupo si, al preguntar, hay que construir. Así el cupo es para quien puede
 avanzar.
 
+**Carpeta de borrador.** Cada worktree de job trae `.atta-tmp/`, una carpeta de Atta para scripts y
+archivos temporales de los agentes. Git la ignora (`.git/info/exclude`, sin tocar los archivos del
+proyecto) y el Filtro no la cuenta como cambio sin confirmar, ni en el alcance ni en el tamaño. El
+guard permite escribir ahí como en cualquier ruta del worktree; no se amplían permisos de Claude
+Code. Si el guard niega un heredoc a un intérprete o un destino no verificable, el aviso indica la
+salida: «escribe el script en `.atta-tmp/x.py` dentro del worktree y córrelo con `python3
+.atta-tmp/x.py`».
+
+**Riesgo de concurrencia.** La categoría `concurrency` de la tabla de fábrica sube el riesgo solo si
+el diff agrega paralelismo o sincronización real: `Promise.all/allSettled/race/any`, `new
+Worker`/`worker_threads`, hilos, `asyncio.gather/create_task`, locks, semáforos, `setInterval`,
+transacciones o `FOR UPDATE`. Un `await` o un `async def` solos ya no la activan. Un `risk_rules`
+del proyecto sigue reemplazando la tabla completa.
+
+**Aviso de `APPROVE`.** Cuando la Reina deja un job que ya tiene PR en manos de una persona, su
+comentario termina con «Para fusionar sin cambios, responde solo `APPROVE`.». El hormiguero muestra
+ese mismo aviso en el cuadro «Responder» solo en los jobs donde `APPROVE` fusiona (con PR y
+escalados desde review, approve, merging o awaiting-merge); en los demás no aparece.
+
+**Tablero con carga.** `/api/jobs` espera como máximo 4 s a que la espina lea los jobs. Si tarda
+más, responde con el último resultado bueno marcado como viejo (`stale`, `age_s`) y el tablero avisa
+«Datos de hace N s: la lectura tarda.»; si todavía no hay ninguno, responde «sin datos todavía» y se
+recupera solo en la vuelta siguiente.
+
 **Jobs que comparten archivos (C3).** Un job que va a empezar a construir compara el `FILES:` de su
 `spec.md` con el de los jobs que ya tienen trabajo abierto (`build`, `gate`, `review`, `approve`,
 `merging`, `awaiting-merge` y `needs-human` si escaló desde `build` o después: su PR sigue abierto).
