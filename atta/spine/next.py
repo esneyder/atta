@@ -195,7 +195,7 @@ import tempfile
 from pathlib import Path
 
 from . import branches, config, decide as rule, fallback, feedback, fresh, gate, intake, journal, machine, memory, overlap, scope
-from . import timeouts
+from . import timeouts, voice
 from . import models as mdl
 from .events import append_event, read_events
 from .lock import LockTimeout, job_lock
@@ -226,6 +226,11 @@ _REFUTE_LINE = re.compile(r"^- (UPHELD|REFUTED) `?([^\s`]+)`? `?([^\s`]+)`?(?:\s
 _SUMMARY = re.compile(r"^## Summary[ \t]*$", re.M)
 SERIOUS = ("blocker", "major")
 REFUTE_FILE, REFUTE_RETRY_FILE = "refute.md", "refute-retry.md"
+REVIEW_LOOP_FILE = "bucle-revision.md"  # round-N/: the escalation note; it also marks the loop as seen
+REVIEW_LOOP_WINDOW = 40  # lines: findings this close in one file count as the same area
+_FINDING_FULL = re.compile(r"^- \[(blocker|major)\] `?([^\s`]+)`?[ \t]*(.*)$", re.M)
+_WHERE = re.compile(r"^(.*?)(?::(\d+)(?:[-–](\d+))?)?[,;.:]*$")
+_SYMBOL = re.compile(r"`([^`\s]+)`|\b([A-Za-z_][\w.]*)\(\)")
 _PREVENTION = re.compile(r"^PREVENTION:", re.M)
 BUILD_FILE = "build.md"
 BUILD_MISSING_FILE = "build-missing.md"
@@ -570,6 +575,88 @@ def _serious_findings(path: Path) -> list[tuple[str, str]]:
         return []
     return [(m.group(1), m.group(2)) for m in _FINDING_AT.finditer(text)
             if m.group(1) in SERIOUS]
+
+
+def _upheld_findings(rd: Path) -> list[dict]:
+    """The blocker/major findings of a round's reviews that the Refutador upheld (any refute file).
+
+    Each is {file, start, end, symbols, line}: `start`/`end` are None without a line number and
+    `symbols` the backticked names (or `name()` calls) its text mentions."""
+    upheld = set()
+    for name in (REFUTE_FILE, REFUTE_RETRY_FILE):
+        for m in _REFUTE_LINE.finditer(_read_text(rd / name)):
+            if m.group(1) == "UPHELD":
+                upheld.add((_refute_reviewer(m.group(2)), m.group(3)))
+    found = []
+    for review in sorted(rd.glob("review-*.md")):
+        if _review_ok(review) != "CHANGES":
+            continue
+        reviewer = _refute_reviewer(review.name)
+        for m in _FINDING_FULL.finditer(_read_text(review)):
+            if (reviewer, m.group(2)) not in upheld:
+                continue
+            where = _WHERE.match(m.group(2))
+            start = int(where.group(2)) if where.group(2) else None
+            end = int(where.group(3)) if where.group(3) else start
+            symbols = {a or b for a, b in _SYMBOL.findall(m.group(3))}
+            found.append({"file": where.group(1), "start": start, "end": end,
+                          "symbols": symbols, "line": m.group(0)[2:].strip()})
+    return found
+
+
+def _same_area(a: dict, b: dict) -> bool:
+    """Same file and either a shared symbol or ranges at most REVIEW_LOOP_WINDOW lines apart
+    (no line number = the whole file)."""
+    if a["file"] != b["file"]:
+        return False
+    if a["symbols"] & b["symbols"] or a["start"] is None or b["start"] is None:
+        return True
+    return max(a["start"], b["start"]) - min(a["end"], b["end"]) <= REVIEW_LOOP_WINDOW
+
+
+def _review_loop(c: _Ctx) -> list[tuple[int, dict]] | None:
+    """The (round, finding) chain when the last `review_loop_rounds` review rounds each had an
+    upheld blocker/major on the same area, else None. Rounds without reviews (a person's answer,
+    a Filtro round) are skipped, so they do not break the loop; a loop already escalated
+    (round-N/bucle-revision.md) is not counted again, only the rounds after it."""
+    k = c.cfg.get("review_loop_rounds", config.DEFAULTS["review_loop_rounds"])
+    rounds = []
+    for rd in c.dir.glob("round-*"):
+        n = rd.name[len("round-"):]
+        if n.isdigit() and int(n) <= c.round and rd.is_dir() and any(rd.glob("review-*.md")):
+            rounds.append((int(n), rd))
+    rounds.sort(key=lambda item: item[0])
+    seen = max((n for n, rd in rounds if (rd / REVIEW_LOOP_FILE).is_file()), default=0)
+    rounds = [item for item in rounds if item[0] > seen][-k:]
+    if len(rounds) < k or rounds[-1][0] != c.round:
+        return None
+    chains: list[list[tuple[int, dict]]] = []
+    for i, (n, rd) in enumerate(reversed(rounds)):
+        found = _upheld_findings(rd)
+        if i == 0:
+            chains = [[(n, f)] for f in found]
+            continue
+        linked = []
+        for f in found:
+            nxt_chain = next((ch for ch in chains if _same_area(f, ch[0][1])), None)
+            if nxt_chain is not None:
+                linked.append([(n, f)] + nxt_chain)
+        chains = linked
+        if not chains:
+            return None
+    if not chains:
+        return None
+    return chains[0]
+
+
+def _review_loop_action(c: _Ctx, chain: list[tuple[int, dict]]) -> dict:
+    """Needs-human with the comment that names the point; spends no build round."""
+    note = c.round_dir / REVIEW_LOOP_FILE
+    text = voice.review_loop(chain)
+    return dict(_run("label", c.jid, "add", c.cfg["labels"]["needs_human"], then=[
+        ["atta", "comment", c.jid, "--role", "jardineras", "--file", str(note)],
+        ["atta", "advance", c.jid, "needs-human"]]),
+        write_note={"path": str(note), "text": text})
 
 
 def _refute_reviewer(token: str) -> str:
@@ -1253,8 +1340,12 @@ def _refute(c: _Ctx, judged: list) -> dict:
         outcome = _refute_outcome(retry, findings)
         if outcome is None:
             return _run("advance", c.jid, "needs-human")
-    action = (_run("advance", c.jid, "approve") if outcome == "REFUTED"
-              else _rework(c.job, c.cfg))
+    chain = _review_loop(c) if outcome != "REFUTED" else None
+    if chain:
+        action = _review_loop_action(c, chain)
+    else:
+        action = (_run("advance", c.jid, "approve") if outcome == "REFUTED"
+                  else _rework(c.job, c.cfg))
     # Internal (stripped by _public): `atta next` records it as the `refute` event.
     action["refute"] = {"refute": outcome, "round": c.round}
     return action

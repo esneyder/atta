@@ -15,7 +15,7 @@ from atta.spine import cli, config, guard, settings_registry
 from atta.spine.settings_registry import Setting
 
 KEYS = ("integration_branch", "forbidden_branches", "branch_prefix", "max_rounds",
-        "max_total_rounds", "concurrency", "merge_method", "labels.queue", "labels.needs_info",
+        "max_total_rounds", "review_loop_rounds", "concurrency", "merge_method", "labels.queue", "labels.needs_info",
         "labels.needs_human", "labels.needs_review", "labels.ratchet", "labels.bug", "labels.author_prefix",
         "protected_paths",
         "delivery.auto_merge_up_to", "scope.enforce", "scope.max_files",
