@@ -167,7 +167,7 @@ Shell commands: denied
     command is followed.
 
 Atta configuration commands (L29; F2.y S4, advisories S5)
-  `atta settings set|reset`, `atta models set|unset|reset|fallback`, `atta profiles use|clear`
+  `atta settings set|reset`, `atta models set|unset|reset|fallback`, `atta profiles use|clear`, `atta account link|unlink`
   and `atta init` (any flags) change atta/config.json and .claude/ through the CLI, where the
   write rules cannot see them. Detected as `atta`, `atta.exe`, `atta.cmd`, `atta.bat`,
   `./atta.sh` (also `sh atta.sh`), `python|python3|python3.N|py [-3.N] -m atta.spine.cli` and
@@ -404,14 +404,17 @@ _GIT_CONFIG_KEYS = ("alias.", "remote.", "url.", "include.", "includeif.", "core
                     "core.sshcommand", "core.fsmonitor", "core.gitproxy", "core.askpass",
                     "http.", "credential.")
 # Atta CLI (L29): names it runs under, global options that take a value, and the subcommand
-# actions that change atta/config.json or .claude/ (None = the subcommand itself, any form).
+# actions that change atta/config.json, .claude/ or the factory's account (None = the subcommand
+# itself, any form).
 ATTA_NAMES = {"atta", "atta.sh"}
 ATTA_SCRIPT = "atta.py"
 ATTA_MODULES = {"atta.spine.cli"}
 _ATTA_GLOBAL_VALUED = ("--project", "--jobs-dir")
 _ATTA_MUTATING = {"init": None, "settings": {"set", "reset"},
                   "models": {"set", "unset", "reset", "fallback"},
-                  "profiles": {"use", "clear"}}
+                  "profiles": {"use", "clear"},
+                  # the factory's own account ($ATTA_HOME/accounts.json): only a person relinks it
+                  "account": {"link", "unlink"}}
 _ATTA_SUB_VALUED = {"models": ("--runtime",)}
 # `agent_type` prefix of the colony agents (atta/templates/claude/agents/atta-*.md).
 ATTA_AGENT_PREFIX = "atta-"
