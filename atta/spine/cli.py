@@ -139,7 +139,25 @@ def cmd_gate(args, cfg, jobs: store.JobStore) -> int:
     if error is not None:
         raise Refusal(error)
     print(result.summary)
+    if result.passed and result.kind != "merged" and args.kind == "checks":
+        warning = _push_pr_branch(cfg, jobs, job, Path(args.worktree), result)
+        if warning:
+            print(warning)
     return OK if result.passed else NEGATIVE
+
+
+def _push_pr_branch(cfg, jobs, job, worktree, result) -> str | None:
+    """S2: after a passing Filtro, an open PR gets the job's branch (flow.push_after_gate); the
+    warning of a failed push goes to the report and stdout, never to the exit code."""
+    from . import flow
+    warning = flow.push_after_gate(cfg, jobs, job, worktree, result.commit)
+    if warning:
+        try:
+            with open(result.report, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(f"\n{warning}\n")
+        except OSError:
+            pass
+    return warning
 
 
 def cmd_check_pr_base(args, cfg, jobs) -> int:
