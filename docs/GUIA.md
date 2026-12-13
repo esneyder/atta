@@ -2055,6 +2055,64 @@ Sale `0` solo si `<base>` es exactamente la rama de integración (`develop`). Cu
 Sale `0` solo para `atta/<job-id>` (o `refs/heads/atta/<job-id>`). Rechaza `develop`, `main`,
 `master`, refspecs (`HEAD:main`, `+rama`), recorridos (`atta/../main`) y cualquier otra rama.
 
+#### `account`
+
+```text
+atta account [status [<proveedor>]] [--json]
+atta account link <proveedor> [--method login|token|api-key] [--config-dir <carpeta>]
+                  [--console] [--email <correo>] [--relogin] [--secret-stdin] [--allow-same]
+atta account unlink <proveedor> [--logout]
+```
+
+Qué cuenta usan los agentes de la fábrica. **Sin enlace no cambia nada**: el conductor hereda la
+sesión activa de Claude Code, como siempre. Con un enlace, la fábrica usa su propia cuenta y tu
+sesión personal queda libre (S1 de `odd/tasks/cuenta-fabrica.md`). Hoy el único proveedor es
+`claude`. Otro cuyo CLI sepa iniciar y cerrar sesión e informarla en JSON se agrega como una
+entrada más en `PROVIDERS` (`atta/spine/accounts.py`); uno sin eso necesita su propio flujo.
+
+- **`status`** (o sin acción): dice si hay enlace, con qué método y cuenta, y si tiene sesión
+  (`claude auth status --json`). Sale `1` si hay enlace pero la carpeta no tiene sesión (los jobs
+  fallarían). `--json` imprime lo mismo sin secretos.
+- **`link claude`** (método `login`, el recomendado): crea la carpeta
+  `$ATTA_HOME/accounts/claude` (o `--config-dir`), abre `claude auth login` con
+  `CLAUDE_CONFIG_DIR` apuntando a ella y comprueba la sesión. `--console` entra por Anthropic
+  Console (facturación por API) y `--email` sugiere el correo. Si la carpeta ya tiene sesión, la
+  reutiliza; `--relogin` la cierra y vuelve a entrar.
+- **`link claude --method token`**: el token de larga duración de `claude setup-token` (córrelo
+  con la cuenta de la fábrica). **`--method api-key`**: una API key de Anthropic Console. Los dos
+  piden el secreto sin mostrarlo, o lo leen de la entrada estándar con `--secret-stdin`.
+- Rechaza la **misma cuenta que tu sesión activa** (sale `2`: «… es la misma cuenta que tu sesión
+  activa. Vuelve a correr con --relogin y entra con la otra cuenta, o usa --allow-same …»). Si algo
+  falla, sale `2` con «… No enlacé nada.» y no escribe el enlace.
+- **`unlink claude`**: quita el enlace y la fábrica vuelve a tu sesión activa. La carpeta queda;
+  `--logout` cierra también su sesión.
+- `link` y `unlink` cambian la cuenta de toda la fábrica: el guard los niega a los agentes y en
+  tu sesión de Claude Code pide tu aprobación, como `atta settings set`. `status` queda libre.
+- Claude Code acepta un token o una API key sin probarlos contra el servidor: uno inválido se
+  enlaza igual y lo verás en el primer job (`link` lo avisa).
+
+El enlace es **de la máquina, no del repositorio**: vive en `$ATTA_HOME/accounts.json`, al lado de
+`watch.json` (sección 7.6), y se escribe legible solo por su dueño (`0600` en Linux y macOS; en
+Windows hereda los permisos de `%APPDATA%\atta`). Nunca va en `atta/config.json`, que leen los
+agentes y viaja por git. Rige para todos los proyectos de la máquina y desde el siguiente agente
+que arranque: no hace falta reiniciar el servicio.
+
+Con enlace, antes de lanzar cada agente la fábrica quita del entorno heredado
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` y `CLAUDE_CONFIG_DIR`, y pone
+los del enlace, así que una variable de tu shell no puede ganarle sin que lo notes. Todos los
+métodos usan su propia carpeta de configuración, así que tu login personal nunca entra como
+respaldo. Un `accounts.json` ilegible hace fallar el job («Cuenta de la fábrica: …») en vez de caer
+en tu sesión. Con enlace, `atta doctor` muestra la cuenta en uso y marca ✗ un enlace sin sesión o un
+archivo roto; sin enlace no agrega ninguna línea.
+
+Ten en cuenta:
+
+- Con su propia carpeta, Claude Code no carga lo de tu `~/.claude` (skills, hooks y ajustes
+  personales). Lo de Atta vive en el `.claude/` del proyecto y sí se carga, guard incluido.
+- Con `token` o `api-key`, el secreto llega al agente como variable de entorno, igual que hoy le
+  llega tu sesión: un agente con Bash puede leerlo. El guard sigue limitando qué escribe, no qué
+  lee.
+
 ### 7.5 `atta-board` (el hormiguero)
 
 ```text
@@ -2828,6 +2886,9 @@ corre los tests que el job agrega o cambia sobre la base y exige que **al menos 
 | `scope.max_files` | `12` | Archivos cambiados a partir de los cuales el Filtro avisa que el diff es grande (nunca falla) |
 | `scope.overlap` | `"wait"` | Qué hace un job en `build` que aún no empezó si su `FILES:` comparte archivos con un job con trabajo abierto (C3, sección 5.2): `wait` espera a que se mergee, con «espera a #61: comparte calc.py.» (no cuenta como corriendo para `atta queue` ni `atta start`; el conductor solo toma el cupo un instante por pasada para preguntarle a `atta next`); `warn` no espera y avisa una vez por stderr (`overlap_warned` en `job.json`); `off` no lo comprueba |
 
+La cuenta que usa la fábrica no es configuración del proyecto: se enlaza con `atta account`
+(sección 7.4) y vive fuera del repositorio.
+
 Las claves editables se cambian con `atta settings` y los modelos con `atta models` (sección 7.3);
 `routing`, `risk_rules` y `prices_usd_per_mtok` se editan a mano. La configuración se valida al
 cargar y los errores salen en español, por ejemplo:
@@ -3255,7 +3316,7 @@ espacios finales, rutas relativas a una unidad (`C:src/a.py`) y rutas de disposi
   o desde ellos; `git remote set-url|add|rename|remove`), con las opciones largas abreviadas como
   las acepta git (`--refm=`, `--forc`);
 - los comandos de Atta que cambian la configuración: `atta settings set|reset`,
-  `atta models set|unset|reset|fallback`, `atta profiles use|clear` y `atta init` (con cualquier
+  `atta models set|unset|reset|fallback`, `atta profiles use|clear`, `atta account link|unlink` y `atta init` (con cualquier
   opción). Las formas de solo
   lectura (`atta settings`, `atta settings get`, `atta models`) y `atta doctor` sí se permiten. El
   motivo trae siempre el comando exacto para que lo corras tú en tu terminal. **Excepción: `ask`.**

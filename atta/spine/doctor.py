@@ -39,7 +39,9 @@ Checks, in order (each one catches a stumble of the real runs, odd/tasks/f2-colo
   repository (`gh repo view --json name`), and every Atta label of the config exists
   (`gh label list`; L31: a missing `atta:needs-review`). `--no-github` skips them (⚠);
 - Claude Code: one agent per role of `models.ROLES` (12), the skill, `.claude/commands/atta.md` (L16: «Unknown command:
-  /atta»), the `atta guard` PreToolUse hook, `claude --version` (⚠ when missing), and the
+  /atta»), the `atta guard` PreToolUse hook, `claude --version` (⚠ when missing), the factory's
+  account (`atta account`: silent without a link, ✓ with a live one, ✗ without a session or with a
+  broken accounts.json), and the
   project files up to date with this Atta (the comparison of `atta init --check`, ⚠).
 
 Doctor is the agent-safe entry point (L29): it never writes; every fix it suggests that changes
@@ -57,7 +59,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import baseline, config, factory, gate, github, initcmd, memory, models, project, stall
+from . import accounts, baseline, config, factory, gate, github, initcmd, memory, models, project, stall
 from .store import JobStore, StoreError
 from .timeutil import utcnow
 
@@ -608,6 +610,30 @@ def _has_guard_hook(settings) -> bool:
     return False
 
 
+def _factory_account(r: Report) -> None:
+    """Which Claude account the factory's agents use (`atta account`); silent without a link."""
+    try:
+        link = accounts.link_for("claude")
+    except accounts.AccountsError as exc:
+        r.fail(f"cuenta de la fábrica: {exc} Los jobs fallan hasta corregirlo.",
+               f"Corrige o borra {accounts.accounts_file()} (sin él, la fábrica usa tu sesión "
+               "activa) y corre atta account link claude en tu terminal.")
+        return
+    if link is None:  # the factory inherits your session, as always: nothing to report
+        return
+    spec = accounts.PROVIDERS["claude"]
+    live = accounts.probe(spec, accounts.factory_env(os.environ, "claude"))
+    who = live["account"] or link.get("account") or live["auth_method"] or "sin correo"
+    if live["logged_in"]:
+        r.ok(f"cuenta de la fábrica: {who} ({link['method']}, {link['config_dir']})")
+    else:
+        why = f" ({live['error']})" if live.get("error") else ""
+        r.fail(f"cuenta de la fábrica: el enlace ({link['method']}) no tiene sesión{why}; los "
+               "jobs fallarán",
+               "Corre atta account link claude --relogin en tu terminal (o atta account unlink "
+               "claude para volver a tu sesión).")
+
+
 def _claude(r: Report, root: Path, cfg: dict) -> None:
     agents = root / ".claude" / "agents"
     missing = [f"atta-{role}.md" for role in models.ROLES
@@ -645,6 +671,7 @@ def _claude(r: Report, root: Path, cfg: dict) -> None:
         r.ok(f"Claude Code {version}")
     else:
         r.warn("no encontré claude en el PATH", "Instala Claude Code para correr /atta.")
+    _factory_account(r)
     try:
         diff, _ = initcmd.outdated(root, cfg=cfg)
     except (initcmd.InitError, config.ConfigError) as exc:

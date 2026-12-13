@@ -227,7 +227,9 @@ async function run() {
   a = await c.ev(`const bar=document.getElementById('mbar'); const r=bar&&bar.getBoundingClientRect(); const cs=bar&&getComputedStyle(bar); const last=document.querySelector('#v-mesa .row:last-child'); return {ovf:document.scrollingElement.scrollWidth-innerWidth, pos:cs&&cs.position, bottom:r&&Math.round(innerHeight-r.bottom), h:r&&r.height, pre:(document.querySelector('#authors-toggle .pre')||{}).offsetWidth, pb:parseFloat(getComputedStyle(document.body).paddingBottom), btn:Math.min(...[...bar.querySelectorAll('button')].filter(b=>b.offsetWidth).map(b=>b.getBoundingClientRect().height)), sw:!!bar.querySelector('#view-camino')}`);
   check('390px list: no horizontal overflow, bottom bar with menus and Mesa/Camino, 44px targets', a && a.ovf <= 0 && a.pos === 'fixed' && a.bottom === 0 && a.pre === 0 && a.pb >= 56 && a.btn >= 44 && a.sw, a);
   await c.click('#authors-toggle');
-  a = await c.ev(`const p=document.getElementById('authors').getBoundingClientRect(); const b=document.getElementById('mbar').getBoundingClientRect(); return {w:Math.round(p.width), iw:innerWidth, above:p.bottom<=b.top+1}`);
+  a = await c.ev(`const p=document.getElementById('authors').getBoundingClientRect(); const b=document.getElementById('mbar').getBoundingClientRect(); return {w:Math.round(p.width), iw:document.documentElement.clientWidth, above:p.bottom<=b.top+1}`);
+  // Full width of the visible viewport: a fixed menu stops at a classic scrollbar (15px on
+  // Linux/Windows CI), so compare to clientWidth, not innerWidth, which includes it.
   check('390px: menu opens upward, full width', a.w >= a.iw - 2 && a.above, a);
   await c.press('Escape');
   await c.click(sel(ID.merge));
