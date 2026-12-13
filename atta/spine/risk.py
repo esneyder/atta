@@ -116,8 +116,11 @@ DEFAULT_RULES = {
             # Real parallelism or synchronisation only. A plain `await` / `async def` is not: it
             # adds no concurrent work. `asyncio` counts only for its concurrent APIs (also when
             # imported by name). A bare `gather(` / `create_task(` is too common a name to count;
-            # `.transaction(` counts only on database-like receivers. Comments and strings are
-            # not told apart (documented limit).
+            # `.transaction(` counts on any named receiver except `this`/`self` and one-letter
+            # names (TypeORM `dataSource.transaction(`, `manager.transaction(`, knex, Prisma…; a
+            # non-DB `ledger.transaction(` errs toward review). A parenthesised multi-line
+            # `from asyncio import (` counts on its own. Comments and strings are not told
+            # apart (documented limit).
             "added": [r"\b(?:threading|multiprocessing|concurrent\.futures|Thread\("
                       r"|Lock\(|RLock\(|Semaphore\(|Condition\(|Queue\(|Mutex|RwLock"
                       r"|sync\.WaitGroup|go\s+func|setInterval\(|queueMicrotask\("
@@ -125,12 +128,13 @@ DEFAULT_RULES = {
                       r"|TaskGroup|to_thread|run_in_executor|Lock|Semaphore|Event|Queue)\b"
                       r"|from\s+asyncio\s+import\s[^\n]*\b(?:gather|create_task|ensure_future"
                       r"|wait|as_completed|TaskGroup|to_thread|Lock|Semaphore|Event|Queue)\b"
+                      r"|from\s+asyncio\s+import\s*\(\s*$"
                       r"|await\s+gather\(|\b(?:loop|tg|task_group|taskgroup)\.create_task\("
                       r"|Promise\.(?:all|allSettled|race|any)\b|new\s+Worker\(|worker_threads"
                       r"|FOR\s+UPDATE|(?:BEGIN|START)\s+TRANSACTION|begin_transaction"
                       r"|select_for_update|with_for_update|crontab|apscheduler|celery)"
-                      r"|\$transaction\(|\b(?:db|database|conn|connection|session|sequelize|knex"
-                      r"|pool|client|trx|tx)\.transaction\("],
+                      r"|\$transaction\(|(?<![\w$])(?!(?:this|self|[A-Za-z])\.transaction\()"
+                      r"[A-Za-z_$][\w$]*\.transaction\("],
         },
         "delivery": {
             "risk": "medium",

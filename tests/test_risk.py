@@ -170,6 +170,21 @@ class CategoryTest(RepoBase):
                 self.change(self.with_test({"src/a.py": f"a = 1\n{line}\n"}))
                 self.assertNotIn("concurrency", self.classify()["categories"])
 
+    def test_orm_transactions_are_concurrency(self):  # S4, verifier B4
+        for line in ("  await this.dataSource.transaction(async (m) => {});",
+                     "  await manager.transaction(fn)", "  await dataSource.transaction(fn)"):
+            with self.subTest(line=line):
+                self.base_with({"src/a.ts": "const a = 1;\n"})
+                self.change(self.with_test({"src/a.ts": f"const a = 1;\n{line}\n"}))
+                self.assertIn("concurrency", self.classify()["categories"])
+
+    def test_multiline_asyncio_import_is_concurrency(self):  # S4, verifier B2 residual
+        body = ("from asyncio import (\n    create_task,\n    wait,\n)\n\n"
+                "async def f():\n    t = create_task(a())\n    await wait([t])\n")
+        self.base_with({"src/a.py": "a = 1\n"})
+        self.change(self.with_test({"src/a.py": body}))
+        self.assertIn("concurrency", self.classify()["categories"])
+
     def test_database_transactions_are_concurrency(self):  # PRESERVE for the narrowed rule
         for line in ("  await db.transaction(async (tx) => {})", "  conn.transaction(fn)",
                      "  sequelize.transaction()", "  await prisma.$transaction([a])"):
