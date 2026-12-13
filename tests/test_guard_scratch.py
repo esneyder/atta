@@ -2,6 +2,7 @@
 denials that send an agent elsewhere name it with a literal example."""
 
 import unittest
+from pathlib import Path
 
 import support  # noqa: F401
 from test_guard import JID, GuardBase
@@ -22,7 +23,7 @@ class ScratchFolderTests(GuardBase):
 
     def test_cortadora_writes_and_runs_in_scratch(self):
         for cmd in ("cat > .atta-tmp/x.py", "python3 .atta-tmp/x.py",
-                    f"cp x.py {self.wt}/.atta-tmp/y.py"):
+                    f"cp x.py {Path(self.wt).as_posix()}/.atta-tmp/y.py"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(self.agent_decide(cmd))
         hook = self.hook("Write", file_path=str(self.wt / ".atta-tmp" / "x.py"))
@@ -38,7 +39,7 @@ class ScratchFolderTests(GuardBase):
             "python3 - <<'EOF'\nprint(1)\nEOF",
             'cat > "$TMPDIR/x.py"',
             "cat > /etc/x.py",
-            f"cat > {self.root}/x.py",
+            f"cat > {Path(self.root).as_posix()}/x.py",
             "cat > {a,b}.py",
         )
         for cmd in cases:
