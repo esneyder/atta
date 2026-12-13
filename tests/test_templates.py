@@ -232,9 +232,9 @@ class StructuredContractTests(TempDirMixin, unittest.TestCase):
 
     def test_cortadora_never_feeds_python_a_heredoc(self):
         # S1: the guard denies code piped to python/python3 by heredoc (9 of 18 denials); the
-        # script goes to a file in the system temp folder (allowed) and that file is run.
+        # script goes to a file in the worktree scratch folder (S2) and that file is run.
         self._pinned("atta-cortadora", "never pass code to `python` or `python3` through a heredoc")
-        self._pinned("atta-cortadora", "system temp folder")
+        self._pinned("atta-cortadora", "`<worktree>/.atta-tmp/x.py` and run `python3 .atta-tmp/x.py`")
 
     def test_cortadora_never_writes_files_from_the_shell(self):
         # Sandbox #95: «No se puede verificar el destino «$TMPDIR/p95.py» de la escritura; usa una
@@ -242,17 +242,12 @@ class StructuredContractTests(TempDirMixin, unittest.TestCase):
         # in shell write targets on purpose (T7 dropped: expanding them opens a bypass).
         self._pinned("atta-cortadora", "never create or write a file from the shell (`>`, `>>`, `tee`)")
 
-    def test_cortadora_resolves_the_temp_folder_to_a_literal_path(self):
-        # Sandbox #93: Write to «$TMPDIR/edit93.py» was denied («No se puede verificar el destino
-        # … usa una ruta literal»): the Write tool does not expand variables.
-        self._pinned("atta-cortadora", "the Write tool does not expand variables")
-        self._pinned("atta-cortadora", "use the absolute path it prints")
-
-    def test_cortadora_temp_folder_is_tmpdir_not_slash_tmp(self):
-        # Sandbox #90: the Cortadora wrote /tmp/atta90_mutate.py and the guard denied it. On
-        # macOS the system temp folder is $TMPDIR (/var/folders/...), not /tmp.
-        self._pinned("atta-cortadora", "`$TMPDIR` (`%TEMP%` on Windows), never `/tmp`")
+    def test_cortadora_scratch_is_in_the_worktree_not_the_system_temp(self):
+        # S2: the Write tool failed in the system temp («you haven't granted it yet»); Atta's
+        # scratch folder is inside the worktree, so no extra permission is needed.
+        self._pinned("atta-cortadora", "Never use `/tmp` or the system temp folder")
         text = (TEMPLATES / "agents" / "atta-cortadora.md").read_text(encoding="utf-8")
+        self.assertNotIn("$TMPDIR` (`%TEMP%", text)
         self.assertNotIn("python3 /tmp/", text)
 
     def test_review_checklist_stays_within_the_item_cap(self):

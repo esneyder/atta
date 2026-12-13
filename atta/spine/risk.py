@@ -9,7 +9,8 @@ down. Categories (labels in Spanish in every message):
     security     seguridad: auth, permissions, crypto, secrets, *.pem, guard-like code
     contracts    contratos consumidos: public functions/exports or CLI flags removed or renamed,
                  public API route files
-    concurrency  threads, locks, async primitives, queues, cron/schedulers
+    concurrency  real parallelism or synchronisation (threads, workers, locks, Promise.all,
+                 asyncio.gather, DB transactions), queues, cron/schedulers; not a plain await
     delivery     entrega/CI: workflows, Dockerfile, deploy/infra, dependency manifests, lockfiles
     untested     source files changed with no test file changed in the diff; a file whose
                  change only touches blank lines or comments (known languages, see
@@ -112,10 +113,28 @@ DEFAULT_RULES = {
         "concurrency": {
             "risk": "high",
             "paths": ["**/*cron*", "**/*schedul*", "**/celery*"],
-            "added": [r"\b(?:threading|multiprocessing|asyncio|concurrent\.futures|Thread\("
-                      r"|Lock\(|RLock\(|Semaphore\(|Condition\(|Queue\(|async\s+def"
-                      r"|await\s|Mutex|RwLock|sync\.WaitGroup|go\s+func|setInterval\("
-                      r"|crontab|apscheduler|celery)"],
+            # Real parallelism or synchronisation only. A plain `await` / `async def` is not: it
+            # adds no concurrent work. `asyncio` counts only for its concurrent APIs (also when
+            # imported by name). A bare `gather(` / `create_task(` is too common a name to count;
+            # `.transaction(` counts on any named receiver except `this`/`self` and one-letter
+            # names (TypeORM `dataSource.transaction(`, `manager.transaction(`, knex, Prisma…; a
+            # non-DB `ledger.transaction(` errs toward review). A parenthesised multi-line
+            # `from asyncio import (` counts on its own. Comments and strings are not told
+            # apart (documented limit).
+            "added": [r"\b(?:threading|multiprocessing|concurrent\.futures|Thread\("
+                      r"|Lock\(|RLock\(|Semaphore\(|Condition\(|Queue\(|Mutex|RwLock"
+                      r"|sync\.WaitGroup|go\s+func|setInterval\(|queueMicrotask\("
+                      r"|asyncio\.(?:gather|create_task|ensure_future|wait|as_completed"
+                      r"|TaskGroup|to_thread|run_in_executor|Lock|Semaphore|Event|Queue)\b"
+                      r"|from\s+asyncio\s+import\s[^\n]*\b(?:gather|create_task|ensure_future"
+                      r"|wait|as_completed|TaskGroup|to_thread|Lock|Semaphore|Event|Queue)\b"
+                      r"|from\s+asyncio\s+import\s*\(\s*$"
+                      r"|await\s+gather\(|\b(?:loop|tg|task_group|taskgroup)\.create_task\("
+                      r"|Promise\.(?:all|allSettled|race|any)\b|new\s+Worker\(|worker_threads"
+                      r"|FOR\s+UPDATE|(?:BEGIN|START)\s+TRANSACTION|begin_transaction"
+                      r"|select_for_update|with_for_update|crontab|apscheduler|celery)"
+                      r"|\$transaction\(|(?<![\w$])(?!(?:this|self|[A-Za-z])\.transaction\()"
+                      r"[A-Za-z_$][\w$]*\.transaction\("],
         },
         "delivery": {
             "risk": "medium",

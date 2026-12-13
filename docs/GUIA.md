@@ -729,6 +729,36 @@ compartidos (`espera a #n: comparte …`) no recibe cupo por adelantado: se trat
 espera y solo toma cupo si, al preguntar, hay que construir. Así el cupo es para quien puede
 avanzar.
 
+**Carpeta de borrador.** Cada worktree de job trae `.atta-tmp/`, una carpeta de Atta para scripts y
+archivos temporales de los agentes. Git la ignora (`.git/info/exclude`, sin tocar los archivos del
+proyecto) y el Filtro no cuenta como cambio sin confirmar lo que está sin rastrear ahí, ni en el
+alcance ni en el tamaño; si algo de `.atta-tmp/` entra al índice o a un commit (`git add -f`,
+`git mv` hacia otra ruta), sí cuenta. Solo vale la carpeta de la raíz del worktree: `src/.atta-tmp/`
+o `.atta-tmp-notes/` se cuentan como cualquier otra. Si el proyecto ya rastrea un archivo llamado
+`.atta-tmp`, `atta worktree` no crea la carpeta y lo avisa. El guard permite escribir ahí como en cualquier ruta del worktree; no se amplían permisos de Claude
+Code. Si el guard niega un heredoc a un intérprete o un destino no verificable, el aviso indica la
+salida: «escribe el script en `.atta-tmp/x.py` dentro del worktree y córrelo con `python3
+.atta-tmp/x.py`».
+
+**Riesgo de concurrencia.** La categoría `concurrency` de la tabla de fábrica sube el riesgo solo si
+el diff agrega paralelismo o sincronización real: `Promise.all/allSettled/race/any`, `new
+Worker`/`worker_threads`, hilos, `asyncio.gather/create_task` (también importados con `from asyncio
+import gather`, o como `await gather(`), locks, semáforos, `setInterval`, transacciones (`db.`,
+`conn.`, `session.`, `prisma.$transaction`… `.transaction(`) o `FOR UPDATE`. Un `await`, un `async
+def`, `asyncio.wait_for` o un `gather(` suelto no la activan. Los comentarios y las cadenas no se
+distinguen del código. Un `risk_rules` del proyecto sigue reemplazando la tabla completa.
+
+**Aviso de `APPROVE`.** Cuando la Reina deja un job que ya tiene PR en manos de una persona, su
+comentario termina con «Para fusionar sin cambios, responde solo `APPROVE`.». El hormiguero muestra
+ese mismo aviso en el cuadro «Responder» solo en los jobs donde `APPROVE` fusiona (con PR y
+escalados desde review, approve, merging o awaiting-merge); en los demás no aparece.
+
+**Tablero con carga.** `/api/jobs` espera como máximo 4 s a que la espina lea los jobs. Si tarda
+más, responde con el último resultado bueno marcado como viejo (`stale`, `age_s`) y el tablero avisa
+«Datos de hace N s: la lectura tarda.»; si todavía no hay ninguno, responde «sin datos todavía» (con la misma forma de respuesta del modo: en un proyecto, rama de integración,
+rondas y conductor con valores neutros) y se recupera solo en la vuelta siguiente. Si la lectura
+falla y hay un resultado bueno, lo muestra con un aviso que dice el error.
+
 **Jobs que comparten archivos (C3).** Un job que va a empezar a construir compara el `FILES:` de su
 `spec.md` con el de los jobs que ya tienen trabajo abierto (`build`, `gate`, `review`, `approve`,
 `merging`, `awaiting-merge` y `needs-human` si escaló desde `build` o después: su PR sigue abierto).
