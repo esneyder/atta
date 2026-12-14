@@ -9,6 +9,7 @@ F1 commands are local and deterministic (no GitHub, no network). Exit codes:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -449,7 +450,39 @@ def _own_error_applies(args, jobs) -> bool:
         return True
 
 
+# Commands that never apply the project's GitHub account: `account` manages the link itself, and
+# `guard` runs on every tool call of every agent and never talks to GitHub. `doctor` does try, but a
+# broken link is a ✗ row of its report, not a refusal.
+_NO_GITHUB_ENV = frozenset({"account", "guard"})
+_TOLERATES_BROKEN_LINK = frozenset({"doctor"})
+
+
+def _apply_github_account(args) -> None:
+    """Give every gh and git this process runs the GitHub account linked to the project (none: the
+    environment is left as is). A linked account without a gh session refuses the command."""
+    if args.command in _NO_GITHUB_ENV:
+        return
+    try:
+        env = accounts.github_env(os.environ, args.root)
+    except accounts.AccountsError as exc:
+        if args.command in _TOLERATES_BROKEN_LINK:
+            return
+        raise Refusal(str(exc)) from exc
+    if env != os.environ:
+        accounts.apply_environ(env)
+
+
 def main(argv: list[str] | None = None) -> int:
+    """Run one command. os.environ gets the project's GitHub account for the command's duration
+    and is restored after it (the process normally ends there; in-process callers are unharmed)."""
+    saved = dict(os.environ)
+    try:
+        return _main(argv)
+    finally:
+        accounts.apply_environ(saved)
+
+
+def _main(argv: list[str] | None = None) -> int:
     project.utf8_streams()
     parser = build_parser()
     try:
@@ -458,6 +491,7 @@ def main(argv: list[str] | None = None) -> int:
         return exc.code if isinstance(exc.code, int) else REFUSED
     try:
         args.root = project.find_root(args.project)
+        _apply_github_account(args)
         try:
             cfg = project.load_config(args.root)
         except config.ConfigError:

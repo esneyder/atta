@@ -1323,9 +1323,12 @@ un archivo `.py` se corre con el mismo Python): así los tests usan un `gh` fals
 
 ### 7.1 Ciclo de vida
 
-#### `init [--force | --check] [--no-github] [--no-watch] [--ci] [--allow-no-git] [--runtime claude-code]`
+#### `init [--force | --check] [--no-github] [--no-watch] [--ci] [--allow-no-git] [--github-account <usuario>] [--runtime claude-code]`
 
-Prepara el proyecto. Ver sección 4. Con `--check` no escribe nada: dice si los archivos de Claude
+Prepara el proyecto. Ver sección 4. Con `--github-account <usuario>` enlaza antes el proyecto a esa
+cuenta de GitHub (`atta account link github`, sección 7.4) para que las labels se creen con ella; si
+el enlace falla, sale `2` sin preparar nada (no se combina con `--no-github` ni con `--check`). Sin
+la opción, `init` imprime qué cuenta de GitHub va a usar y cómo cambiarla. Con `--check` no escribe nada: dice si los archivos de Claude
 Code del proyecto están al día con esta versión de Atta (`0` al día, `1` hay diferencias, `2`
 rechazado).
 
@@ -1335,7 +1338,9 @@ Revisa, sin escribir nada, si la máquina y el proyecto están listos para corre
 por revisión con `✓` (bien), `⚠` (aviso) o `✗` (falla), y debajo de cada aviso o falla cómo
 arreglarlo. Si la terminal no puede mostrar esos símbolos (o con `ATTA_ASCII=1`) usa `[ok]`, `[!]` y
 `[x]`. Sale `0` si no hay ninguna `✗` (los avisos no fallan) y `1` si hay alguna. `--no-github`
-saltea las revisiones de `gh` (cuenta, repo y labels). La lista completa está en la sección 16.
+saltea las revisiones de `gh` (cuenta, repo y labels). La lista completa está en la sección 16. Si el
+proyecto tiene una cuenta de GitHub enlazada (sección 7.4), muestra «cuenta de GitHub del proyecto»
+y corre todas las revisiones de `gh` y `git` con esa cuenta.
 A diferencia de `atta init`, el guard no lo bloquea: un agente puede correrlo. Avisa (⚠, nunca falla) si existe el `atta/memory/lessons.md` viejo de las lecciones (M2 J2): la pista dice que el próximo `atta merge` o `atta handoff` lo convierte en `atta/memory/lessons/<nombre>.md` dentro del commit de la espina, y que después se renombra a `lessons.md.migrated`; si el `lessons.md` viejo está versionado, dice que lo quites con `git rm` (Atta no renombra un archivo versionado). Avisa también si el `.gitignore` ignora `atta/journal/` o `atta/memory/lessons/`.
 
 #### `create <issue> --title <título> [--body-file <archivo>]`
@@ -2112,6 +2117,8 @@ atta account [status [<proveedor>]] [--json]
 atta account link <proveedor> [--method login|token|api-key] [--config-dir <carpeta>]
                   [--console] [--email <correo>] [--relogin] [--secret-stdin] [--allow-same]
 atta account unlink <proveedor> [--logout]
+atta account link github <usuario> [--project <carpeta>]
+atta account unlink github [--project <carpeta>]
 ```
 
 Qué cuenta usan los agentes de la fábrica. **Sin enlace no cambia nada**: el conductor hereda la
@@ -2154,6 +2161,49 @@ métodos usan su propia carpeta de configuración, así que tu login personal nu
 respaldo. Un `accounts.json` ilegible hace fallar el job («Cuenta de la fábrica: …») en vez de caer
 en tu sesión. Con enlace, `atta doctor` muestra la cuenta en uso y marca ✗ un enlace sin sesión o un
 archivo roto; sin enlace no agrega ninguna línea.
+
+**Cuenta de GitHub por proyecto** (`github` como proveedor). Sin enlace, todo usa la cuenta activa de
+`gh`, como siempre. A diferencia de la de Claude, este enlace es **por proyecto**
+(`odd/tasks/cuenta-github.md`):
+
+- **`link github <usuario>`** (`--project <carpeta>`; por defecto el proyecto actual) guarda en
+  `$ATTA_HOME/accounts.json`, bajo `github` y la ruta absoluta del proyecto, `{"login", "linked_at"}`
+  y nunca el token. Antes comprueba por `gh`: que la cuenta tenga sesión (`gh auth token --user`),
+  que `gh api user` con ese token devuelva el mismo usuario (sin distinguir mayúsculas) y que vea el
+  repo (`gh repo view`; si no lo ve, avisa pero enlaza). Sin sesión o con otro usuario, sale `2` con
+  «… No enlacé nada.». Un enlace de Claude y uno de GitHub conviven en el mismo archivo.
+- **`unlink github`** quita el enlace de ese proyecto. **`status`** (y `--json`) muestra además el
+  enlace del proyecto actual y si `gh` aún tiene su sesión (sale `1` si no); nunca el token.
+- **Cómo se aplica**: `atta` resuelve el token con `gh auth token --user <usuario>` (sin variables de
+  token heredadas), quita `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` y
+  `GITHUB_ENTERPRISE_TOKEN` del entorno, pone `GH_TOKEN` y añade por `GIT_CONFIG_*` el credential
+  helper `gh auth git-credential` (reiniciando antes `credential.helper` y
+  `credential.https://github.com.helper`). Rige para cada `gh` y `git` de ese proceso y de sus hijos
+  (el Filtro, el push, `init`, `doctor` y los agentes); no toca tu configuración de git ni la del
+  repo. El token solo vive en memoria y en el entorno de los procesos: nunca en disco, logs,
+  `events.jsonl`, artefactos ni salidas. Con enlace y sin sesión de esa cuenta, todo comando sale `2`
+  («… no tiene sesión en gh … `gh auth login` …») en vez de usar otra cuenta; `account` y `doctor`
+  siguen funcionando para arreglarlo.
+- **Varios repos de cuentas distintas**: cada conductor (`atta work`) es un proceso por proyecto y
+  aplica la cuenta del suyo al arrancar; el hormiguero (`atta-board`, un solo proceso) la aplica en
+  cada llamada a `gh` según la carpeta del proyecto (un worktree de job cuenta como su proyecto).
+  Nada cambia tu cuenta activa de `gh`.
+- `link github` y `unlink github` los niega el guard a los agentes, igual que los de Claude.
+- **Límites**: con `origin` por SSH, git empuja con la llave SSH y no con el token (`atta doctor`
+  avisa con ⚠; cambia el remoto a HTTPS). La cuenta enlazada es la que opera: una cuenta bot aparte
+  de la persona, o una GitHub App, queda fuera de alcance.
+- **`accounts.json` ilegible o inválido** (falla cerrada, a propósito): todo comando de Atta salvo
+  `account`, `guard` y `doctor` sale `2` con el motivo, porque sin leerlo Atta no sabe si el
+  proyecto tiene una cuenta enlazada y no debe caer en otra por error. `atta doctor` lo muestra
+  como ✗ y `atta account` sigue funcionando; corrige o borra el archivo.
+- **Renovar la sesión**: el token se recuerda en memoria 5 minutos y se descarta de inmediato si
+  `gh` lo rechaza por autenticación, así que un `gh auth login` nuevo lo toman solos el conductor
+  y el hormiguero, sin reiniciar. El hormiguero de un solo proyecto (`atta-board`) también
+  responde con la cuenta de ese proyecto. Un proyecto anidado dentro de otro (otro repo) cuenta
+  como su propio proyecto, con su propio enlace o ninguno; solo la raíz y los worktrees de sus
+  jobs (`<raíz>/.worktrees/<id>`) usan el enlace de la raíz. La ruta del proyecto se compara como
+  carpeta, así que otra capitalización (macOS, Windows) encuentra el mismo enlace.
+- `unlink github` no admite `--logout` (la sesión es de `gh`: `gh auth logout`).
 
 Ten en cuenta:
 
@@ -3693,7 +3743,8 @@ cambia nada; revisa, en orden:
 | `gate.baseline` con archivos sin seguimiento tras los checks | `⚠`: «Los checks dejan archivos sin seguimiento: … Agrégalos al .gitignore.» (corre `atta baseline --refresh` después) |
 | `gate.red_base` (P1): el modo (`warn` si tu `config.json` no define la clave) | `ok`, con la nota «es el valor por defecto, nuevo» y cómo cambiarlo; nunca `⚠` |
 | Checkout principal al día con `origin/develop` | `⚠`: `git pull --ff-only origin develop` (el Filtro lee `checks.json` de ahí) |
-| `gh` instalado, con sesión y con acceso al repo (`gh repo view`) | `✗`: `gh auth login`, o `gh auth switch -u <usuario>` a la cuenta con acceso |
+| `gh` instalado, con sesión y con acceso al repo (`gh repo view`) | `✗`: `gh auth login`, o `gh auth switch -u <usuario>` a la cuenta con acceso, o `atta account link github <usuario>` para fijarla al proyecto |
+| Cuenta de GitHub enlazada al proyecto (solo si hay enlace; sección 7.4): «cuenta de GitHub del proyecto: <usuario> (enlazada)», y las revisiones de `gh` y `git` corren con ella | `✗`: sin sesión en `gh` (`gh auth login` con esa cuenta o `atta account unlink github`), no ve el repo o no puede escribir en él (`atta account link github <otro>`); `⚠`: `origin` por SSH (git empuja con la llave SSH, no con la cuenta) |
 | Labels de Atta en el repo (incluidas `atta:needs-review` y `atta:ratchet`) | `✗`: corre `atta init` en tu terminal (crea las que faltan) |
 | Los 12 agentes, el skill, `.claude/commands/atta.md` y el hook `atta guard` | `✗`: corre `atta init` en tu terminal |
 | `AGENTS.md` en la raíz del proyecto (M2 J5) | `⚠`: «falta AGENTS.md en la raíz del proyecto»; corre `atta init` (lo crea sin tocar lo tuyo). Si existe no imprime nada |

@@ -11,6 +11,8 @@ from its author and from the operator (`gh api user`) are kept, and the operator
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import os
 import re
@@ -64,6 +66,55 @@ def command() -> list[str]:
     return [exe]
 
 
+_SCOPE: contextvars.ContextVar = contextvars.ContextVar("atta_gh_project", default=None)
+_AUTH_ERROR = re.compile(r"HTTP 401|Bad credentials|not logged in|gh auth login|authentication",
+                         re.IGNORECASE)
+
+
+@contextlib.contextmanager
+def project_scope(root):
+    """gh calls made without a `cwd` inside this block use the GitHub account of the project at
+    `root` (the single-project board answers for one project but never goes through cli.main).
+    None changes nothing."""
+    token = _SCOPE.set(None if root is None else str(root))
+    try:
+        yield
+    finally:
+        _SCOPE.reset(token)
+
+
+def _call_env(cwd) -> dict | None:
+    """The environment for a gh call in `cwd` (or in the current project_scope): the GitHub
+    account linked to the project that owns the directory (accounts.github_env_for_dir), None to
+    inherit os.environ as is. GhError when the linked account has no session (never another
+    account in its place).
+
+    Without a directory, a process Atta prepared for one project (cli.main) refreshes its own
+    environment when the token grew old, so git, which reads os.environ, follows."""
+    from . import accounts
+    target = cwd if cwd is not None else _SCOPE.get()
+    try:
+        if target is not None:
+            return accounts.github_env_for_dir(os.environ, target)
+        root = os.environ.get(accounts.MARK_ROOT)
+        if root:
+            env = accounts.github_env(os.environ, root)
+            if env != os.environ:
+                accounts.apply_environ(env)
+        return None
+    except accounts.AccountsError as exc:
+        raise GhError(str(exc)) from exc
+
+
+def _forget_rejected_token(env, detail: str) -> None:
+    """A gh call with an Atta-prepared token failed on authentication: forget that token."""
+    prepared = os.environ if env is None else env
+    if prepared.get("GH_TOKEN") and prepared.get("ATTA_GITHUB_ACCOUNT") \
+            and _AUTH_ERROR.search(detail):
+        from . import accounts
+        accounts.forget_token(prepared.get(accounts.MARK_ROOT), prepared.get(accounts.MARK_ACCOUNT))
+
+
 def run(args: list[str], *, input: str | None = None, cwd=None, timeout: float | None = None) -> str:
     """Run `gh <args>` and return stdout; GhError on any failure. `cwd` is the directory gh runs
     in (gh picks the repository from it); None keeps the caller's directory. `timeout` (seconds)
@@ -73,8 +124,9 @@ def run(args: list[str], *, input: str | None = None, cwd=None, timeout: float |
     label = " ".join(str(a) for a in args[:2])
     if cwd is not None and not os.path.isdir(cwd):
         raise GhError(f"La carpeta del proyecto no existe: {cwd}.")
+    env = _call_env(cwd)
     try:
-        proc = subprocess.run(argv, input=input, capture_output=True, text=True,
+        proc = subprocess.run(argv, input=input, capture_output=True, text=True, env=env,
                               encoding="utf-8", errors="replace",
                               stdin=None if input is not None else subprocess.DEVNULL,
                               timeout=limit, cwd=None if cwd is None else str(cwd))
@@ -87,6 +139,7 @@ def run(args: list[str], *, input: str | None = None, cwd=None, timeout: float |
         raise GhError(f"No se pudo ejecutar gh: {exc}.") from exc
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
+        _forget_rejected_token(env, detail)
         raise GhError(f"gh {label} falló: {detail}")
     return proc.stdout
 
@@ -116,7 +169,14 @@ def operator_cached(*, cwd=None, timeout: float | None = None) -> str | None:
     """The operator's login, asked once per process (`gh api user`). None when the lookup fails:
     the caller (a courtesy mention) then behaves as if the author were not the operator. A
     failure is never cached."""
+    try:
+        env = _call_env(cwd)
+    except GhError:
+        return None
+    account = (os.environ if env is None else env).get("ATTA_GITHUB_ACCOUNT")
     key = (tuple(command()), None if cwd is None else str(cwd))
+    if account:  # a project linked to an account asks (and caches) for that account's login
+        key += (account,)
     if key not in _OPERATOR:
         try:
             _OPERATOR[key] = operator(cwd=cwd, timeout=timeout)

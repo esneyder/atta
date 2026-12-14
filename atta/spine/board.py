@@ -1638,8 +1638,10 @@ class BoardHandler(BaseHTTPRequestHandler):
             self._error(400, text[0])
             return
         root, jobs_dir, _ = self.scope
-        status, payload = reply_to_job(JobStore(jobs_dir), job_dir.name, text,
-                                       cwd=root if self.machine else None)
+        # The project's own GitHub account for every gh call of the answer, in both modes.
+        with github.project_scope(root):
+            status, payload = reply_to_job(JobStore(jobs_dir), job_dir.name, text,
+                                           cwd=root if self.machine else None)
         if status == 200:
             self._json(200, payload)
         else:
