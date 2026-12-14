@@ -28,19 +28,37 @@ import contextlib
 import getpass
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import registry
+from . import github, registry
 from .lock import LockTimeout, job_lock
 
 ACCOUNTS_NAME = "accounts.json"
 VERSION = 1
 PROBE_TIMEOUT_S = 30
+# GitHub's login syntax (also the EMU `user_company` form); never starts with a dash.
+LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}")
+# Variables `gh` reads a token from; the linked account replaces them, never joins them.
+GITHUB_TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+# Non-secret markers: which account and project this environment was prepared for, and how many
+# GIT_CONFIG_* entries the process had before Atta appended its own.
+MARK_ACCOUNT, MARK_ROOT, MARK_GITCFG = "ATTA_GITHUB_ACCOUNT", "ATTA_GITHUB_ROOT", "ATTA_GITHUB_GITCFG"
+MARK_AT = "ATTA_GITHUB_TOKEN_AT"   # when the token in GH_TOKEN was asked (epoch seconds)
+# A token lives this long in memory and in a prepared environment: a long-lived process (board,
+# conductor) then picks up a renewed `gh auth login`.
+TOKEN_TTL_S = 300
+
+
+def _clock() -> float:
+    return time.time()
 OK, NEGATIVE, REFUSED = 0, 1, 2
 
 
@@ -132,6 +150,16 @@ def _check(data, path) -> dict:
                 isinstance(link.get("secret"), str) and link["secret"]):
             raise AccountsError(f"{path}: el enlace de {name} ({link['method']}) no tiene "
                                 "secreto.")
+    gh = data.get("github", {})
+    if not isinstance(gh, dict):
+        raise AccountsError(f"{path}: «github» debe ser un objeto {{\"<proyecto>\": {{...}}}}.")
+    for root, link in gh.items():
+        if not isinstance(root, str) or not os.path.isabs(root):
+            raise AccountsError(f"{path}: el enlace de GitHub «{root}» no usa una ruta absoluta.")
+        login = link.get("login") if isinstance(link, dict) else None
+        if not isinstance(login, str) or not LOGIN_RE.fullmatch(login):
+            raise AccountsError(f"{path}: el enlace de GitHub de {root} no tiene un usuario "
+                                "válido.")
     return data
 
 
@@ -141,7 +169,7 @@ def load() -> dict:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return {"version": VERSION, "links": {}}
+        return {"version": VERSION, "links": {}, "github": {}}
     except UnicodeDecodeError:
         raise AccountsError(f"{path} no está en UTF-8.") from None
     except OSError as exc:
@@ -152,6 +180,7 @@ def load() -> dict:
         raise AccountsError(f"{path} no es JSON válido (línea {exc.lineno}).") from None
     data = _check(data, path)
     data.setdefault("links", {})
+    data.setdefault("github", {})
     return data
 
 
@@ -185,7 +214,7 @@ def _change(mutate) -> object:
     try:
         with job_lock(folder, timeout=10):
             data = load()
-            result = mutate(data["links"])
+            result = mutate(data)
             data["version"] = VERSION
             _save(data)
             return result
@@ -197,11 +226,64 @@ def save_link(provider: str, link: dict) -> None:
     link = {**link, "linked_at": link.get("linked_at") or
             datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     _check({"links": {provider: link}}, accounts_file())
-    _change(lambda links: links.__setitem__(provider, link))
+    _change(lambda data: data["links"].__setitem__(provider, link))
 
 
 def remove_link(provider: str) -> dict | None:
-    return _change(lambda links: links.pop(provider, None))
+    return _change(lambda data: data["links"].pop(provider, None))
+
+
+def canonical_root(root) -> str:
+    return str(Path(root).expanduser().resolve())
+
+
+def _same_folder(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _stored_key(root, links: Mapping) -> str | None:
+    """The key of `links` that names the folder `root`: the exact canonical path, else a stored
+    root that is the same directory (another casing on macOS/Windows, a symlink). A stored root
+    that no longer exists never matches."""
+    key = canonical_root(root)
+    if key in links:
+        return key
+    if not os.path.exists(key):
+        return None
+    return next((stored for stored in links if _same_folder(stored, key)), None)
+
+
+def _find_github(root) -> tuple[str, dict | None]:
+    """(key the project is stored under or its canonical path, its link or None)."""
+    links = load()["github"]
+    stored = _stored_key(root, links)
+    return (stored, links[stored]) if stored else (canonical_root(root), None)
+
+
+def github_link(root) -> dict | None:
+    """The GitHub account linked to the project at `root` ({"login", "linked_at"}) or None."""
+    return _find_github(root)[1]
+
+
+def save_github_link(root, login: str) -> None:
+    link = {"login": login,
+            "linked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    _check({"github": {canonical_root(root): link}}, accounts_file())
+
+    def put(data):
+        key = _stored_key(root, data["github"]) or canonical_root(root)
+        data["github"][key] = link
+    _change(put)
+
+
+def remove_github_link(root) -> dict | None:
+    def drop(data):
+        key = _stored_key(root, data["github"])
+        return data["github"].pop(key, None) if key else None
+    return _change(drop)
 
 
 # ---------------------------------------------------------------- environment
@@ -217,6 +299,174 @@ def factory_env(base: Mapping[str, str], provider: str = "claude") -> dict:
         env.pop(var, None)
     env.update(spec.env(link))
     return env
+
+
+# ---------------------------------------------------------------- GitHub environment
+
+_TOKENS: dict[tuple[str, str], tuple[str, float]] = {}   # (root, login) -> (token, asked at);
+#                                                           memory only, never disk
+
+
+def _gh_run(args, env, cwd=None) -> subprocess.CompletedProcess:
+    argv = [*github.command(), *args]
+    try:
+        return subprocess.run(argv, env=dict(env), cwd=None if cwd is None else str(cwd),
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=PROBE_TIMEOUT_S)
+    except FileNotFoundError:
+        raise AccountsError(f"No encontré gh ({argv[0]}). Instala GitHub CLI "
+                            "(https://cli.github.com).") from None
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise AccountsError(f"gh {' '.join(args[:2])} falló: {exc}.") from None
+
+
+def _no_session(login: str, why: str = "", linking: bool = False) -> AccountsError:
+    detail = f" ({why})" if why else ""
+    if linking:
+        return AccountsError(
+            f"La cuenta de GitHub «{login}» no tiene sesión en gh{detail}. Corre `gh auth login` "
+            "con esa cuenta en tu terminal (gh auth status lista las cuentas con sesión) y vuelve "
+            "a intentar.")
+    return AccountsError(
+        f"La cuenta de GitHub «{login}» enlazada a este proyecto no tiene sesión en gh{detail}. "
+        f"Corre `gh auth login` con esa cuenta en tu terminal (gh auth status lista las cuentas) "
+        "o quita el enlace con `atta account unlink github`. Atta no usa otra cuenta en su lugar.")
+
+
+def resolve_token(login: str, base: Mapping[str, str] | None = None, *,
+                  linking: bool = False) -> str:
+    """The token gh holds for `login` (`gh auth token --user`), asked with every token variable
+    removed so an inherited one cannot answer for it. AccountsError when there is none."""
+    env = {k: v for k, v in (os.environ if base is None else base).items()
+           if k not in GITHUB_TOKEN_VARS}
+    proc = _gh_run(["auth", "token", "--user", login], env)
+    token = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not token:
+        # stderr only: stdout is the token.
+        lines = (proc.stderr or "").strip().splitlines()
+        raise _no_session(login, lines[-1] if lines else "", linking)
+    return token
+
+
+def _helper_command() -> str:
+    argv = github.command()
+    if os.name == "nt":  # git runs the helper through its own sh: forward slashes
+        argv = [a.replace("\\", "/") for a in argv]
+    return " ".join(shlex.quote(a) for a in argv) + " auth git-credential"
+
+
+def _count(env: Mapping[str, str]) -> int:
+    try:
+        return max(0, int(env.get("GIT_CONFIG_COUNT") or 0))
+    except ValueError:
+        return 0
+
+
+def _unapply(env: dict) -> dict:
+    """Undo what github_env added (markers, GH_TOKEN, its GIT_CONFIG entries); `env` as is when
+    Atta never applied an account to it."""
+    if MARK_ROOT not in env and MARK_ACCOUNT not in env:
+        return env
+    try:
+        before = int(env.get(MARK_GITCFG, ""))
+    except ValueError:
+        before = None
+    if before is not None:
+        for i in range(before, _count(env)):
+            env.pop(f"GIT_CONFIG_KEY_{i}", None)
+            env.pop(f"GIT_CONFIG_VALUE_{i}", None)
+        if before:
+            env["GIT_CONFIG_COUNT"] = str(before)
+        else:
+            env.pop("GIT_CONFIG_COUNT", None)
+    for var in ("GH_TOKEN", MARK_ACCOUNT, MARK_ROOT, MARK_GITCFG, MARK_AT):
+        env.pop(var, None)
+    return env
+
+
+def github_env(base: Mapping[str, str], root) -> dict:
+    """`base` with the GitHub account linked to the project at `root` applied to `gh` and `git`.
+
+    No link: `base` unchanged (today's behaviour: gh's active account). With a link: the inherited
+    token variables go, GH_TOKEN is the linked account's, and a credential helper
+    (`gh auth git-credential`, reset first so no other helper answers) is added through
+    GIT_CONFIG_* for this process only. A missing session raises AccountsError (never a fallback).
+    An environment already prepared for this account and project is reused as is."""
+    key, link = _find_github(root)
+    now = _clock()
+    if link and base.get(MARK_ROOT) == key and base.get(MARK_ACCOUNT) == link["login"] \
+            and base.get("GH_TOKEN") and _fresh(base.get(MARK_AT), now):
+        return dict(base)
+    env = _unapply(dict(base))
+    if link is None:
+        return env
+    login = link["login"]
+    cached = _TOKENS.get((key, login))
+    if cached is None or not _fresh(cached[1], now):
+        cached = _TOKENS[(key, login)] = (resolve_token(login, base), now)
+    token, asked = cached
+    for var in GITHUB_TOKEN_VARS:
+        env.pop(var, None)
+    env["GH_TOKEN"] = token
+    env[MARK_ACCOUNT], env[MARK_ROOT], env[MARK_AT] = login, key, str(asked)
+    n = _count(env)
+    env[MARK_GITCFG] = str(n)
+    helper = "!" + _helper_command()
+    entries = [(name, value) for name in ("credential.helper", "credential.https://github.com.helper")
+               for value in ("", helper)]
+    for i, (name, value) in enumerate(entries, start=n):
+        env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = name, value
+    env["GIT_CONFIG_COUNT"] = str(n + len(entries))
+    return env
+
+
+def _fresh(asked, now: float) -> bool:
+    try:
+        return 0 <= now - float(asked) < TOKEN_TTL_S
+    except (TypeError, ValueError):
+        return False
+
+
+def forget_token(root, login) -> None:
+    """Drop what is remembered about a token that gh rejected: the memory cache and, when this
+    process was prepared for that account, its prepared environment (so the next call asks gh)."""
+    _TOKENS.pop((root, login), None)
+    if os.environ.get(MARK_ROOT) == root and os.environ.get(MARK_ACCOUNT) == login \
+            and MARK_AT in os.environ:
+        os.environ[MARK_AT] = "0"
+
+
+def _root_of(directory, links) -> str:
+    """The project root of a directory: a stored root (the same folder), the root a job worktree
+    belongs to (<root>/.worktrees/<id>/...), else what project.find_root says. A repository nested
+    under a linked root is its own project, never the parent's."""
+    here = Path(directory).expanduser().resolve()
+    stored = _stored_key(here, links)
+    if stored:
+        return stored
+    for parent in here.parents:
+        if parent.name == ".worktrees":
+            return canonical_root(parent.parent)
+    from . import project  # project imports gate, which imports this package
+    return canonical_root(project.find_root(None, cwd=here, environ={}))
+
+
+def github_env_for_dir(base: Mapping[str, str], directory) -> dict | None:
+    """github_env for the project that owns `directory` (a multi-project process such as the
+    board); None when nothing applies (no links and nothing applied: the caller keeps `base`)."""
+    data = load()
+    if not data["github"] and MARK_ROOT not in base and MARK_ACCOUNT not in base:
+        return None
+    return github_env(base, _root_of(directory, data["github"]))
+
+
+def apply_environ(env: Mapping[str, str]) -> None:
+    """Make os.environ equal to `env` (touching only what differs)."""
+    for key in [k for k in os.environ if k not in env]:
+        del os.environ[key]
+    for key, value in env.items():
+        if os.environ.get(key) != value:
+            os.environ[key] = value
 
 
 def _linked_env(spec: Provider, link: Mapping) -> dict:
@@ -281,13 +531,51 @@ def _status(args) -> int:
         link = links.get(name)
         env = _linked_env(spec, link) if link else dict(os.environ)
         views[name] = _describe(spec, link, probe(spec, env))
+    gh_view = None
+    if args.provider in (None, "github"):
+        gh_view = _github_view(args.root)
     if args.json:
-        print(json.dumps(views, indent=2, sort_keys=True, ensure_ascii=False))
+        out = dict(views)
+        if gh_view is not None:
+            out["github"] = gh_view
+        print(json.dumps(out, indent=2, sort_keys=True, ensure_ascii=False))
     else:
         for view in views.values():
             print(_render(view))
+        if gh_view is not None:
+            print(_render_github(gh_view))
     broken = any(v["linked"] and not v["logged_in"] for v in views.values())
+    broken = broken or bool(gh_view and gh_view["linked"] and not gh_view["logged_in"])
     return NEGATIVE if broken else OK
+
+
+def _github_view(root) -> dict:
+    """The GitHub link of the project at `root` and whether gh still holds a session for it.
+    Never carries the token."""
+    key = canonical_root(root)
+    link = github_link(key)
+    view = {"provider": "github", "project": key, "linked": link is not None, "login": None,
+            "logged_in": False, "error": None}
+    if link is not None:
+        view.update(login=link["login"], linked_at=link.get("linked_at"))
+        try:
+            resolve_token(link["login"])
+            view["logged_in"] = True
+        except AccountsError as exc:
+            view["error"] = str(exc)
+    return view
+
+
+def _render_github(v: dict) -> str:
+    if not v["linked"]:
+        return (f"Cuenta de GitHub de este proyecto ({v['project']}): sin enlace; usa la cuenta "
+                "activa de gh.\n  Para fijarle una: atta account link github <usuario>")
+    lines = [f"Cuenta de GitHub de este proyecto ({v['project']}): enlazada a {v['login']}."]
+    if v["logged_in"]:
+        lines.append("  sesión: gh tiene la sesión de esa cuenta")
+    else:
+        lines.append(f"  sesión: {v['error']}")
+    return "\n".join(lines)
 
 
 def _render(v: dict) -> str:
@@ -330,7 +618,94 @@ def _run_interactive(argv: list[str], env: Mapping[str, str]) -> int:
         raise AccountsError(f"No encontré {argv[0]}.") from None
 
 
+def _origin_is_ssh(root) -> bool:
+    try:
+        proc = subprocess.run(["git", "remote", "get-url", "origin"], cwd=str(root),
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=PROBE_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    url = proc.stdout.strip()
+    return proc.returncode == 0 and (url.startswith("ssh://") or
+                                     re.match(r"^[\w.-]+@[\w.-]+:", url) is not None)
+
+
+def link_github(root, login: str, *, say=print) -> None:
+    """Link the project at `root` to the gh account `login` after checking it through gh: the
+    account has a session, that session is really `login`, and it sees the repository (the last
+    one only warns: a project may not have its remote yet). AccountsError refuses, linking
+    nothing."""
+    if not isinstance(login, str) or not LOGIN_RE.fullmatch(login):
+        raise AccountsError(f"«{login}» no es un usuario de GitHub válido.")
+    key = canonical_root(root)
+    token = resolve_token(login, linking=True)
+    env = {k: v for k, v in os.environ.items() if k not in GITHUB_TOKEN_VARS}
+    env["GH_TOKEN"] = token
+    who = _gh_run(["api", "user", "--jq", ".login"], env, key if os.path.isdir(key) else None)
+    actual = (who.stdout or "").strip()
+    if who.returncode != 0 or not actual:
+        lines = (who.stderr or "").strip().splitlines()
+        raise AccountsError(f"La sesión de gh para «{login}» no sirve contra GitHub"
+                            f"{': ' + lines[-1] if lines else ''}. Corre `gh auth login` con esa "
+                            "cuenta.")
+    if actual.casefold() != login.casefold():
+        raise AccountsError(f"gh devolvió la cuenta «{actual}» para `gh auth token --user "
+                            f"{login}`, no «{login}». Revisa gh auth status y vuelve a entrar con "
+                            "esa cuenta.")
+    seen = _gh_run(["repo", "view", "--json", "name"], env, key if os.path.isdir(key) else None)
+    previous = github_link(key)
+    save_github_link(key, actual)
+    if previous:
+        say(f"Reemplacé el enlace anterior ({previous['login']}).")
+    say(f"Listo: en {key} la fábrica trabaja con la cuenta de GitHub {actual}; tu cuenta activa "
+        "de gh no cambia.")
+    if seen.returncode != 0:
+        say(f"  ⚠ {actual} no ve el repositorio de este proyecto (gh repo view falló); da acceso "
+            "a esa cuenta en GitHub o enlaza otra antes de lanzar jobs.")
+    if _origin_is_ssh(key):
+        say("  ⚠ origin usa SSH: git empujará con tu llave SSH, no con la cuenta enlazada. Para "
+            "que el push use la cuenta, cambia el remoto a HTTPS (git remote set-url origin "
+            "https://github.com/<dueño>/<repo>.git).")
+    say("  El token no se guarda: Atta lo pide a gh en cada uso (gh auth token --user).")
+
+
+def _github_root(args) -> Path:
+    return Path(getattr(args, "project_dir", None) or args.root)
+
+
+def _link_github(args) -> int:
+    if not args.login:
+        raise AccountsError("Falta el usuario: atta account link github <usuario>.")
+    if args.method or args.config_dir or args.console or args.email or args.relogin \
+            or args.secret_stdin or args.allow_same:
+        raise AccountsError("Las opciones de claude no se usan con github.")
+    root = _github_root(args)
+    if not root.is_dir():
+        raise AccountsError(f"La carpeta del proyecto no existe: {root}.")
+    link_github(root, args.login)
+    return OK
+
+
+def _unlink_github(args) -> int:
+    if args.logout:
+        raise AccountsError("--logout solo se usa con claude: la sesión de GitHub es de gh (gh auth "
+                            "logout). No quité el enlace.")
+    root = _github_root(args)
+    previous = remove_github_link(root)
+    if previous is None:
+        raise AccountsError(f"El proyecto {canonical_root(root)} no tiene cuenta de GitHub "
+                            "enlazada.")
+    print(f"Quité el enlace de GitHub ({previous['login']}): este proyecto vuelve a la cuenta "
+          "activa de gh.")
+    return OK
+
+
 def _link(args) -> int:
+    if args.provider == "github":
+        return _link_github(args)
+    if args.login:
+        raise AccountsError("El usuario solo se usa con github: atta account link github "
+                            "<usuario>.")
     spec = PROVIDERS[args.provider]
     method = args.method or spec.methods[0]
     if method not in spec.methods:
@@ -398,6 +773,8 @@ def _link(args) -> int:
 
 
 def _unlink(args) -> int:
+    if args.provider == "github":
+        return _unlink_github(args)
     spec = PROVIDERS[args.provider]
     link = link_for(spec.name)
     if link is None:
@@ -436,20 +813,26 @@ def cmd_account(args, cfg, jobs) -> int:
 def register(subparsers) -> None:
     """Add `atta account` (status / link / unlink) to the `atta` CLI."""
     names = sorted(PROVIDERS)
+    every = [*names, "github"]
     p = subparsers.add_parser(
         "account", help="Enlaza la fábrica a su propia cuenta (por defecto usa tu sesión activa).",
         description="Sin acción o con status, dice qué cuenta usa la fábrica y si tiene sesión "
-                    "(sale 1 si hay enlace sin sesión). link la enlaza a otra cuenta y unlink "
-                    "vuelve a la sesión activa. El enlace es de la máquina: vive en "
-                    f"$ATTA_HOME/{ACCOUNTS_NAME} (solo legible por ti), no en el repo.",
+                    "(sale 1 si hay enlace sin sesión), y la cuenta de GitHub del proyecto. link "
+                    "la enlaza a otra cuenta y unlink vuelve a la sesión activa. El enlace es de "
+                    f"la máquina: vive en $ATTA_HOME/{ACCOUNTS_NAME} (solo legible por ti), no en "
+                    "el repo.",
         epilog="Proveedores: " + ", ".join(names) + ". Métodos de claude: login (claude auth "
-               "login en una carpeta propia), token (claude setup-token) y api-key.")
+               "login en una carpeta propia), token (claude setup-token) y api-key. "
+               "github es por proyecto: atta account link github <usuario> [--project <carpeta>] "
+               "fija la cuenta de GitHub con la que ese proyecto usa gh y git (se guarda solo el "
+               "usuario; el token se pide a gh en cada uso). Sin enlace se usa la cuenta activa "
+               "de gh. Con origin por SSH, git empuja con la llave SSH, no con la cuenta.")
     p.add_argument("--json", action="store_true",
                    help="imprime el estado en JSON (sin secretos); no escribe nada")
     p.set_defaults(func=cmd_account, account_action=None, tolerates_bad_config=True)
     sub = p.add_subparsers(dest="account_action", metavar="<acción>")
     s = sub.add_parser("status", help="Qué cuenta usa la fábrica y si tiene sesión.")
-    s.add_argument("provider", nargs="?", choices=names, metavar="<proveedor>")
+    s.add_argument("provider", nargs="?", choices=every, metavar="<proveedor>")
     # SUPPRESS: `atta account --json status` keeps the parent's --json instead of resetting it.
     s.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                    help="imprime en JSON (sin secretos)")
@@ -459,7 +842,11 @@ def register(subparsers) -> None:
                     "($ATTA_HOME/accounts/<proveedor>) y comprueba la sesión; token y api-key "
                     "piden el secreto sin mostrarlo. Rechaza la misma cuenta que tu sesión "
                     "activa salvo con --allow-same. Si algo falla, no enlaza nada.")
-    lk.add_argument("provider", choices=names, metavar="<proveedor>")
+    lk.add_argument("provider", choices=every, metavar="<proveedor>")
+    lk.add_argument("login", nargs="?", metavar="<usuario>",
+                    help="github: la cuenta de GitHub de este proyecto")
+    lk.add_argument("--project", dest="project_dir", metavar="<carpeta>",
+                    help="github: el proyecto al que se enlaza (por defecto el actual)")
     lk.add_argument("--method", choices=sorted({m for s_ in PROVIDERS.values()
                                                 for m in s_.methods}),
                     help="login (por defecto), token o api-key")
@@ -477,6 +864,8 @@ def register(subparsers) -> None:
     lk.add_argument("--allow-same", action="store_true",
                     help="acepta la misma cuenta que tu sesión activa")
     u = sub.add_parser("unlink", help="Quita el enlace; la fábrica vuelve a tu sesión activa.")
-    u.add_argument("provider", choices=names, metavar="<proveedor>")
+    u.add_argument("provider", choices=every, metavar="<proveedor>")
+    u.add_argument("--project", dest="project_dir", metavar="<carpeta>",
+                   help="github: el proyecto del que se quita el enlace (por defecto el actual)")
     u.add_argument("--logout", action="store_true",
                    help="cierra también la sesión de la carpeta de la fábrica")

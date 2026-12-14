@@ -90,7 +90,9 @@ def make_fake_gh(base: Path, *, fail=False) -> tuple[Path, Path]:
 def gh_calls(log: Path) -> list:
     if not log.exists():
         return []
-    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
+    # `gh api user` only names the account init prints (cuenta-github S2): not a label call.
+    return [c for c in calls if c[:2] != ["api", "user"]]
 
 
 def tree(root: Path) -> dict:
@@ -764,7 +766,8 @@ class GithubTest(InitBase):
         state.write_text(json.dumps({"user": "operador"}), encoding="utf-8")
         code, _, err = self.run_init(no_github=False, environ={
             "ATTA_GH": str(FAKEGH), "FAKEGH_STATE": str(state)})
-        calls = [c["argv"] for c in json.loads(state.read_text(encoding="utf-8"))["calls"]]
+        calls = [c["argv"] for c in json.loads(state.read_text(encoding="utf-8"))["calls"]
+                 if c["argv"][:2] != ["api", "user"]]
         self.assertEqual(calls, LABEL_ARGS)
         # The fake gh has no `label create`: the warning is its stderr, not «no encontré gh».
         self.assertEqual(code, 1)

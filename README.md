@@ -247,6 +247,12 @@ explica lo siguiente; los detalles están en la [guía](docs/GUIA.md).
    atta account link claude --method api-key       # API key de Anthropic Console
    atta account status                             # comprueba qué cuenta usa y si tiene sesión
    ```
+   **(Opcional) Fija la cuenta de GitHub del proyecto**, si no es la activa de `gh` (ver
+   [«Cuenta de GitHub por proyecto»](#cuenta-de-github-por-proyecto)):
+   ```bash
+   atta account link github <usuario>              # en la raíz del proyecto (o --project <carpeta>)
+   atta init --github-account <usuario>            # lo mismo, al preparar el proyecto
+   ```
 6. **Activa la fábrica** (una vez por máquina): instala el servicio de usuario, que corre un
    `atta work` por proyecto y el hormiguero en <http://127.0.0.1:8765/>.
    ```bash
@@ -283,6 +289,27 @@ otra cuenta (`atta account unlink claude` vuelve a la tuya):
 
 Detalle, métodos y advertencias en la [guía, §7.4](docs/GUIA.md#account).
 
+### Cuenta de GitHub por proyecto
+
+Sin enlace, la fábrica trabaja con la cuenta activa de `gh`, como siempre. Con
+`atta account link github <usuario>` (o `atta init --github-account <usuario>`) ese **proyecto**
+trabaja con esa cuenta, sin cambiar tu cuenta activa:
+
+- **Es por proyecto**: `$ATTA_HOME/accounts.json` guarda, por ruta de proyecto, solo el usuario
+  (nunca el token). El token se pide a `gh` en cada uso (`gh auth token --user`): la cuenta debe
+  tener sesión en `gh` (`gh auth login`). Sin sesión, Atta falla con un mensaje claro y nunca usa
+  otra cuenta.
+- **Varios repos de cuentas distintas a la vez**: cada proyecto aplica la suya (cada conductor es
+  un proceso por proyecto; el hormiguero la aplica en cada llamada). No hay que cambiar de cuenta
+  con `gh auth switch`.
+- **Para `gh` y para `git`**: la espina pasa el token a cada `gh` y a cada `git` que habla con el
+  remoto (un credential helper solo para el proceso; no toca tu configuración de git ni la del repo).
+- **Límites**: con `origin` por SSH, git empuja con tu llave SSH, no con el token (`atta doctor`
+  avisa; usa HTTPS para que el push use la cuenta enlazada). La cuenta enlazada es la que opera:
+  una cuenta bot aparte de la persona queda fuera de alcance.
+- `atta account unlink github` vuelve a la cuenta activa; `atta account status` muestra el enlace
+  del proyecto actual y `atta doctor` verifica sesión, acceso al repo y permiso de escritura.
+
 ---
 
 ## Uso diario
@@ -306,6 +333,7 @@ Detalle, métodos y advertencias en la [guía, §7.4](docs/GUIA.md#account).
 | `atta-board` | El hormiguero de un proyecto (`--machine`: todos) |
 | `atta doctor` | Diagnóstico de la instalación del proyecto |
 | `atta account link claude` | Darle a la fábrica su propia cuenta de Claude (por defecto usa tu sesión activa) |
+| `atta account link github <usuario>` | Fijar la cuenta de GitHub de este proyecto (por defecto, la activa de `gh`) |
 
 **En equipo:** una sola fábrica por repositorio. Cualquiera con permiso de escritura crea tickets; cada
 job guarda su autor (label `by:@login`), la cola alterna turnos entre personas y el autor puede
