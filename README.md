@@ -19,6 +19,12 @@
   <a href="docs/GUIA.md">Guía completa</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/esneyder/atta/releases/tag/v0.2.0"><img src="docs/assets/atta-video-poster.png" alt="Video de Atta (44 s): la colonia toma el issue #715 y lo lleva al merge en 22 minutos" width="80%"></a>
+  <br>
+  <sub>▶ <a href="https://github.com/esneyder/atta/releases/tag/v0.2.0">Mira el video de 44 s</a> (16:9 y 9:16, adjuntos al release v0.2.0)</sub>
+</p>
+
 **Tu colonia de agentes de software.** Le pones la label `atta` a un issue y una colonia de agentes
 lo evalúa, lo especifica, lo construye, lo prueba, lo revisa, abre el pull request contra `develop`
 y lo mergea cuando la Reina lo aprueba.
