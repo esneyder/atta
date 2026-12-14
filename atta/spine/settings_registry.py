@@ -54,6 +54,10 @@ SETTINGS = (
     _entry("branch_prefix", "str", "Prefijo de las ramas de trabajo; termina en «/»."),
     _entry("max_rounds", "int", "Rondas máximas del Filtro y de revisión por job."),
     _entry("max_total_rounds", "int", "Tope global de rondas de un job."),
+    _entry("review_loop_rounds", "int",
+           "Rondas de revisión seguidas con un hallazgo mayor confirmado sobre el mismo punto a "
+           "partir de las cuales Atta lo da por un bucle y lo escala a una persona en vez de "
+           "abrir otro build (2 o más)."),
     _entry("concurrency", "int", "Jobs en curso a la vez."),
     _entry("merge_method", "enum", "Cómo mergea Atta el PR en la rama de integración.",
            choices=config.MERGE_METHODS),

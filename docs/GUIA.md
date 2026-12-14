@@ -759,6 +759,26 @@ más, responde con el último resultado bueno marcado como viejo (`stale`, `age_
 rondas y conductor con valores neutros) y se recupera solo en la vuelta siguiente. Si la lectura
 falla y hay un resultado bueno, lo muestra con un aviso que dice el error.
 
+**Bucle de revisión.** Si las últimas `review_loop_rounds` rondas de revisión (por defecto 3, entero
+≥ 2) traen cada una un hallazgo `[blocker]` o `[major]` confirmado por el Refutador (UPHELD) sobre
+la misma zona, Atta no manda otra ronda de build: pone la label `atta:needs-human`, comenta con «La
+revisión sigue rompiendo el mismo punto…», los hallazgos de esas rondas y «¿Cambiamos de enfoque?»,
+y pasa el job a needs-human. Es la misma zona si el archivo es el mismo y comparten un símbolo con
+forma de identificador (`withoutGreeting`, `run()`; no cuentan `false`, `null` ni signos) o sus
+líneas están a 40 o menos. Las rondas sin revisión (respuestas humanas, Filtro) no rompen la cuenta.
+La escalada deja `round-N/bucle-revision.md`; solo cuentan las rondas posteriores a una nota de una
+ronda anterior. Si falla la etiqueta o el comentario, el siguiente `atta next` repite la misma
+escalada. Ajuste: `atta settings set review_loop_rounds <N>`.
+
+**PR al día.** Después de cada Filtro que pasa (`atta gate`, tipo `checks`), si el job tiene un PR
+abierto, Atta sube la rama `atta/<id>` con un push normal (nunca forzado, nunca a la rama de
+integración ni a otra rama), para que el PR y su CI muestren el commit actual. No sube nada sin PR,
+con PR fusionado o cerrado, con el Filtro en rojo, en `merge-checks`, ni si la rama no es la de
+trabajo del job o no apunta al commit que pasó el Filtro. Un fallo no detiene el trabajo ni cambia
+el código de salida: queda como «Aviso: …» en la salida y en `checks.md`, con la línea de git que da
+el motivo (`! [rejected]`, `error:` o `fatal:`), «no pude comprobar el PR #N: …; la rama no se
+subió» si GitHub no respondió, o «la rama … se subió al PR #N, pero no pude registrarlo».
+
 **Jobs que comparten archivos (C3).** Un job que va a empezar a construir compara el `FILES:` de su
 `spec.md` con el de los jobs que ya tienen trabajo abierto (`build`, `gate`, `review`, `approve`,
 `merging`, `awaiting-merge` y `needs-human` si escaló desde `build` o después: su PR sigue abierto).

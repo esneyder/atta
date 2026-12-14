@@ -55,6 +55,10 @@ DEFAULTS = {
     "branch_prefix": "atta/",
     "max_rounds": 3,
     "max_total_rounds": 6,
+    # S1: review rounds in a row (a person's answer in between does not break them) that must
+    # each end with a confirmed major/blocker finding on the same area to count as a review
+    # loop; the job then goes to needs-human instead of another build.
+    "review_loop_rounds": 3,
     "concurrency": 3,
     "merge_method": "merge",
     "labels": {
@@ -196,6 +200,9 @@ def validate(cfg: dict) -> dict:
         value = cfg[key]
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise _err(f"{key} debe ser un entero mayor que 0.")
+    loop = cfg["review_loop_rounds"]
+    if isinstance(loop, bool) or not isinstance(loop, int) or loop < 2:
+        raise _err("review_loop_rounds debe ser un entero de 2 o más.")
     if not cfg["forbidden_branches"]:
         raise _err("forbidden_branches no puede estar vacía; "
                    "Atta necesita al menos una rama prohibida (p. ej. main).")

@@ -140,6 +140,29 @@ def reina_escalates(reason: str) -> str:
     return f"La Reina lo deja en tus manos: {reason}"
 
 
+def review_loop(chain: list) -> str:
+    """The needs-human comment when the review keeps breaking the same point. `chain` is one
+    (round, finding) per review round, oldest first; a finding is {file, start, end, symbols,
+    line} (see next._upheld_findings)."""
+    findings = [f for _n, f in chain]
+    file = findings[0]["file"]
+    shared = set.intersection(*(f["symbols"] for f in findings))
+    starts = [f["start"] for f in findings if f["start"] is not None]
+    if shared:
+        area = ", ".join(f"`{s}`" for s in sorted(shared))
+    elif starts:
+        top = max(f["end"] for f in findings if f["end"] is not None)
+        area = f"línea {min(starts)}" if min(starts) == top else f"líneas {min(starts)}-{top}"
+    else:
+        area = "el archivo completo"
+    lines = "\n".join(f"- Ronda {n}: {f['line']}" for n, f in chain)
+    return (f"La revisión sigue rompiendo el mismo punto: `{file}` ({area}). Las últimas "
+            f"{len(chain)} rondas de revisión piden cambios mayores confirmados por el "
+            f"Refutador ahí:\n\n{lines}\n\nNo abrimos otra ronda de build. ¿Cambiamos de "
+            "enfoque? Cuéntanos cómo quieres resolver esto con /atta; tu respuesta devuelve el "
+            "trabajo a build con tus indicaciones.\n")
+
+
 def needs_human_reply() -> str:
     """S5: how the person answers a needs-human job; appended to the Reina's escalation comment."""
     return ("Para responder: comenta aquí o en el issue con la cuenta que opera Atta (cuenta solo "
