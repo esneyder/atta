@@ -287,6 +287,77 @@ def _push_leased(worktree: Path, branch: str, spec: str, expected: str, local: s
     _record_pushed(jobs, job["id"], local)
 
 
+def push_after_gate(cfg: dict, jobs: JobStore, job: dict, wt, commit: str) -> str | None:
+    """S2 (bucle-revision): a passing gate of a job whose PR is still OPEN pushes the job's own
+    branch so the PR and its CI show the commit that passed. One `gh pr view` (cheap next to a
+    gate run; `job.pr` stays set after a merge or close, so it is the only way to know the PR is
+    open). Plain push of `atta/<id>` only (never the integration or a forbidden branch, never
+    force, never another branch). A non-fast-forward or any failure never stops the job: it
+    records `gate_push_failed` and returns the warning text. None when nothing was pushed or the
+    push worked (`gate_push` event)."""
+    if not job.get("pr"):
+        return None
+    jid, branch = job["id"], job.get("branch")
+    job_dir = jobs.job_dir(jid)
+
+    def failed(reason: str) -> str:
+        message = f"Aviso: no pude subir la rama {branch} al PR #{job['pr']}: {reason}"
+        _safe_event(job_dir, {"ts": to_iso(utcnow()), "job": jid, "event": "gate_push_failed",
+                              "branch": branch, "sha": commit, "reason": reason})
+        return message
+
+    try:
+        if not (isinstance(branch, str) and branches.owns_work_branch(branch, jid, cfg)):
+            return None
+        state = github.merge_state(job["pr"])
+        _check_pr(state, branch, cfg)
+    except GhError as exc:  # A4: not silent, the PR on GitHub may be behind
+        reason = (str(exc).strip().splitlines() or ["gh falló"])[0]
+        message = f"Aviso: no pude comprobar el PR #{job['pr']}: {reason}; la rama no se subió."
+        _safe_event(job_dir, {"ts": to_iso(utcnow()), "job": jid, "event": "gate_push_failed",
+                              "branch": branch, "sha": commit, "reason": message})
+        return message
+    except (_MergeFailure, branches.BranchRefused):
+        return None  # not an open PR of this job's branch (merged, closed, other): no push
+    try:
+        tip = git(wt, "rev-parse", "--verify", "-q", f"refs/heads/{branch}",
+                  check=False).stdout.strip()
+        if tip != commit:
+            return failed(f"la rama no apunta al commit que pasó el Filtro ({commit[:7]}).")
+        proc = git(wt, "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}", check=False)
+    except FlowError as exc:
+        return failed(str(exc))
+    if proc.returncode != 0:
+        return failed(_push_reason(proc))
+    # A5: the branch is already on GitHub; a failure recording it is a warning, never a failed gate.
+    try:
+        _record_pushed(jobs, jid, commit)
+        append_event(job_dir, {"ts": to_iso(utcnow()), "job": jid, "event": "gate_push",
+                               "branch": branch, "sha": commit})
+    except (LockTimeout, OSError, StoreError) as exc:
+        return (f"Aviso: la rama {branch} se subió al PR #{job['pr']}, pero no pude registrarlo "
+                f"({exc}).")
+    return None
+
+
+def _safe_event(job_dir, event: dict) -> None:
+    try:
+        append_event(job_dir, event)
+    except (LockTimeout, OSError):
+        pass
+
+
+def _push_reason(proc) -> str:
+    """The line of git's output that says why the push failed: `! [rejected]`, `error:` or
+    `fatal:` before any hint; the last line when none of them is there."""
+    lines = [ln.strip() for ln in (proc.stderr or proc.stdout or "").splitlines() if ln.strip()]
+    for prefix in ("! [", "error:", "fatal:"):
+        for line in lines:
+            if line.startswith(prefix):
+                return line
+    return lines[-1] if lines else f"git push salió con {proc.returncode}"
+
+
 def delete_remote_branch(cwd, jid: str, branch: str, cfg: dict) -> None:
     """Delete origin's `atta/<jid>` after its merge: only this job's work branch, never the
     integration or a forbidden branch (same policy as a push), by its full ref."""
