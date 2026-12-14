@@ -821,7 +821,8 @@ class FailureTest(DoctorBase):
         self.assertEqual(code, 1, out)
         self.assert_line(out, "✗ la cuenta activa de gh (otra) no ve el repo",
                          "Cambia a una cuenta con acceso: gh auth switch -u <usuario> "
-                         "(gh auth status lista tus cuentas).")
+                         "(gh auth status lista tus cuentas), o fija la cuenta de este proyecto: "
+                         "atta account link github <usuario>.")
         self.assert_line(out, "⚠ labels de Atta: salteado (gh no ve el repo)")
 
     def test_gh_not_logged_in(self):

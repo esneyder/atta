@@ -11,6 +11,13 @@ that command exit 1), "comments" (issue/PR comments; the id of one is its 1-base
 Without "repo_labels" every label exists and `label create` / `label list` are unsupported (exit 1).
 `gh --version`, `auth status` (logged in unless "fail" has "auth status") and `repo view`
 ("repo" object, default {"name": "r"}) are what `atta doctor` asks.
+Accounts: "accounts" ({login: token}) makes `auth token --user <login>` print that login's token
+(unknown login: exit 1 like gh) and `api user` answer the login whose token is in $GH_TOKEN (a
+token nobody owns: exit 1 "Bad credentials"; no $GH_TOKEN: "user"). Each call also appends to "envs" (same index as "calls"):
+{"gh_token_login": the login $GH_TOKEN belongs to, "unknown" or null when unset, "token_vars":
+[names among GH_TOKEN/GITHUB_TOKEN/... that are set], "git_config": [[key, value]] from
+GIT_CONFIG_*} (never a token value), and "repo_access" ({login: false}) hides `repo view` from
+that login. "repo_perm" ({login: "READ"}) fills viewerPermission.
 Only the subcommands Atta uses are implemented; anything else exits 1.
 """
 
@@ -67,7 +74,17 @@ def main(argv):
     state.setdefault("prs", [])
     stdin = (sys.stdin.read() if "-" in argv and (_opt(argv, "--body-file") == "-"
                                                   or _opt(argv, "--input") == "-") else None)
+    accounts = state.get("accounts", {})
+    owner = {tok: login for login, tok in accounts.items()}
+    tok = os.environ.get("GH_TOKEN")
+    count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    env = {"gh_token_login": None if tok is None else owner.get(tok, "unknown"),
+           "token_vars": [v for v in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                                      "GITHUB_ENTERPRISE_TOKEN") if os.environ.get(v)],
+           "git_config": [[os.environ.get(f"GIT_CONFIG_KEY_{i}"),
+                           os.environ.get(f"GIT_CONFIG_VALUE_{i}")] for i in range(count)]}
     state["calls"].append({"argv": argv, "stdin": stdin})
+    state.setdefault("envs", []).append(env)   # same index as "calls"
     _save(path, state)
 
     key = " ".join(argv[:2])
@@ -81,12 +98,30 @@ def main(argv):
     elif key == "auth status":
         sys.stdout.write("github.com\n  Logged in to github.com account "
                          f"{state.get('user', 'operador')}\n")
+    elif key == "auth token":
+        login = _opt(argv, "--user")
+        found = {k.casefold(): v for k, v in accounts.items()}.get((login or "").casefold())
+        if found is None:
+            sys.stderr.write(f"no oauth token found for {login}\n")
+            return 1
+        sys.stdout.write(found + "\n")
     elif key == "repo view":
-        _out(_pick(state.get("repo", {"name": "r"}), fields))
+        who = env["gh_token_login"]
+        if who is not None and state.get("repo_access", {}).get(who) is False:
+            sys.stderr.write("GraphQL: Could not resolve to a Repository (repository)\n")
+            return 1
+        repo = dict(state.get("repo", {"name": "r"}))
+        if who in state.get("repo_perm", {}):
+            repo["viewerPermission"] = state["repo_perm"][who]
+        _out(_pick(repo, fields))
     elif key == "label list" and "repo_labels" in state:
         _out([_pick({"name": n}, fields) for n in state["repo_labels"]])
     elif key == "api user":
-        sys.stdout.write(state.get("user", "operador") + "\n")
+        who = env["gh_token_login"]
+        if who == "unknown":
+            sys.stderr.write("gh: Bad credentials (HTTP 401)\n")
+            return 1
+        sys.stdout.write((who or state.get("user", "operador")) + "\n")
     elif key == "issue list":
         label = _opt(argv, "--label")
         everything = _opt(argv, "--state") == "all"

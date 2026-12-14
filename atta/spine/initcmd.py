@@ -52,7 +52,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from . import config, factory, github, models, project
+from . import accounts, config, factory, github, models, project
 
 OK, WARNING, REFUSED = 0, 1, 2
 RUNTIMES = models.RUNTIMES
@@ -340,9 +340,10 @@ def _write(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def _run(argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
+def _run(argv: list[str], cwd: Path, env=None) -> subprocess.CompletedProcess:
     return subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", stdin=subprocess.DEVNULL, timeout=NET_TIMEOUT_S)
+                          errors="replace", stdin=subprocess.DEVNULL, timeout=NET_TIMEOUT_S,
+                          env=env)
 
 
 def _last_line(proc: subprocess.CompletedProcess) -> str:
@@ -354,8 +355,13 @@ def _github(root: Path, cfg: dict) -> tuple[list[str], list[str]]:
     """(summary lines, warnings). Checks origin/<integration branch> and creates the labels."""
     lines, warnings = [], []
     branch = cfg["integration_branch"]
+    try:  # the project's own GitHub account, for git and gh alike
+        env = accounts.github_env(os.environ, root)
+        link = accounts.github_link(root)
+    except accounts.AccountsError as exc:
+        return lines, [f"Atta: {exc} No verifiqué origin ni creé las labels."]
     try:
-        proc = _run(["git", "ls-remote", "--heads", "origin", branch], root)
+        proc = _run(["git", "ls-remote", "--heads", "origin", branch], root, env)
         found = proc.returncode == 0 and any(
             line.split()[-1:] == [f"refs/heads/{branch}"] for line in proc.stdout.splitlines())
     except (OSError, subprocess.SubprocessError):
@@ -369,11 +375,19 @@ def _github(root: Path, cfg: dict) -> tuple[list[str], list[str]]:
 
     gh_argv = github.command()
     gh = gh_argv[-1]
+    if link:
+        lines.append(f"cuenta de GitHub: {link['login']} (enlazada a este proyecto). Para "
+                     "cambiarla: atta account link github <usuario>.")
+    else:
+        active = github.operator_cached(cwd=root)
+        lines.append(f"cuenta de GitHub: {active or 'la que tenga activa gh'} (la cuenta activa "
+                     "de gh). Para fijar otra a este proyecto: atta account link github "
+                     "<usuario>.")
     for key, (color, description) in LABEL_STYLE.items():
         name = config.label(cfg, key) if key in config.OPTIONAL_LABELS else cfg["labels"][key]
         try:
             proc = _run([*gh_argv, "label", "create", name, "--color", color,
-                         "--description", description, "--force"], root)
+                         "--description", description, "--force"], root, env)
         except (OSError, subprocess.SubprocessError) as exc:
             warnings.append(f"Atta: no encontré gh ({gh}): instala GitHub CLI o define "
                             f"{GH_ENV}; no creé las labels ({exc}).")
@@ -392,8 +406,8 @@ def _other_factory(root: Path, cfg: dict, warnings: list[str]) -> str | None:
     argv = [*github.command(), "issue", "list", "--label", cfg["labels"]["queue"], "--state",
             "open", "--json", "number,comments", "--limit", str(QUEUE_LIMIT)]
     try:
-        proc = _run(argv, root)
-    except (OSError, subprocess.SubprocessError):
+        proc = _run(argv, root, accounts.github_env(os.environ, root))
+    except (OSError, subprocess.SubprocessError, accounts.AccountsError):
         proc = None
     own = factory.read_id(project.jobs_dir(root))
     try:
@@ -530,17 +544,32 @@ def check(root: str | Path, *, runtime: str = "claude-code", cfg: dict | None = 
 def cmd_init(args, cfg, jobs) -> int:
     """Entry point for cli.py (`atta init`); `jobs` is unused."""
     if getattr(args, "check", False):
+        if getattr(args, "github_account", None):
+            print("atta init: --check no escribe nada, así que no se combina con "
+                  "--github-account.", file=sys.stderr)
+            return REFUSED
         if getattr(args, "ci", False):
             print("atta init: --check no escribe nada, así que no se combina con --ci.",
                   file=sys.stderr)
             return REFUSED
         return check(args.root, runtime=args.runtime, cfg=cfg)
     root = Path(args.root).resolve()
+    login = getattr(args, "github_account", None)
+    if login and args.no_github:
+        print("atta init: --github-account necesita GitHub; no se combina con --no-github.",
+              file=sys.stderr)
+        return REFUSED
     if not getattr(args, "allow_no_git", False) and project.git_toplevel(root) is None:
         print(f"atta init: {root} no es un repositorio git y Atta no escribió nada. Corre "
               "`git init` ahí o pasa --allow-no-git si de verdad quieres preparar esta carpeta.",
               file=sys.stderr)
         return REFUSED
+    if login:  # before the labels, so they are created with that account
+        try:
+            accounts.link_github(root, login)
+        except accounts.AccountsError as exc:
+            print(f"{exc} No enlacé nada ni preparé el proyecto.", file=sys.stderr)
+            return REFUSED
     return run(args.root, force=args.force, no_github=args.no_github, runtime=args.runtime,
                cfg=cfg, register_watch=not args.no_watch, ci=getattr(args, "ci", False))
 
@@ -571,6 +600,10 @@ def register(subparsers) -> None:
     p.add_argument("--allow-no-git", action="store_true",
                    help="permite preparar una carpeta que no es un repositorio git (sin esto, "
                         "init se niega ahí y no escribe nada; --check no lo necesita)")
+    p.add_argument("--github-account", metavar="<usuario>",
+                   help="enlaza este proyecto a esa cuenta de GitHub (atta account link github) "
+                        "antes de crear las labels; sin esto, init dice qué cuenta de gh usará y "
+                        "cómo cambiarla")
     p.add_argument("--ci", action="store_true",
                    help="crea .github/workflows/atta-checks.yml: un workflow de GitHub Actions que "
                         "corre atta/checks.json en cada PR y push a la rama de integración "

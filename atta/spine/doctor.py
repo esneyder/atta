@@ -86,9 +86,11 @@ def _which(name: str) -> str | None:
     return os.path.abspath(found) if found else None
 
 
-def _proc(argv: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess | None:
-    """Run argv (never a shell); None when it cannot start or times out."""
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+def _proc(argv: list[str], cwd: Path | None = None,
+          env: dict | None = None) -> subprocess.CompletedProcess | None:
+    """Run argv (never a shell); None when it cannot start or times out. `env` replaces
+    os.environ (the project's GitHub account, see _github_env)."""
+    env = dict(os.environ if env is None else env, GIT_TERMINAL_PROMPT="0")
     try:
         return subprocess.run(argv, cwd=str(cwd) if cwd else None, capture_output=True,
                               text=True, encoding="utf-8", errors="replace", env=env,
@@ -378,7 +380,18 @@ def _audit(r: Report, root: Path, is_repo: bool, cfg: dict) -> None:
            "Pasa los cambios por un issue con la etiqueta atta para que la colonia los revise.")
 
 
-def _git(r: Report, root: Path, is_repo: bool, branch: str) -> None:
+def _github_env(root: Path) -> tuple[dict | None, str | None]:
+    """(environment of the project's GitHub account, why it cannot be built). (None, None): no
+    link, gh and git keep the environment as it is."""
+    try:
+        if accounts.github_link(root) is None:
+            return None, None
+        return accounts.github_env(os.environ, root), None
+    except accounts.AccountsError as exc:
+        return None, str(exc)
+
+
+def _git(r: Report, root: Path, is_repo: bool, branch: str, genv: dict | None = None) -> None:
     remote = f"origin/{branch}"
     checkout = "checkout principal"
     if not is_repo:
@@ -393,7 +406,7 @@ def _git(r: Report, root: Path, is_repo: bool, branch: str) -> None:
         r.skip(checkout, "no hay remoto origin")
         return
     r.ok(f"remoto origin: {url}")
-    proc = _proc(["git", "ls-remote", "--heads", "origin", branch], root)
+    proc = _proc(["git", "ls-remote", "--heads", "origin", branch], root, genv)
     if proc is None or proc.returncode != 0:
         r.fail(f"no pude consultar origin: {_last_line(proc)}",
                "Revisa tu conexión y el acceso al remoto (git ls-remote origin).")
@@ -502,7 +515,41 @@ OTHER_FACTORY = "otras fábricas en la cola"
 LIST_LIMIT = 100
 
 
-def _gh(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
+def _github_account(r: Report, root: Path, genv: dict | None, why: str | None) -> str | None:
+    """The row of the project's GitHub account. Returns the linked login ("" when there is none,
+    None when the link cannot be used: the caller skips the checks that need it)."""
+    try:
+        link = accounts.github_link(root)
+    except accounts.AccountsError as exc:
+        r.fail(f"cuenta de GitHub del proyecto: {exc}",
+               f"Corrige o borra {accounts.accounts_file()} y enlaza de nuevo con atta account "
+               "link github <usuario> en tu terminal.")
+        return None
+    if link is None:
+        return ""
+    login = link["login"]
+    if why is not None:
+        r.fail(f"cuenta de GitHub del proyecto: {login} (enlazada) no tiene sesión en gh",
+               f"Corre gh auth login con la cuenta {login} en tu terminal, o quita el enlace con "
+               f"atta account unlink github. {why}")
+        return None
+    r.ok(f"cuenta de GitHub del proyecto: {login} (enlazada)")
+    return login
+
+
+def _ssh_origin(r: Report, root: Path, login: str, genv: dict | None) -> None:
+    proc = _proc(["git", "remote", "get-url", "origin"], root, genv)
+    url = proc.stdout.strip() if proc is not None and proc.returncode == 0 else ""
+    if url.startswith("ssh://") or re.match(r"^[\w.-]+@[\w.-]+:", url):
+        r.warn(f"origin usa SSH ({url}): git empuja con tu llave SSH, no con la cuenta enlazada "
+               f"({login}); gh sí usa esa cuenta",
+               "Para que el push use la cuenta enlazada, cambia el remoto a HTTPS: git remote "
+               "set-url origin https://github.com/<dueño>/<repo>.git (o usa una llave SSH de "
+               f"{login}).")
+
+
+def _gh(r: Report, root: Path, cfg: dict, jobs_dir=None, genv: dict | None = None,
+        why: str | None = None) -> None:
     argv = github.command()
     repo, labels = "repo en gh", "labels de Atta"
     others = OTHER_FACTORY
@@ -524,7 +571,14 @@ def _gh(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
         r.skip(others, "gh no está listo")
         return
     r.ok(f"gh instalado ({(proc.stdout.strip().splitlines() or ['gh'])[0]})")
-    proc = _proc([*argv, "auth", "status"], root)
+    linked = _github_account(r, root, genv, why)
+    if linked is None:
+        for what in ("sesión de gh", repo, labels, others):
+            r.skip(what, "la cuenta enlazada no tiene sesión")
+        return
+    if linked:
+        _ssh_origin(r, root, linked, genv)
+    proc = _proc([*argv, "auth", "status"], root, genv)
     if proc is None or proc.returncode != 0:
         r.fail("gh no tiene una sesión iniciada", "Corre gh auth login.")
         r.skip(repo, "gh no está listo")
@@ -532,27 +586,43 @@ def _gh(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
         r.skip(others, "gh no está listo")
         return
     r.ok("gh tiene una sesión iniciada")
-    who = _proc([*argv, "api", "user", "--jq", ".login"], root)
+    who = _proc([*argv, "api", "user", "--jq", ".login"], root, genv)
     login = who.stdout.strip() if who is not None and who.returncode == 0 else ""
     login = login or "?"
-    proc = _proc([*argv, "repo", "view", "--json", "name"], root)
-    name = None
+    proc = _proc([*argv, "repo", "view", "--json",
+                  "name,viewerPermission" if linked else "name"], root, genv)
+    name = permission = None
     if proc is not None and proc.returncode == 0:
         try:
             data = json.loads(proc.stdout)
             name = data.get("name") if isinstance(data, dict) else None
+            permission = data.get("viewerPermission") if isinstance(data, dict) else None
         except json.JSONDecodeError:
             name = None
     if not name:
-        r.fail(f"la cuenta activa de gh ({login}) no ve el repo",
-               "Cambia a una cuenta con acceso: gh auth switch -u <usuario> "
-               "(gh auth status lista tus cuentas).")
+        if linked:
+            r.fail(f"la cuenta enlazada ({linked}) no ve el repo",
+                   f"Dale acceso a {linked} en GitHub, o enlaza otra cuenta que lo vea: atta "
+                   "account link github <usuario> (gh auth status lista las cuentas con sesión).")
+        else:
+            r.fail(f"la cuenta activa de gh ({login}) no ve el repo",
+                   "Cambia a una cuenta con acceso: gh auth switch -u <usuario> (gh auth status "
+                   "lista tus cuentas), o fija la cuenta de este proyecto: atta account link "
+                   "github <usuario>.")
         r.skip(labels, "gh no ve el repo")
         r.skip(others, "gh no ve el repo")
         return
+    if linked and permission and permission not in ("ADMIN", "MAINTAIN", "WRITE"):
+        r.fail(f"la cuenta enlazada ({linked}) ve el repo {name} pero no puede escribir "
+               f"(permiso {permission})",
+               f"Dale permiso de escritura a {linked} en el repo, o enlaza otra cuenta: atta "
+               "account link github <usuario>.")
+        r.skip(labels, "la cuenta enlazada no puede escribir")
+        r.skip(others, "la cuenta enlazada no puede escribir")
+        return
     r.ok(f"la cuenta {login} de gh ve el repo {name}")
     wanted = [config.label(cfg, key) for key in initcmd.LABEL_STYLE]
-    proc = _proc([*argv, "label", "list", "--json", "name", "--limit", "500"], root)
+    proc = _proc([*argv, "label", "list", "--json", "name", "--limit", "500"], root, genv)
     names = None
     if proc is not None and proc.returncode == 0:
         try:
@@ -570,14 +640,16 @@ def _gh(r: Report, root: Path, cfg: dict, jobs_dir=None) -> None:
                "Corre atta init en tu terminal: crea las labels que faltan.")
     else:
         r.ok(f"labels de Atta en el repo: {', '.join(wanted)}")
-    _other_factory(r, root, cfg, jobs_dir, operator=None if login == "?" else login)
+    _other_factory(r, root, cfg, jobs_dir, operator=None if login == "?" else login, genv=genv)
 
 
-def _other_factory(r: Report, root: Path, cfg: dict, jobs_dir=None, operator=None) -> None:
+def _other_factory(r: Report, root: Path, cfg: dict, jobs_dir=None, operator=None,
+                   genv: dict | None = None) -> None:
     """D6 (S7): Atta's comments of another factory on the open queue issues. Reads only; the id of
     this checkout is read, never created (a checkout that never commented owns no id)."""
     proc = _proc([*github.command(), "issue", "list", "--label", cfg["labels"]["queue"],
-                  "--state", "open", "--json", "number,comments", "--limit", str(LIST_LIMIT)], root)
+                  "--state", "open", "--json", "number,comments", "--limit", str(LIST_LIMIT)], root,
+                 genv)
     own = factory.read_id(jobs_dir if jobs_dir is not None else project.jobs_dir(root))
     scanned = factory.scan_queue(proc, own, operator=operator, cwd=root)
     if scanned is None:
@@ -738,7 +810,8 @@ def collect(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> Repo
     r = Report()
     _tools(r)
     is_repo, cfg = _project(r, root)
-    _git(r, root, is_repo, cfg["integration_branch"])
+    genv, why = (None, None) if no_github else _github_env(root)
+    _git(r, root, is_repo, cfg["integration_branch"], genv)
     _uncommitted(r, root, is_repo, cfg["integration_branch"])
     _ci(r, root)
     _audit(r, root, is_repo, cfg)
@@ -751,7 +824,7 @@ def collect(root: str | Path, *, no_github: bool = False, jobs_dir=None) -> Repo
     if no_github:
         r.skip("GitHub (gh y labels)", "--no-github")
     else:
-        _gh(r, root, cfg, jobs_dir)
+        _gh(r, root, cfg, jobs_dir, genv, why)
     _claude(r, root, cfg)
     return r
 
