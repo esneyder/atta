@@ -50,7 +50,7 @@ def git_worktree(repo: Path, name: str) -> Path:
 
 class PackageTest(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(atta.__version__, "0.2.0")
+        self.assertEqual(atta.__version__, "0.3.0")
 
     def test_atta_is_a_regular_package(self):
         self.assertTrue(same(atta.__file__, REPO_ROOT / "atta" / "__init__.py"))
